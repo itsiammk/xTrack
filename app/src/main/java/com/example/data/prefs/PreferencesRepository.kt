@@ -1,0 +1,119 @@
+package com.example.data.prefs
+
+import android.content.Context
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import com.example.ai.UserHabits
+import com.example.ui.theme.ThemeMode
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+
+private val Context.xTrackDataStore: DataStore<Preferences> by preferencesDataStore(name = "xtrack_prefs")
+
+enum class LockTimeout(val label: String, val millis: Long) {
+    IMMEDIATELY("Immediately", 0L),
+    ONE_MIN("1 minute", 60_000L),
+    FIVE_MIN("5 minutes", 300_000L)
+}
+
+data class UserPrefs(
+    val themeMode: ThemeMode = ThemeMode.SYSTEM,
+    val appLockEnabled: Boolean = false,
+    val lockTimeout: LockTimeout = LockTimeout.ONE_MIN,
+    val defaultAccountId: Long = 0L,
+    val defaultReminderTime: String = "09:00",
+    val defaultNotifyDayBefore: Boolean = true,
+    val budgetAlertsEnabled: Boolean = true,
+    val lastBackupAtMillis: Long = 0L
+)
+
+class PreferencesRepository(private val context: Context) {
+    private object Keys {
+        val THEME_MODE = stringPreferencesKey("theme_mode")
+        val APP_LOCK_ENABLED = booleanPreferencesKey("app_lock_enabled")
+        val LOCK_TIMEOUT = stringPreferencesKey("lock_timeout")
+        val DEFAULT_ACCOUNT_ID = longPreferencesKey("default_account_id")
+        val DEFAULT_REMINDER_TIME = stringPreferencesKey("default_reminder_time")
+        val DEFAULT_NOTIFY_DAY_BEFORE = booleanPreferencesKey("default_notify_day_before")
+        val BUDGET_ALERTS_ENABLED = booleanPreferencesKey("budget_alerts_enabled")
+        val LAST_BACKUP_MILLIS = longPreferencesKey("last_backup_millis")
+        val USER_HABITS_JSON = stringPreferencesKey("ai_user_habits_json")
+        val BUDGET_NOTIFIED_PREFIX = "budget_notified_"
+    }
+
+    val prefsFlow: Flow<UserPrefs> = context.xTrackDataStore.data.map { prefs ->
+        UserPrefs(
+            themeMode = runCatching { ThemeMode.valueOf(prefs[Keys.THEME_MODE] ?: "SYSTEM") }
+                .getOrDefault(ThemeMode.SYSTEM),
+            appLockEnabled = prefs[Keys.APP_LOCK_ENABLED] ?: false,
+            lockTimeout = runCatching { LockTimeout.valueOf(prefs[Keys.LOCK_TIMEOUT] ?: "ONE_MIN") }
+                .getOrDefault(LockTimeout.ONE_MIN),
+            defaultAccountId = prefs[Keys.DEFAULT_ACCOUNT_ID] ?: 0L,
+            defaultReminderTime = prefs[Keys.DEFAULT_REMINDER_TIME] ?: "09:00",
+            defaultNotifyDayBefore = prefs[Keys.DEFAULT_NOTIFY_DAY_BEFORE] ?: true,
+            budgetAlertsEnabled = prefs[Keys.BUDGET_ALERTS_ENABLED] ?: true,
+            lastBackupAtMillis = prefs[Keys.LAST_BACKUP_MILLIS] ?: 0L
+        )
+    }
+
+    suspend fun getCurrent(): UserPrefs = prefsFlow.first()
+
+    suspend fun setThemeMode(mode: ThemeMode) {
+        context.xTrackDataStore.edit { it[Keys.THEME_MODE] = mode.name }
+    }
+
+    suspend fun setAppLockEnabled(enabled: Boolean) {
+        context.xTrackDataStore.edit { it[Keys.APP_LOCK_ENABLED] = enabled }
+    }
+
+    suspend fun setLockTimeout(timeout: LockTimeout) {
+        context.xTrackDataStore.edit { it[Keys.LOCK_TIMEOUT] = timeout.name }
+    }
+
+    suspend fun setDefaultAccountId(accountId: Long) {
+        context.xTrackDataStore.edit { it[Keys.DEFAULT_ACCOUNT_ID] = accountId }
+    }
+
+    suspend fun setDefaultReminderTime(time: String) {
+        context.xTrackDataStore.edit { it[Keys.DEFAULT_REMINDER_TIME] = time }
+    }
+
+    suspend fun setDefaultNotifyDayBefore(enabled: Boolean) {
+        context.xTrackDataStore.edit { it[Keys.DEFAULT_NOTIFY_DAY_BEFORE] = enabled }
+    }
+
+    suspend fun setBudgetAlertsEnabled(enabled: Boolean) {
+        context.xTrackDataStore.edit { it[Keys.BUDGET_ALERTS_ENABLED] = enabled }
+    }
+
+    suspend fun setLastBackupMillis(millis: Long) {
+        context.xTrackDataStore.edit { it[Keys.LAST_BACKUP_MILLIS] = millis }
+    }
+
+    /** Tracks highest budget alert threshold (0, 80, 100) notified for categoryId in YYYY-MM. */
+    suspend fun getBudgetNotifiedLevel(categoryId: Long, monthKey: String): Int {
+        val key = intPreferencesKey("${Keys.BUDGET_NOTIFIED_PREFIX}${categoryId}_$monthKey")
+        return context.xTrackDataStore.data.first()[key] ?: 0
+    }
+
+    suspend fun setBudgetNotifiedLevel(categoryId: Long, monthKey: String, level: Int) {
+        val key = intPreferencesKey("${Keys.BUDGET_NOTIFIED_PREFIX}${categoryId}_$monthKey")
+        context.xTrackDataStore.edit { it[key] = level }
+    }
+
+    suspend fun getHabits(): UserHabits {
+        val raw = context.xTrackDataStore.data.first()[Keys.USER_HABITS_JSON]
+        return UserHabits.fromJsonString(raw)
+    }
+
+    suspend fun saveHabits(habits: UserHabits) {
+        context.xTrackDataStore.edit { it[Keys.USER_HABITS_JSON] = habits.toJsonString() }
+    }
+}

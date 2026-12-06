@@ -1,0 +1,525 @@
+package com.example.domain
+
+import androidx.room.withTransaction
+import com.example.ai.CommandType
+import com.example.ai.ProposedCommand
+import com.example.data.local.BuyDueType
+import com.example.data.local.BuyItemEntity
+import com.example.data.local.CategoryEntity
+import com.example.data.local.CategoryKind
+import com.example.data.local.ExpenseItemEntity
+import com.example.data.local.InboxItemEntity
+import com.example.data.local.InboxStatus
+import com.example.data.local.LedgerEntryEntity
+import com.example.data.local.LedgerKind
+import com.example.data.local.PersonEntity
+import com.example.data.local.RecurringFrequency
+import com.example.data.local.RecurringRuleEntity
+import com.example.data.local.ReminderEntity
+import com.example.data.local.ReminderRepeat
+import com.example.data.local.TodoEntity
+import com.example.data.local.TransactionEntity
+import com.example.data.local.TransactionType
+import com.example.data.local.XTrackDatabase
+import com.example.data.prefs.PreferencesRepository
+import com.example.domain.util.DateUtils
+import com.example.domain.util.MoneyUtils
+
+data class ExecutionUndoBatch(
+    val count: Int,
+    val createdTransactionIds: List<Long> = emptyList(),
+    val createdLedgerIds: List<Long> = emptyList(),
+    val createdRecurringIds: List<Long> = emptyList(),
+    val createdBuyIds: List<Long> = emptyList(),
+    val createdTodoIds: List<Long> = emptyList(),
+    val createdReminderIds: List<Long> = emptyList(),
+    val createdPersonIds: List<Long> = emptyList(),
+    val createdCategoryIds: List<Long> = emptyList(),
+    val previousEditedTransaction: TransactionEntity? = null,
+    val deletedLastTransaction: Pair<TransactionEntity, List<ExpenseItemEntity>>? = null,
+    val previousInboxItem: InboxItemEntity? = null,
+    val touchedExpenseCategoryIds: Set<Long> = emptySet(),
+    val createdReminders: List<ReminderEntity> = emptyList()
+)
+
+class CommandExecutor(
+    private val db: XTrackDatabase,
+    private val prefs: PreferencesRepository
+) {
+
+    /**
+     * Resolves ONLY fields explicitly returned by the AI against local DB IDs.
+     * STRICT RULE: Never guesses or auto-fills null fields (account, to_account, date, category, person).
+     * Nulls from AI remain null so ReviewSheet highlights them in amber with "Fill this".
+     */
+    suspend fun enrichForReview(commands: List<ProposedCommand>): List<ProposedCommand> {
+        val accounts = db.accountDao().getAll().filter { !it.archived }
+        val categories = db.categoryDao().getAll()
+        val people = db.personDao().getAll()
+        val twoMinutesAgo = System.currentTimeMillis() - 120_000L
+
+        return commands.map { cmd ->
+            val resolvedAccount = when {
+                cmd.accountId != null -> accounts.firstOrNull { it.id == cmd.accountId }
+                !cmd.accountName.isNullOrBlank() -> accounts.firstOrNull {
+                    it.name.equals(cmd.accountName, ignoreCase = true) ||
+                        it.type.replace("_", " ").equals(cmd.accountName, ignoreCase = true) ||
+                        it.name.contains(cmd.accountName, ignoreCase = true)
+                }
+                else -> null // NEVER auto-fill defaultAccount
+            }
+
+            val resolvedToAccount = when {
+                cmd.type != CommandType.TRANSFER -> null
+                cmd.toAccountId != null -> accounts.firstOrNull { it.id == cmd.toAccountId }
+                !cmd.toAccountName.isNullOrBlank() -> accounts.firstOrNull {
+                    it.name.equals(cmd.toAccountName, ignoreCase = true) ||
+                        it.type.replace("_", " ").equals(cmd.toAccountName, ignoreCase = true) ||
+                        it.name.contains(cmd.toAccountName, ignoreCase = true)
+                }
+                else -> null // NEVER auto-fill creditCardAccount
+            }
+
+            val desiredKind = if (cmd.type == CommandType.INCOME) CategoryKind.INCOME else CategoryKind.EXPENSE
+            val matchedCategory = when {
+                cmd.categoryId != null -> categories.firstOrNull { it.id == cmd.categoryId }
+                !cmd.categoryName.isNullOrBlank() -> categories.firstOrNull {
+                    it.kind == desiredKind && (
+                        it.name.equals(cmd.categoryName, ignoreCase = true) ||
+                            it.name.contains(cmd.categoryName, ignoreCase = true) ||
+                            cmd.categoryName.contains(it.name, ignoreCase = true)
+                        )
+                }
+                else -> null
+            }
+
+            val needsCategory = cmd.type in setOf(CommandType.EXPENSE, CommandType.INCOME, CommandType.RECURRING)
+            val suggestedName = cmd.suggestedNewCategory?.takeIf { it.isNotBlank() }
+                ?: if (needsCategory && matchedCategory == null && !cmd.categoryName.isNullOrBlank()) cmd.categoryName else null
+            val hasSuggestedNewCat = needsCategory && matchedCategory == null && suggestedName != null
+
+            val matchedPeople = if (!cmd.personName.isNullOrBlank()) {
+                people.filter { p ->
+                    p.name.equals(cmd.personName, ignoreCase = true) ||
+                        p.aliases.split(",").any { it.trim().equals(cmd.personName, ignoreCase = true) } ||
+                        p.name.contains(cmd.personName, ignoreCase = true)
+                }
+            } else {
+                emptyList()
+            }
+            val uniquePerson = if (matchedPeople.size == 1) matchedPeople.first() else null
+
+            val isDuplicate = if (
+                cmd.type in setOf(CommandType.EXPENSE, CommandType.INCOME, CommandType.TRANSFER) &&
+                cmd.amountPaise != null && resolvedAccount != null
+            ) {
+                val recent = db.transactionDao().findPotentialDuplicates(
+                    amountPaise = cmd.amountPaise,
+                    accountId = resolvedAccount.id,
+                    sinceMillis = twoMinutesAgo
+                )
+                recent.any { tx ->
+                    val noteA = (tx.note ?: tx.payee).orEmpty().trim().lowercase()
+                    val noteB = (cmd.note ?: cmd.payee).orEmpty().trim().lowercase()
+                    noteA.isEmpty() || noteB.isEmpty() || noteA == noteB || noteA.contains(noteB) || noteB.contains(noteA)
+                }
+            } else {
+                false
+            }
+
+            cmd.copy(
+                accountId = resolvedAccount?.id,
+                accountName = resolvedAccount?.name ?: cmd.accountName,
+                toAccountId = resolvedToAccount?.id,
+                toAccountName = resolvedToAccount?.name ?: cmd.toAccountName,
+                categoryId = matchedCategory?.id,
+                categoryName = matchedCategory?.name,
+                suggestedNewCategory = suggestedName,
+                isSuggestedNewCategory = hasSuggestedNewCat,
+                personId = uniquePerson?.id,
+                personName = uniquePerson?.name ?: cmd.personName,
+                personIsNew = cmd.personIsNew || (!cmd.personName.isNullOrBlank() && uniquePerson == null),
+                possibleDuplicate = isDuplicate
+            )
+        }
+    }
+
+    /**
+     * Executes all confirmed commands in ONE atomic Room transaction.
+     * Returns an ExecutionUndoBatch that can reverse the entire operation in one transaction.
+     */
+    suspend fun executeConfirmed(
+        inboxItemId: Long?,
+        commands: List<ProposedCommand>
+    ): ExecutionUndoBatch {
+        val userPrefs = prefs.getCurrent()
+        val createdTxIds = mutableListOf<Long>()
+        val createdLedgerIds = mutableListOf<Long>()
+        val createdRecurringIds = mutableListOf<Long>()
+        val createdBuyIds = mutableListOf<Long>()
+        val createdTodoIds = mutableListOf<Long>()
+        val createdReminderIds = mutableListOf<Long>()
+        val createdPersonIds = mutableListOf<Long>()
+        val createdCategoryIds = mutableListOf<Long>()
+        val createdReminders = mutableListOf<ReminderEntity>()
+        val touchedExpenseCatIds = mutableSetOf<Long>()
+        var previousEditedTx: TransactionEntity? = null
+        var deletedLastTx: Pair<TransactionEntity, List<ExpenseItemEntity>>? = null
+        var previousInbox: InboxItemEntity? = null
+        var lastUsedAccountId: Long? = null
+        var savedCount = 0
+
+        db.withTransaction {
+            val existingAccounts = db.accountDao().getAll().filter { !it.archived }
+            val existingCategories = db.categoryDao().getAll().toMutableList()
+            val existingPeople = db.personDao().getAll().toMutableList()
+
+            if (inboxItemId != null) {
+                previousInbox = db.inboxDao().getById(inboxItemId)
+            }
+
+            suspend fun resolveOrCreateCategory(name: String?, id: Long?, kind: String): Long? {
+                if (id != null && existingCategories.any { it.id == id }) return id
+                if (!name.isNullOrBlank()) {
+                    existingCategories.firstOrNull {
+                        it.kind == kind && it.name.equals(name, ignoreCase = true)
+                    }?.let { return it.id }
+                    val newCat = CategoryEntity(
+                        name = name.trim(),
+                        icon = "other",
+                        colorHex = "#52525B",
+                        kind = kind,
+                        isDefault = false
+                    )
+                    val newId = db.categoryDao().insert(newCat)
+                    existingCategories.add(newCat.copy(id = newId))
+                    createdCategoryIds.add(newId)
+                    return newId
+                }
+                return existingCategories.firstOrNull { it.kind == kind && it.name.contains("Other", ignoreCase = true) }?.id
+                    ?: existingCategories.firstOrNull { it.kind == kind }?.id
+            }
+
+            suspend fun resolveOrCreatePerson(name: String?, id: Long?): Long {
+                if (id != null && existingPeople.any { it.id == id }) return id
+                val clean = name?.trim().orEmpty().ifBlank { "Unnamed" }
+                existingPeople.firstOrNull { it.name.equals(clean, ignoreCase = true) }?.let { return it.id }
+                val newPerson = PersonEntity(name = clean)
+                val newId = db.personDao().insert(newPerson)
+                existingPeople.add(newPerson.copy(id = newId))
+                createdPersonIds.add(newId)
+                return newId
+            }
+
+            for (cmd in commands) {
+                when (cmd.type) {
+                    CommandType.EXPENSE -> {
+                        val amt = cmd.amountPaise ?: continue
+                        val accId = cmd.accountId ?: continue
+                        val day = cmd.dateEpochDay ?: continue
+                        if (amt <= 0L) continue
+                        val catId = resolveOrCreateCategory(cmd.categoryName, cmd.categoryId, CategoryKind.EXPENSE)
+                        val tx = TransactionEntity(
+                            type = TransactionType.EXPENSE,
+                            amountPaise = amt,
+                            accountId = accId,
+                            categoryId = catId,
+                            payee = cmd.payee?.takeIf { it.isNotBlank() },
+                            note = cmd.note?.takeIf { it.isNotBlank() },
+                            dateEpochDay = day,
+                            sourceInboxId = inboxItemId
+                        )
+                        val txId = db.transactionDao().insert(tx)
+                        val validItems = cmd.items.filter { it.name.isNotBlank() && (it.amountPaise ?: 0L) > 0L }
+                        if (validItems.isNotEmpty()) {
+                            db.expenseItemDao().insertAll(
+                                validItems.map { li ->
+                                    val label = if (!li.quantity.isNullOrBlank() && !li.name.contains(li.quantity, ignoreCase = true)) {
+                                        "${li.quantity} ${li.name}"
+                                    } else {
+                                        li.name
+                                    }
+                                    ExpenseItemEntity(transactionId = txId, name = label, amountPaise = li.amountPaise!!)
+                                }
+                            )
+                        }
+                        createdTxIds.add(txId)
+                        if (catId != null) touchedExpenseCatIds.add(catId)
+                        lastUsedAccountId = accId
+                        savedCount++
+                    }
+
+                    CommandType.INCOME -> {
+                        val amt = cmd.amountPaise ?: continue
+                        val accId = cmd.accountId ?: continue
+                        val day = cmd.dateEpochDay ?: continue
+                        if (amt <= 0L) continue
+                        val catId = resolveOrCreateCategory(cmd.categoryName, cmd.categoryId, CategoryKind.INCOME)
+                        val txId = db.transactionDao().insert(
+                            TransactionEntity(
+                                type = TransactionType.INCOME,
+                                amountPaise = amt,
+                                accountId = accId,
+                                categoryId = catId,
+                                payee = cmd.payee?.takeIf { it.isNotBlank() },
+                                note = cmd.note?.takeIf { it.isNotBlank() },
+                                dateEpochDay = day,
+                                sourceInboxId = inboxItemId
+                            )
+                        )
+                        createdTxIds.add(txId)
+                        lastUsedAccountId = accId
+                        savedCount++
+                    }
+
+                    CommandType.TRANSFER -> {
+                        val amt = cmd.amountPaise ?: continue
+                        val fromId = cmd.accountId ?: continue
+                        val toId = cmd.toAccountId ?: continue
+                        val day = cmd.dateEpochDay ?: continue
+                        if (amt <= 0L || fromId == toId) continue
+                        val txId = db.transactionDao().insert(
+                            TransactionEntity(
+                                type = TransactionType.TRANSFER,
+                                amountPaise = amt,
+                                accountId = fromId,
+                                toAccountId = toId,
+                                note = cmd.note?.takeIf { it.isNotBlank() },
+                                dateEpochDay = day,
+                                sourceInboxId = inboxItemId
+                            )
+                        )
+                        createdTxIds.add(txId)
+                        lastUsedAccountId = fromId
+                        savedCount++
+                    }
+
+                    CommandType.LEND, CommandType.BORROW, CommandType.REPAYMENT_RECEIVED, CommandType.REPAYMENT_PAID -> {
+                        val amt = cmd.amountPaise ?: continue
+                        val accId = cmd.accountId ?: continue
+                        val day = cmd.dateEpochDay ?: continue
+                        if (amt <= 0L || cmd.personName.isNullOrBlank()) continue
+                        val pId = resolveOrCreatePerson(cmd.personName, cmd.personId)
+                        val kind = when (cmd.type) {
+                            CommandType.LEND -> LedgerKind.LEND
+                            CommandType.BORROW -> LedgerKind.BORROW
+                            CommandType.REPAYMENT_RECEIVED -> LedgerKind.REPAY_RECEIVED
+                            else -> LedgerKind.REPAY_PAID
+                        }
+                        val leId = db.ledgerEntryDao().insert(
+                            LedgerEntryEntity(
+                                personId = pId,
+                                kind = kind,
+                                amountPaise = amt,
+                                accountId = accId,
+                                dateEpochDay = day,
+                                note = cmd.note?.takeIf { it.isNotBlank() },
+                                sourceInboxId = inboxItemId
+                            )
+                        )
+                        createdLedgerIds.add(leId)
+                        lastUsedAccountId = accId
+                        savedCount++
+                    }
+
+                    CommandType.RECURRING -> {
+                        val amt = cmd.amountPaise ?: continue
+                        val accId = cmd.accountId ?: continue
+                        val freq = cmd.frequency ?: continue
+                        if (amt <= 0L) continue
+                        val catId = resolveOrCreateCategory(cmd.categoryName, cmd.categoryId, CategoryKind.EXPENSE) ?: continue
+                        val baseDay = cmd.dateEpochDay ?: DateUtils.todayEpochDay()
+                        val nextDue = computeNextRecurringDate(baseDay, freq)
+                        val ruleId = db.recurringRuleDao().insert(
+                            RecurringRuleEntity(
+                                title = cmd.title?.ifBlank { null } ?: cmd.note?.ifBlank { null } ?: cmd.categoryName ?: "Recurring payment",
+                                amountPaise = amt,
+                                accountId = accId,
+                                categoryId = catId,
+                                frequency = freq,
+                                dayOfPeriod = cmd.dayOfPeriod ?: DateUtils.epochDayToYmd(baseDay).third,
+                                nextDueEpochDay = nextDue,
+                                active = true
+                            )
+                        )
+                        createdRecurringIds.add(ruleId)
+                        savedCount++
+                    }
+
+                    CommandType.BUY_ITEM -> {
+                        val itemName = cmd.title?.trim().orEmpty()
+                        if (itemName.isBlank()) continue
+                        val dueType = cmd.dueType ?: if (cmd.dateEpochDay != null) BuyDueType.DATE else BuyDueType.NONE
+                        val buyId = db.buyItemDao().insert(
+                            BuyItemEntity(
+                                name = itemName,
+                                dueType = dueType,
+                                dueEpochDay = if (dueType == BuyDueType.DATE) cmd.dateEpochDay else null,
+                                sourceInboxId = inboxItemId
+                            )
+                        )
+                        createdBuyIds.add(buyId)
+                        savedCount++
+                    }
+
+                    CommandType.TODO -> {
+                        val todoTitle = cmd.title?.trim().orEmpty()
+                        if (todoTitle.isBlank()) continue
+                        val todoId = db.todoDao().insert(
+                            TodoEntity(
+                                title = todoTitle,
+                                dueEpochDay = cmd.dateEpochDay,
+                                sourceInboxId = inboxItemId
+                            )
+                        )
+                        createdTodoIds.add(todoId)
+                        savedCount++
+                    }
+
+                    CommandType.REMINDER -> {
+                        val remTitle = cmd.title?.trim().orEmpty()
+                        val day = cmd.dateEpochDay ?: continue
+                        if (remTitle.isBlank()) continue
+                        val entity = ReminderEntity(
+                            title = remTitle,
+                            epochDay = day,
+                            timeOfDay = cmd.timeOfDay?.ifBlank { null } ?: userPrefs.defaultReminderTime,
+                            repeat = cmd.repeat ?: ReminderRepeat.NONE,
+                            note = cmd.note?.takeIf { it.isNotBlank() },
+                            notifyDayBefore = cmd.notifyDayBefore,
+                            sourceInboxId = inboxItemId
+                        )
+                        val remId = db.reminderDao().insert(entity)
+                        createdReminderIds.add(remId)
+                        createdReminders.add(entity.copy(id = remId))
+                        savedCount++
+                    }
+
+                    CommandType.EDIT_LAST -> {
+                        val latest = db.transactionDao().getMostRecent() ?: continue
+                        if (cmd.editField.equals("delete", ignoreCase = true) ||
+                            cmd.editNewValue.equals("delete", ignoreCase = true)
+                        ) {
+                            val items = db.expenseItemDao().getForTransaction(latest.id)
+                            deletedLastTx = latest to items
+                            db.transactionDao().deleteById(latest.id)
+                            savedCount++
+                        } else {
+                            if (previousEditedTx == null) previousEditedTx = latest
+                            val updated = applyEditLast(
+                                latest,
+                                cmd.editField,
+                                cmd.editNewValue,
+                                existingAccounts.map { it.id to it.name },
+                                existingCategories
+                            )
+                            db.transactionDao().update(updated)
+                            if (updated.type == TransactionType.EXPENSE && updated.categoryId != null) {
+                                touchedExpenseCatIds.add(updated.categoryId)
+                            }
+                            savedCount++
+                        }
+                    }
+                }
+            }
+
+            if (previousInbox != null) {
+                db.inboxDao().update(
+                    previousInbox!!.copy(
+                        status = InboxStatus.CONFIRMED,
+                        updatedAt = System.currentTimeMillis()
+                    )
+                )
+            }
+        }
+
+        if (lastUsedAccountId != null) {
+            prefs.setDefaultAccountId(lastUsedAccountId!!)
+        }
+
+        return ExecutionUndoBatch(
+            count = savedCount,
+            createdTransactionIds = createdTxIds,
+            createdLedgerIds = createdLedgerIds,
+            createdRecurringIds = createdRecurringIds,
+            createdBuyIds = createdBuyIds,
+            createdTodoIds = createdTodoIds,
+            createdReminderIds = createdReminderIds,
+            createdPersonIds = createdPersonIds,
+            createdCategoryIds = createdCategoryIds,
+            previousEditedTransaction = previousEditedTx,
+            deletedLastTransaction = deletedLastTx,
+            previousInboxItem = previousInbox,
+            touchedExpenseCategoryIds = touchedExpenseCatIds,
+            createdReminders = createdReminders
+        )
+    }
+
+    /** Reverses an entire confirmed batch in ONE atomic Room transaction. */
+    suspend fun undoBatch(batch: ExecutionUndoBatch) {
+        db.withTransaction {
+            batch.createdTransactionIds.forEach { db.transactionDao().deleteById(it) }
+            batch.createdLedgerIds.forEach { db.ledgerEntryDao().deleteById(it) }
+            batch.createdRecurringIds.forEach { db.recurringRuleDao().deleteById(it) }
+            batch.createdBuyIds.forEach { db.buyItemDao().deleteById(it) }
+            batch.createdTodoIds.forEach { db.todoDao().deleteById(it) }
+            batch.createdReminderIds.forEach { db.reminderDao().deleteById(it) }
+            batch.previousEditedTransaction?.let { db.transactionDao().update(it) }
+            batch.deletedLastTransaction?.let { (tx, items) ->
+                val restoredId = db.transactionDao().insert(tx)
+                if (items.isNotEmpty()) {
+                    db.expenseItemDao().insertAll(items.map { it.copy(id = 0L, transactionId = restoredId) })
+                }
+            }
+            batch.previousInboxItem?.let { db.inboxDao().update(it) }
+            batch.createdPersonIds.forEach { pid ->
+                db.personDao().getById(pid)?.let { db.personDao().delete(it) }
+            }
+            batch.createdCategoryIds.forEach { cid ->
+                db.categoryDao().getById(cid)?.let { db.categoryDao().delete(it) }
+            }
+        }
+    }
+
+    private fun applyEditLast(
+        tx: TransactionEntity,
+        field: String?,
+        newValue: String?,
+        accounts: List<Pair<Long, String>>,
+        categories: List<CategoryEntity>
+    ): TransactionEntity {
+        val f = field?.lowercase()?.trim() ?: return tx
+        val v = newValue?.trim() ?: return tx
+        return when (f) {
+            "amount" -> {
+                val paise = MoneyUtils.parseHinglishAmountToPaise(v) ?: return tx
+                tx.copy(amountPaise = paise)
+            }
+            "note" -> tx.copy(note = v)
+            "payee" -> tx.copy(payee = v)
+            "date" -> {
+                val day = DateUtils.parseIsoDate(v) ?: return tx
+                tx.copy(dateEpochDay = day)
+            }
+            "account" -> {
+                val accId = accounts.firstOrNull { it.second.equals(v, ignoreCase = true) }?.first ?: return tx
+                tx.copy(accountId = accId)
+            }
+            "category" -> {
+                val catId = categories.firstOrNull { it.name.equals(v, ignoreCase = true) }?.id ?: return tx
+                tx.copy(categoryId = catId)
+            }
+            else -> tx
+        }
+    }
+
+    companion object {
+        fun computeNextRecurringDate(fromEpochDay: Long, frequency: String): Long {
+            return when (frequency) {
+                RecurringFrequency.WEEKLY -> fromEpochDay + 7L
+                RecurringFrequency.YEARLY -> DateUtils.addYears(fromEpochDay, 1)
+                else -> DateUtils.addMonths(fromEpochDay, 1)
+            }
+        }
+    }
+}

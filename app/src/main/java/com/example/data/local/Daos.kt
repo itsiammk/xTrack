@@ -1,0 +1,336 @@
+package com.example.data.local
+
+import androidx.room.Dao
+import androidx.room.Delete
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.Query
+import androidx.room.Update
+import kotlinx.coroutines.flow.Flow
+
+@Dao
+interface AccountDao {
+    @Query("SELECT * FROM accounts ORDER BY archived ASC, id ASC")
+    fun observeAll(): Flow<List<AccountEntity>>
+
+    @Query("SELECT * FROM accounts WHERE archived = 0 ORDER BY id ASC")
+    fun observeActive(): Flow<List<AccountEntity>>
+
+    @Query("SELECT * FROM accounts")
+    suspend fun getAll(): List<AccountEntity>
+
+    @Query("SELECT * FROM accounts WHERE id = :id")
+    suspend fun getById(id: Long): AccountEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(account: AccountEntity): Long
+
+    @Update
+    suspend fun update(account: AccountEntity)
+
+    @Delete
+    suspend fun delete(account: AccountEntity)
+
+    @Query("SELECT COUNT(*) FROM transactions WHERE accountId = :accountId OR toAccountId = :accountId")
+    suspend fun countTransactionsUsing(accountId: Long): Int
+
+    @Query("SELECT COUNT(*) FROM ledger_entries WHERE accountId = :accountId")
+    suspend fun countLedgerUsing(accountId: Long): Int
+
+    @Query("DELETE FROM accounts")
+    suspend fun deleteAll()
+}
+
+@Dao
+interface CategoryDao {
+    @Query("SELECT * FROM categories ORDER BY kind ASC, isDefault DESC, name ASC")
+    fun observeAll(): Flow<List<CategoryEntity>>
+
+    @Query("SELECT * FROM categories")
+    suspend fun getAll(): List<CategoryEntity>
+
+    @Query("SELECT * FROM categories WHERE id = :id")
+    suspend fun getById(id: Long): CategoryEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(category: CategoryEntity): Long
+
+    @Update
+    suspend fun update(category: CategoryEntity)
+
+    @Delete
+    suspend fun delete(category: CategoryEntity)
+
+    @Query("SELECT COUNT(*) FROM transactions WHERE categoryId = :categoryId")
+    suspend fun countTransactionsUsing(categoryId: Long): Int
+
+    @Query("UPDATE transactions SET categoryId = :toCategoryId WHERE categoryId = :fromCategoryId")
+    suspend fun reassignTransactions(fromCategoryId: Long, toCategoryId: Long)
+
+    @Query("DELETE FROM categories")
+    suspend fun deleteAll()
+}
+
+@Dao
+interface TransactionDao {
+    @Query("SELECT * FROM transactions ORDER BY dateEpochDay DESC, createdAt DESC")
+    fun observeAll(): Flow<List<TransactionEntity>>
+
+    @Query("SELECT * FROM transactions WHERE dateEpochDay BETWEEN :startDay AND :endDay ORDER BY dateEpochDay DESC, createdAt DESC")
+    fun observeInRange(startDay: Long, endDay: Long): Flow<List<TransactionEntity>>
+
+    @Query("SELECT * FROM transactions ORDER BY dateEpochDay DESC, createdAt DESC")
+    suspend fun getAll(): List<TransactionEntity>
+
+    @Query("SELECT * FROM transactions WHERE dateEpochDay BETWEEN :startDay AND :endDay ORDER BY dateEpochDay DESC, createdAt DESC")
+    suspend fun getInRange(startDay: Long, endDay: Long): List<TransactionEntity>
+
+    @Query("SELECT * FROM transactions WHERE id = :id")
+    suspend fun getById(id: Long): TransactionEntity?
+
+    @Query("SELECT * FROM transactions ORDER BY createdAt DESC LIMIT 1")
+    suspend fun getMostRecent(): TransactionEntity?
+
+    @Query(
+        "SELECT * FROM transactions WHERE amountPaise = :amountPaise AND accountId = :accountId " +
+            "AND createdAt >= :sinceMillis ORDER BY createdAt DESC LIMIT 5"
+    )
+    suspend fun findPotentialDuplicates(amountPaise: Long, accountId: Long, sinceMillis: Long): List<TransactionEntity>
+
+    @Query(
+        "SELECT COALESCE(SUM(amountPaise), 0) FROM transactions " +
+            "WHERE type = 'EXPENSE' AND categoryId = :categoryId AND dateEpochDay BETWEEN :startDay AND :endDay"
+    )
+    suspend fun sumExpenseForCategoryInRange(categoryId: Long, startDay: Long, endDay: Long): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(tx: TransactionEntity): Long
+
+    @Update
+    suspend fun update(tx: TransactionEntity)
+
+    @Query("DELETE FROM transactions WHERE id = :id")
+    suspend fun deleteById(id: Long)
+
+    @Query("DELETE FROM transactions")
+    suspend fun deleteAll()
+}
+
+@Dao
+interface ExpenseItemDao {
+    @Query("SELECT * FROM expense_items")
+    fun observeAll(): Flow<List<ExpenseItemEntity>>
+
+    @Query("SELECT * FROM expense_items")
+    suspend fun getAll(): List<ExpenseItemEntity>
+
+    @Query("SELECT * FROM expense_items WHERE transactionId = :txId ORDER BY id ASC")
+    suspend fun getForTransaction(txId: Long): List<ExpenseItemEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(items: List<ExpenseItemEntity>)
+
+    @Query("DELETE FROM expense_items WHERE transactionId = :txId")
+    suspend fun deleteForTransaction(txId: Long)
+
+    @Query("DELETE FROM expense_items")
+    suspend fun deleteAll()
+}
+
+@Dao
+interface PersonDao {
+    @Query("SELECT * FROM people ORDER BY name ASC")
+    fun observeAll(): Flow<List<PersonEntity>>
+
+    @Query("SELECT * FROM people ORDER BY name ASC")
+    suspend fun getAll(): List<PersonEntity>
+
+    @Query("SELECT * FROM people WHERE id = :id")
+    suspend fun getById(id: Long): PersonEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(person: PersonEntity): Long
+
+    @Update
+    suspend fun update(person: PersonEntity)
+
+    @Delete
+    suspend fun delete(person: PersonEntity)
+
+    @Query("DELETE FROM people")
+    suspend fun deleteAll()
+}
+
+@Dao
+interface LedgerEntryDao {
+    @Query("SELECT * FROM ledger_entries ORDER BY dateEpochDay DESC, createdAt DESC")
+    fun observeAll(): Flow<List<LedgerEntryEntity>>
+
+    @Query("SELECT * FROM ledger_entries WHERE personId = :personId ORDER BY dateEpochDay DESC, createdAt DESC")
+    fun observeForPerson(personId: Long): Flow<List<LedgerEntryEntity>>
+
+    @Query("SELECT * FROM ledger_entries ORDER BY dateEpochDay DESC, createdAt DESC")
+    suspend fun getAll(): List<LedgerEntryEntity>
+
+    @Query("SELECT * FROM ledger_entries WHERE dateEpochDay BETWEEN :startDay AND :endDay ORDER BY dateEpochDay DESC, createdAt DESC")
+    suspend fun getInRange(startDay: Long, endDay: Long): List<LedgerEntryEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(entry: LedgerEntryEntity): Long
+
+    @Update
+    suspend fun update(entry: LedgerEntryEntity)
+
+    @Query("DELETE FROM ledger_entries WHERE id = :id")
+    suspend fun deleteById(id: Long)
+
+    @Query("DELETE FROM ledger_entries")
+    suspend fun deleteAll()
+}
+
+@Dao
+interface RecurringRuleDao {
+    @Query("SELECT * FROM recurring_rules ORDER BY active DESC, nextDueEpochDay ASC")
+    fun observeAll(): Flow<List<RecurringRuleEntity>>
+
+    @Query("SELECT * FROM recurring_rules")
+    suspend fun getAll(): List<RecurringRuleEntity>
+
+    @Query("SELECT * FROM recurring_rules WHERE active = 1 AND nextDueEpochDay <= :todayEpochDay")
+    suspend fun getDueRules(todayEpochDay: Long): List<RecurringRuleEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(rule: RecurringRuleEntity): Long
+
+    @Update
+    suspend fun update(rule: RecurringRuleEntity)
+
+    @Query("DELETE FROM recurring_rules WHERE id = :id")
+    suspend fun deleteById(id: Long)
+
+    @Query("DELETE FROM recurring_rules")
+    suspend fun deleteAll()
+}
+
+@Dao
+interface BuyItemDao {
+    @Query("SELECT * FROM buy_items ORDER BY done ASC, createdAt DESC")
+    fun observeAll(): Flow<List<BuyItemEntity>>
+
+    @Query("SELECT * FROM buy_items ORDER BY done ASC, createdAt DESC")
+    suspend fun getAll(): List<BuyItemEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(item: BuyItemEntity): Long
+
+    @Update
+    suspend fun update(item: BuyItemEntity)
+
+    @Query("DELETE FROM buy_items WHERE id = :id")
+    suspend fun deleteById(id: Long)
+
+    @Query("DELETE FROM buy_items")
+    suspend fun deleteAll()
+}
+
+@Dao
+interface TodoDao {
+    @Query("SELECT * FROM todos ORDER BY done ASC, CASE WHEN dueEpochDay IS NULL THEN 99999999 ELSE dueEpochDay END ASC, createdAt DESC")
+    fun observeAll(): Flow<List<TodoEntity>>
+
+    @Query("SELECT * FROM todos ORDER BY done ASC, createdAt DESC")
+    suspend fun getAll(): List<TodoEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(todo: TodoEntity): Long
+
+    @Update
+    suspend fun update(todo: TodoEntity)
+
+    @Query("DELETE FROM todos WHERE id = :id")
+    suspend fun deleteById(id: Long)
+
+    @Query("DELETE FROM todos")
+    suspend fun deleteAll()
+}
+
+@Dao
+interface ReminderDao {
+    @Query("SELECT * FROM reminders ORDER BY done ASC, epochDay ASC, timeOfDay ASC")
+    fun observeAll(): Flow<List<ReminderEntity>>
+
+    @Query("SELECT * FROM reminders ORDER BY done ASC, epochDay ASC")
+    suspend fun getAll(): List<ReminderEntity>
+
+    @Query("SELECT * FROM reminders WHERE done = 0")
+    suspend fun getActive(): List<ReminderEntity>
+
+    @Query("SELECT * FROM reminders WHERE id = :id")
+    suspend fun getById(id: Long): ReminderEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(reminder: ReminderEntity): Long
+
+    @Update
+    suspend fun update(reminder: ReminderEntity)
+
+    @Query("DELETE FROM reminders WHERE id = :id")
+    suspend fun deleteById(id: Long)
+
+    @Query("DELETE FROM reminders")
+    suspend fun deleteAll()
+}
+
+@Dao
+interface BudgetDao {
+    @Query("SELECT * FROM budgets ORDER BY id ASC")
+    fun observeAll(): Flow<List<BudgetEntity>>
+
+    @Query("SELECT * FROM budgets")
+    suspend fun getAll(): List<BudgetEntity>
+
+    @Query("SELECT * FROM budgets WHERE categoryId = :categoryId LIMIT 1")
+    suspend fun getForCategory(categoryId: Long): BudgetEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(budget: BudgetEntity): Long
+
+    @Query("DELETE FROM budgets WHERE categoryId = :categoryId")
+    suspend fun deleteForCategory(categoryId: Long)
+
+    @Query("DELETE FROM budgets")
+    suspend fun deleteAll()
+}
+
+@Dao
+interface InboxDao {
+    @Query("SELECT * FROM inbox_items ORDER BY createdAt DESC")
+    fun observeAll(): Flow<List<InboxItemEntity>>
+
+    @Query("SELECT * FROM inbox_items WHERE status IN ('UNPARSED', 'PARSING', 'READY_TO_REVIEW', 'FAILED') ORDER BY createdAt DESC")
+    fun observePending(): Flow<List<InboxItemEntity>>
+
+    @Query("SELECT COUNT(*) FROM inbox_items WHERE status IN ('UNPARSED', 'PARSING', 'READY_TO_REVIEW', 'FAILED')")
+    fun observePendingCount(): Flow<Int>
+
+    @Query("SELECT * FROM inbox_items WHERE status = 'UNPARSED' ORDER BY createdAt ASC")
+    suspend fun getUnparsed(): List<InboxItemEntity>
+
+    @Query("SELECT * FROM inbox_items WHERE id = :id")
+    suspend fun getById(id: Long): InboxItemEntity?
+
+    @Query("SELECT * FROM inbox_items ORDER BY createdAt DESC")
+    suspend fun getAll(): List<InboxItemEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(item: InboxItemEntity): Long
+
+    @Update
+    suspend fun update(item: InboxItemEntity)
+
+    @Query("DELETE FROM inbox_items WHERE id = :id")
+    suspend fun deleteById(id: Long)
+
+    @Query("DELETE FROM inbox_items")
+    suspend fun deleteAll()
+}

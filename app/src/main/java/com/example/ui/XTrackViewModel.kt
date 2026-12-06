@@ -1,0 +1,843 @@
+package com.example.ui
+
+import android.app.Application
+import android.content.Intent
+import android.net.Uri
+import android.util.Log
+import androidx.core.content.FileProvider
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.XTrackApp
+import com.example.ai.CommandJsonCodec
+import com.example.ai.ProposedCommand
+import com.example.ai.RuleParser
+import com.example.ai.UserHabits
+import com.example.data.local.AccountEntity
+import com.example.data.local.BudgetEntity
+import com.example.data.local.BuyItemEntity
+import com.example.data.local.CategoryEntity
+import com.example.data.local.CategoryKind
+import com.example.data.local.ExpenseItemEntity
+import com.example.data.local.InboxInputType
+import com.example.data.local.InboxItemEntity
+import com.example.data.local.InboxStatus
+import com.example.data.local.LedgerEntryEntity
+import com.example.data.local.ParseErrorCode
+import com.example.data.local.PersonEntity
+import com.example.data.local.RecurringRuleEntity
+import com.example.data.local.ReminderEntity
+import com.example.data.local.ReminderRepeat
+import com.example.data.local.TodoEntity
+import com.example.data.local.TransactionEntity
+import com.example.data.local.TransactionType
+import com.example.data.prefs.LockTimeout
+import com.example.data.prefs.UserPrefs
+import com.example.domain.ExecutionUndoBatch
+import com.example.domain.util.DateUtils
+import com.example.ui.theme.ThemeMode
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+
+private const val TAG = "XTrackViewModel"
+
+data class ReviewSession(
+    val inboxItem: InboxItemEntity,
+    val originalCommands: List<ProposedCommand>,
+    val commands: List<ProposedCommand>,
+    val latestTransaction: TransactionEntity?
+)
+
+data class AddSheetRequest(
+    val initialTab: RuleParser.ManualTab = RuleParser.ManualTab.EXPENSE,
+    val prefill: RuleParser.ManualPrefill? = null,
+    val sourceInboxId: Long? = null,
+    val editTransaction: TransactionEntity? = null,
+    val editTransactionItems: List<ExpenseItemEntity> = emptyList(),
+    val editBuyItem: BuyItemEntity? = null,
+    val editTodo: TodoEntity? = null,
+    val editReminder: ReminderEntity? = null,
+    val preselectedPersonId: Long? = null
+)
+
+sealed interface UiEvent {
+    data class Toast(
+        val message: String,
+        val actionLabel: String? = null,
+        val durationMs: Long = 4000L,
+        val onAction: (() -> Unit)? = null
+    ) : UiEvent
+
+    data class ShareFile(val uri: Uri, val mimeType: String, val title: String) : UiEvent
+    data object OpenInbox : UiEvent
+}
+
+data class XTrackUiState(
+    val isLoading: Boolean = true,
+    val isOnline: Boolean = true,
+    val prefs: UserPrefs = UserPrefs(),
+    val accounts: List<AccountEntity> = emptyList(),
+    val categories: List<CategoryEntity> = emptyList(),
+    val transactions: List<TransactionEntity> = emptyList(),
+    val expenseItems: List<ExpenseItemEntity> = emptyList(),
+    val people: List<PersonEntity> = emptyList(),
+    val ledgerEntries: List<LedgerEntryEntity> = emptyList(),
+    val recurringRules: List<RecurringRuleEntity> = emptyList(),
+    val buyItems: List<BuyItemEntity> = emptyList(),
+    val todos: List<TodoEntity> = emptyList(),
+    val reminders: List<ReminderEntity> = emptyList(),
+    val budgets: List<BudgetEntity> = emptyList(),
+    val inboxItems: List<InboxItemEntity> = emptyList(),
+    val accountBalances: Map<Long, Long> = emptyMap(),
+    val personBalances: Map<Long, Long> = emptyMap(),
+    val isParsingInForeground: Boolean = false,
+    val isExporting: Boolean = false,
+    val activeReview: ReviewSession? = null,
+    val activeAddRequest: AddSheetRequest? = null,
+    val showExportSheet: Boolean = false,
+    val selectedPersonId: Long? = null,
+    val moneyFilterAccountId: Long? = null
+) {
+    val activeAccounts: List<AccountEntity> get() = accounts.filter { !it.archived }
+    val pendingInboxCount: Int
+        get() = inboxItems.count {
+            it.status == InboxStatus.UNPARSED ||
+                it.status == InboxStatus.PARSING ||
+                it.status == InboxStatus.READY_TO_REVIEW ||
+                it.status == InboxStatus.FAILED
+        }
+    val waitingInboxCount: Int
+        get() = inboxItems.count { it.status == InboxStatus.UNPARSED || it.status == InboxStatus.PARSING }
+    val hasQuotaWait: Boolean
+        get() = inboxItems.any { it.status == InboxStatus.UNPARSED && it.errorCode == ParseErrorCode.QUOTA }
+}
+
+class XTrackViewModel(application: Application) : AndroidViewModel(application) {
+    private val container = (application as XTrackApp).container
+    private val repo = container.repository
+    private val prefsRepo = container.prefs
+    private val pipeline = container.inboxPipeline
+    private val executor = container.commandExecutor
+    private val scheduler = container.reminderScheduler
+
+    private val _uiState = MutableStateFlow(XTrackUiState())
+    val uiState: StateFlow<XTrackUiState> = _uiState.asStateFlow()
+
+    private val _events = MutableSharedFlow<UiEvent>(extraBufferCapacity = 16)
+    val events: SharedFlow<UiEvent> = _events.asSharedFlow()
+
+    private var lastUndoBatch: ExecutionUndoBatch? = null
+
+    init {
+        viewModelScope.launch {
+            repo.ensureDefaultsSeeded()
+            pipeline.processDueRecurringRules()
+            scheduler.rescheduleAll(container.db)
+        }
+
+        // Observe connectivity
+        viewModelScope.launch {
+            container.connectivity.isOnline.collect { online ->
+                val wasOffline = !_uiState.value.isOnline
+                _uiState.update { it.copy(isOnline = online) }
+                if (online && wasOffline && _uiState.value.waitingInboxCount > 0) {
+                    retryAllWaiting(silent = true)
+                }
+            }
+        }
+
+        // Observe preferences
+        viewModelScope.launch {
+            prefsRepo.prefsFlow.collect { prefs ->
+                _uiState.update { it.copy(prefs = prefs) }
+            }
+        }
+
+        // Combine Room streams in two groups for type safety
+        viewModelScope.launch {
+            combine(
+                repo.accounts,
+                repo.categories,
+                repo.transactions,
+                repo.expenseItems,
+                repo.people
+            ) { acc, cat, tx, ei, ppl ->
+                CoreDataA(acc, cat, tx, ei, ppl)
+            }.combine(
+                combine(
+                    repo.ledgerEntries,
+                    repo.recurringRules,
+                    repo.buyItems,
+                    repo.todos,
+                    repo.reminders
+                ) { le, rr, buy, todo, rem ->
+                    CoreDataB(le, rr, buy, todo, rem)
+                }
+            ) { a, b -> a to b }
+                .combine(combine(repo.budgets, repo.inboxItems) { bud, inb -> bud to inb }) { (a, b), (bud, inb) ->
+                    Triple(a, b, bud to inb)
+                }
+                .collect { (a, b, c) ->
+                    val accBalances = repo.computeAccountBalances(a.accounts, a.transactions, b.ledgerEntries)
+                    val pplBalances = repo.computePersonBalances(a.people, b.ledgerEntries)
+                    _uiState.update {
+                        it.copy(
+                            isLoading = false,
+                            accounts = a.accounts,
+                            categories = a.categories,
+                            transactions = a.transactions,
+                            expenseItems = a.expenseItems,
+                            people = a.people,
+                            ledgerEntries = b.ledgerEntries,
+                            recurringRules = b.recurringRules,
+                            buyItems = b.buyItems,
+                            todos = b.todos,
+                            reminders = b.reminders,
+                            budgets = c.first,
+                            inboxItems = c.second,
+                            accountBalances = accBalances,
+                            personBalances = pplBalances
+                        )
+                    }
+                }
+        }
+    }
+
+    private data class CoreDataA(
+        val accounts: List<AccountEntity>,
+        val categories: List<CategoryEntity>,
+        val transactions: List<TransactionEntity>,
+        val expenseItems: List<ExpenseItemEntity>,
+        val people: List<PersonEntity>
+    )
+
+    private data class CoreDataB(
+        val ledgerEntries: List<LedgerEntryEntity>,
+        val recurringRules: List<RecurringRuleEntity>,
+        val buyItems: List<BuyItemEntity>,
+        val todos: List<TodoEntity>,
+        val reminders: List<ReminderEntity>
+    )
+
+    fun emitToast(
+        message: String,
+        actionLabel: String? = null,
+        durationMs: Long = if (actionLabel != null) 8000L else 4000L,
+        onAction: (() -> Unit)? = null
+    ) {
+        _events.tryEmit(UiEvent.Toast(message, actionLabel, durationMs, onAction))
+    }
+
+    // ---- Capture & Inbox Pipeline ----
+
+    fun submitComposer(text: String, isVoice: Boolean) {
+        val clean = text.trim()
+        if (clean.isEmpty()) return
+
+        viewModelScope.launch {
+            val saved = pipeline.capture(
+                rawText = clean,
+                inputType = if (isVoice) InboxInputType.VOICE else InboxInputType.TEXT
+            )
+            if (!container.connectivity.checkOnlineNow()) {
+                emitToast("Saved offline. I'll understand it when internet is back.")
+                return@launch
+            }
+            emitToast("Saved. Understanding it…", durationMs = 2500L)
+            _uiState.update { it.copy(isParsingInForeground = true) }
+            try {
+                val parsed = pipeline.parseItem(saved.id)
+                if (parsed != null && parsed.status == InboxStatus.READY_TO_REVIEW) {
+                    openReviewForInbox(parsed)
+                } else if (parsed != null) {
+                    val msg = when (parsed.errorCode) {
+                        ParseErrorCode.QUOTA -> "AI limit reached — saved in Inbox, will retry."
+                        ParseErrorCode.OFFLINE -> "Saved offline. Will understand when online."
+                        ParseErrorCode.TIMEOUT -> "Timed out — saved in Inbox, will retry."
+                        else -> "Saved in Inbox. Tap Inbox to retry or file manually."
+                    }
+                    emitToast(msg)
+                }
+            } finally {
+                _uiState.update { it.copy(isParsingInForeground = false) }
+            }
+        }
+    }
+
+    fun openReviewForInbox(item: InboxItemEntity) {
+        viewModelScope.launch {
+            val rawCmds = item.parsedJson?.let { CommandJsonCodec.decodeStrict(it) } ?: emptyList()
+            val enriched = executor.enrichForReview(rawCmds)
+            val latestTx = container.db.transactionDao().getMostRecent()
+            _uiState.update {
+                it.copy(
+                    activeReview = ReviewSession(
+                        inboxItem = item,
+                        originalCommands = enriched,
+                        commands = enriched,
+                        latestTransaction = latestTx
+                    )
+                )
+            }
+        }
+    }
+
+    fun updateReviewCommands(updated: List<ProposedCommand>) {
+        _uiState.update { state ->
+            state.activeReview?.let { session ->
+                state.copy(activeReview = session.copy(commands = updated))
+            } ?: state
+        }
+    }
+
+    fun dismissReviewKeepForLater() {
+        val session = _uiState.value.activeReview ?: return
+        viewModelScope.launch {
+            // Persist any edits made in review back into parsedJson
+            val encoded = CommandJsonCodec.encode(session.commands)
+            repo.updateInboxItem(
+                session.inboxItem.copy(
+                    status = InboxStatus.READY_TO_REVIEW,
+                    parsedJson = encoded,
+                    updatedAt = System.currentTimeMillis()
+                )
+            )
+            _uiState.update { it.copy(activeReview = null) }
+            emitToast("Kept in Inbox for later")
+        }
+    }
+
+    fun discardReviewAll() {
+        val session = _uiState.value.activeReview ?: return
+        val prev = session.inboxItem
+        viewModelScope.launch {
+            repo.updateInboxItem(prev.copy(status = InboxStatus.DISCARDED, updatedAt = System.currentTimeMillis()))
+            _uiState.update { it.copy(activeReview = null) }
+            emitToast("Discarded entry", actionLabel = "Undo") {
+                viewModelScope.launch { repo.updateInboxItem(prev) }
+            }
+        }
+    }
+
+    fun confirmReview() {
+        val session = _uiState.value.activeReview ?: return
+        viewModelScope.launch {
+            try {
+                val batch = executor.executeConfirmed(
+                    inboxItemId = session.inboxItem.id,
+                    commands = session.commands
+                )
+                // Learn from user's corrections & confirmed mappings and persist habits for future AI CONTEXT
+                val currentHabits = prefsRepo.getHabits()
+                val updatedHabits = UserHabits.learnFromReview(
+                    current = currentHabits,
+                    originalCommands = session.originalCommands,
+                    confirmedCommands = session.commands,
+                    rawInputText = session.inboxItem.rawText
+                )
+                prefsRepo.saveHabits(updatedHabits)
+
+                lastUndoBatch = batch
+                batch.createdReminders.forEach { scheduler.schedule(it) }
+                if (batch.touchedExpenseCategoryIds.isNotEmpty()) {
+                    pipeline.evaluateBudgets(batch.touchedExpenseCategoryIds)
+                }
+                _uiState.update { it.copy(activeReview = null) }
+                val label = if (batch.count == 1) "Saved 1 entry" else "Saved ${batch.count} entries"
+                emitToast(label, actionLabel = "Undo", durationMs = 10_000L) {
+                    undoLastBatch()
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed confirming commands", e)
+                emitToast("Could not save entries: ${e.localizedMessage ?: "unknown error"}")
+            }
+        }
+    }
+
+    private fun undoLastBatch() {
+        val batch = lastUndoBatch ?: return
+        lastUndoBatch = null
+        viewModelScope.launch {
+            executor.undoBatch(batch)
+            batch.createdReminderIds.forEach { scheduler.cancel(it) }
+            emitToast("Reverted ${batch.count} entries")
+        }
+    }
+
+    fun retryInboxItem(itemId: Long, editedRawText: String? = null) {
+        viewModelScope.launch {
+            if (!container.connectivity.checkOnlineNow()) {
+                emitToast("Still offline. Will retry when internet returns.")
+                return@launch
+            }
+            if (editedRawText != null) {
+                val existing = repo.getInboxItem(itemId)
+                if (existing != null) {
+                    repo.updateInboxItem(existing.copy(rawText = editedRawText.trim(), status = InboxStatus.UNPARSED, attempts = 0))
+                }
+            }
+            _uiState.update { it.copy(isParsingInForeground = true, activeReview = null) }
+            try {
+                val result = pipeline.parseItem(itemId)
+                if (result?.status == InboxStatus.READY_TO_REVIEW) {
+                    openReviewForInbox(result)
+                } else {
+                    emitToast("Still couldn't parse. You can file it manually.")
+                }
+            } finally {
+                _uiState.update { it.copy(isParsingInForeground = false) }
+            }
+        }
+    }
+
+    fun retryAllWaiting(silent: Boolean = false) {
+        viewModelScope.launch {
+            if (!container.connectivity.checkOnlineNow()) {
+                if (!silent) emitToast("You're offline. Will retry automatically once connected.")
+                return@launch
+            }
+            _uiState.update { it.copy(isParsingInForeground = true) }
+            try {
+                val count = pipeline.retryAllWaiting(fromBackground = false)
+                if (!silent) {
+                    emitToast(if (count > 0) "$count entries ready to review" else "No waiting entries ready yet")
+                }
+            } finally {
+                _uiState.update { it.copy(isParsingInForeground = false) }
+            }
+        }
+    }
+
+    fun deleteInboxItem(item: InboxItemEntity) {
+        viewModelScope.launch {
+            repo.deleteInboxItem(item.id)
+            emitToast("Deleted inbox item", actionLabel = "Undo") {
+                viewModelScope.launch { repo.insertInboxItem(item) }
+            }
+        }
+    }
+
+    fun fileInboxManually(item: InboxItemEntity) {
+        val prefill = RuleParser.extractPrefill(item.rawText)
+        _uiState.update {
+            it.copy(
+                activeReview = null,
+                activeAddRequest = AddSheetRequest(
+                    initialTab = prefill.tab,
+                    prefill = prefill,
+                    sourceInboxId = item.id
+                )
+            )
+        }
+    }
+
+    // ---- Manual Add / Edit Sheet ----
+
+    fun openAddSheet(request: AddSheetRequest = AddSheetRequest()) {
+        _uiState.update { it.copy(activeAddRequest = request) }
+    }
+
+    fun closeAddSheet() {
+        _uiState.update { it.copy(activeAddRequest = null) }
+    }
+
+    fun openReminderById(reminderId: Long) {
+        viewModelScope.launch {
+            val rem = container.db.reminderDao().getById(reminderId) ?: return@launch
+            openAddSheet(AddSheetRequest(initialTab = RuleParser.ManualTab.REMINDER, editReminder = rem))
+        }
+    }
+
+    fun saveManualTransaction(
+        tx: TransactionEntity,
+        items: List<ExpenseItemEntity>,
+        sourceInboxId: Long?
+    ) {
+        viewModelScope.launch {
+            val isEdit = tx.id != 0L
+            val previousPair = if (isEdit) {
+                val old = container.db.transactionDao().getById(tx.id)
+                val oldItems = container.db.expenseItemDao().getForTransaction(tx.id)
+                if (old != null) old to oldItems else null
+            } else null
+
+            val savedId = repo.saveTransaction(tx, items)
+            prefsRepo.setDefaultAccountId(tx.accountId)
+            if (sourceInboxId != null) {
+                repo.getInboxItem(sourceInboxId)?.let {
+                    repo.updateInboxItem(it.copy(status = InboxStatus.CONFIRMED, updatedAt = System.currentTimeMillis()))
+                }
+            }
+            if (tx.type == TransactionType.EXPENSE && tx.categoryId != null) {
+                pipeline.evaluateBudgets(setOf(tx.categoryId))
+            }
+            closeAddSheet()
+            emitToast(
+                if (isEdit) "Transaction updated" else "Saved entry",
+                actionLabel = "Undo",
+                durationMs = 8000L
+            ) {
+                viewModelScope.launch {
+                    if (isEdit && previousPair != null) {
+                        repo.saveTransaction(previousPair.first, previousPair.second)
+                    } else {
+                        repo.deleteTransaction(savedId)
+                    }
+                }
+            }
+        }
+    }
+
+    fun deleteTransaction(txId: Long) {
+        viewModelScope.launch {
+            val removed = repo.deleteTransaction(txId) ?: return@launch
+            emitToast("Transaction deleted", actionLabel = "Undo", durationMs = 8000L) {
+                viewModelScope.launch { repo.restoreTransaction(removed.first, removed.second) }
+            }
+        }
+    }
+
+    fun duplicateTransaction(tx: TransactionEntity, items: List<ExpenseItemEntity>) {
+        viewModelScope.launch {
+            val copyTx = tx.copy(id = 0L, dateEpochDay = DateUtils.todayEpochDay(), createdAt = System.currentTimeMillis())
+            val newId = repo.saveTransaction(copyTx, items.map { it.copy(id = 0L, transactionId = 0L) })
+            emitToast("Duplicated entry", actionLabel = "Undo") {
+                viewModelScope.launch { repo.deleteTransaction(newId) }
+            }
+        }
+    }
+
+    fun saveLedgerEntry(entry: LedgerEntryEntity, sourceInboxId: Long?) {
+        viewModelScope.launch {
+            val id = repo.saveLedgerEntry(entry)
+            prefsRepo.setDefaultAccountId(entry.accountId)
+            if (sourceInboxId != null) {
+                repo.getInboxItem(sourceInboxId)?.let {
+                    repo.updateInboxItem(it.copy(status = InboxStatus.CONFIRMED, updatedAt = System.currentTimeMillis()))
+                }
+            }
+            closeAddSheet()
+            emitToast("Ledger entry saved", actionLabel = "Undo") {
+                viewModelScope.launch { repo.deleteLedgerEntry(id) }
+            }
+        }
+    }
+
+    fun deleteLedgerEntry(entry: LedgerEntryEntity) {
+        viewModelScope.launch {
+            repo.deleteLedgerEntry(entry.id)
+            emitToast("Ledger entry deleted", actionLabel = "Undo") {
+                viewModelScope.launch { repo.saveLedgerEntry(entry.copy(id = 0L)) }
+            }
+        }
+    }
+
+    fun createPerson(name: String, aliases: String = "", onCreated: ((Long) -> Unit)? = null) {
+        val clean = name.trim()
+        if (clean.isEmpty()) return
+        viewModelScope.launch {
+            val id = repo.insertPerson(PersonEntity(name = clean, aliases = aliases.trim()))
+            onCreated?.invoke(id)
+            emitToast("Added $clean")
+        }
+    }
+
+    fun createCategoryQuick(name: String, kind: String, icon: String = "other", colorHex: String = "#52525B", onCreated: ((Long) -> Unit)? = null) {
+        val clean = name.trim()
+        if (clean.isEmpty()) return
+        viewModelScope.launch {
+            val id = repo.insertCategory(
+                CategoryEntity(name = clean, icon = icon, colorHex = colorHex, kind = kind, isDefault = false)
+            )
+            onCreated?.invoke(id)
+            emitToast("Created category $clean")
+        }
+    }
+
+    // ---- Plan (Buy, To-do, Reminders) ----
+
+    fun saveBuyItem(item: BuyItemEntity, sourceInboxId: Long?) {
+        viewModelScope.launch {
+            val isNew = item.id == 0L
+            val id = repo.saveBuyItem(item)
+            if (sourceInboxId != null) {
+                repo.getInboxItem(sourceInboxId)?.let {
+                    repo.updateInboxItem(it.copy(status = InboxStatus.CONFIRMED, updatedAt = System.currentTimeMillis()))
+                }
+            }
+            closeAddSheet()
+            emitToast(if (isNew) "Added to Buy list" else "Updated Buy item", actionLabel = if (isNew) "Undo" else null) {
+                viewModelScope.launch { repo.deleteBuyItem(id) }
+            }
+        }
+    }
+
+    fun toggleBuyItem(item: BuyItemEntity) {
+        viewModelScope.launch {
+            val updated = item.copy(done = !item.done)
+            repo.saveBuyItem(updated)
+            if (updated.done) {
+                emitToast("Marked \"${item.name}\" bought", actionLabel = "Undo") {
+                    viewModelScope.launch { repo.saveBuyItem(item) }
+                }
+            }
+        }
+    }
+
+    fun deleteBuyItem(item: BuyItemEntity) {
+        viewModelScope.launch {
+            repo.deleteBuyItem(item.id)
+            emitToast("Deleted \"${item.name}\"", actionLabel = "Undo") {
+                viewModelScope.launch { repo.saveBuyItem(item.copy(id = 0L)) }
+            }
+        }
+    }
+
+    fun saveTodo(todo: TodoEntity, sourceInboxId: Long?) {
+        viewModelScope.launch {
+            val isNew = todo.id == 0L
+            val id = repo.saveTodo(todo)
+            if (sourceInboxId != null) {
+                repo.getInboxItem(sourceInboxId)?.let {
+                    repo.updateInboxItem(it.copy(status = InboxStatus.CONFIRMED, updatedAt = System.currentTimeMillis()))
+                }
+            }
+            closeAddSheet()
+            emitToast(if (isNew) "Added to-do" else "Updated to-do", actionLabel = if (isNew) "Undo" else null) {
+                viewModelScope.launch { repo.deleteTodo(id) }
+            }
+        }
+    }
+
+    fun toggleTodo(todo: TodoEntity) {
+        viewModelScope.launch {
+            val updated = todo.copy(done = !todo.done)
+            repo.saveTodo(updated)
+            if (updated.done) {
+                emitToast("Completed \"${todo.title}\"", actionLabel = "Undo") {
+                    viewModelScope.launch { repo.saveTodo(todo) }
+                }
+            }
+        }
+    }
+
+    fun deleteTodo(todo: TodoEntity) {
+        viewModelScope.launch {
+            repo.deleteTodo(todo.id)
+            emitToast("Deleted \"${todo.title}\"", actionLabel = "Undo") {
+                viewModelScope.launch { repo.saveTodo(todo.copy(id = 0L)) }
+            }
+        }
+    }
+
+    fun saveReminder(reminder: ReminderEntity, sourceInboxId: Long?) {
+        viewModelScope.launch {
+            val isNew = reminder.id == 0L
+            val id = repo.saveReminder(reminder)
+            scheduler.schedule(reminder.copy(id = id))
+            if (sourceInboxId != null) {
+                repo.getInboxItem(sourceInboxId)?.let {
+                    repo.updateInboxItem(it.copy(status = InboxStatus.CONFIRMED, updatedAt = System.currentTimeMillis()))
+                }
+            }
+            closeAddSheet()
+            emitToast(if (isNew) "Reminder scheduled" else "Reminder updated", actionLabel = if (isNew) "Undo" else null) {
+                viewModelScope.launch {
+                    repo.deleteReminder(id)
+                    scheduler.cancel(id)
+                }
+            }
+        }
+    }
+
+    fun toggleReminder(reminder: ReminderEntity) {
+        viewModelScope.launch {
+            val updated = if (!reminder.done && reminder.repeat != ReminderRepeat.NONE) {
+                val nextDay = when (reminder.repeat) {
+                    ReminderRepeat.MONTHLY -> DateUtils.addMonths(reminder.epochDay, 1)
+                    ReminderRepeat.YEARLY -> DateUtils.addYears(reminder.epochDay, 1)
+                    else -> reminder.epochDay
+                }
+                reminder.copy(epochDay = nextDay, done = false)
+            } else {
+                reminder.copy(done = !reminder.done)
+            }
+            repo.saveReminder(updated)
+            if (updated.done) scheduler.cancel(updated.id) else scheduler.schedule(updated)
+            emitToast(
+                if (reminder.repeat != ReminderRepeat.NONE && !reminder.done) "Moved to next occurrence"
+                else if (updated.done) "Completed \"${reminder.title}\"" else "Reopened reminder",
+                actionLabel = "Undo"
+            ) {
+                viewModelScope.launch {
+                    repo.saveReminder(reminder)
+                    if (reminder.done) scheduler.cancel(reminder.id) else scheduler.schedule(reminder)
+                }
+            }
+        }
+    }
+
+    fun deleteReminder(reminder: ReminderEntity) {
+        viewModelScope.launch {
+            repo.deleteReminder(reminder.id)
+            scheduler.cancel(reminder.id)
+            emitToast("Deleted reminder", actionLabel = "Undo") {
+                viewModelScope.launch {
+                    val newId = repo.saveReminder(reminder.copy(id = 0L))
+                    scheduler.schedule(reminder.copy(id = newId))
+                }
+            }
+        }
+    }
+
+    // ---- Accounts, Categories, Budgets, Settings ----
+
+    fun saveAccount(account: AccountEntity) {
+        viewModelScope.launch {
+            if (account.id == 0L) repo.insertAccount(account) else repo.updateAccount(account)
+            emitToast("Account saved")
+        }
+    }
+
+    fun archiveOrDeleteAccount(account: AccountEntity) {
+        viewModelScope.launch {
+            if (repo.canDeleteAccount(account.id)) {
+                repo.deleteAccount(account)
+                emitToast("Deleted ${account.name}")
+            } else {
+                repo.updateAccount(account.copy(archived = !account.archived))
+                emitToast(if (!account.archived) "Archived ${account.name} (in use)" else "Restored ${account.name}")
+            }
+        }
+    }
+
+    fun saveCategory(category: CategoryEntity) {
+        viewModelScope.launch {
+            if (category.id == 0L) repo.insertCategory(category) else repo.updateCategory(category)
+            emitToast("Category saved")
+        }
+    }
+
+    fun deleteOrReassignCategory(category: CategoryEntity, reassignToId: Long?) {
+        viewModelScope.launch {
+            val count = repo.countCategoryUsage(category.id)
+            if (count > 0 && reassignToId == null) {
+                emitToast("Category is in use by $count entries — pick a category to reassign first.")
+                return@launch
+            }
+            if (category.isDefault && count > 0) {
+                emitToast("Default categories in use cannot be deleted; rename it instead.")
+                return@launch
+            }
+            repo.deleteCategory(category, reassignToId)
+            emitToast("Deleted ${category.name}")
+        }
+    }
+
+    fun setBudget(categoryId: Long, limitPaise: Long) {
+        viewModelScope.launch {
+            repo.upsertBudget(categoryId, limitPaise)
+            emitToast(if (limitPaise > 0L) "Budget saved" else "Budget removed")
+        }
+    }
+
+    fun toggleRecurringRule(rule: RecurringRuleEntity) {
+        viewModelScope.launch {
+            repo.saveRecurringRule(rule.copy(active = !rule.active))
+        }
+    }
+
+    fun deleteRecurringRule(ruleId: Long) {
+        viewModelScope.launch {
+            repo.deleteRecurringRule(ruleId)
+            emitToast("Recurring rule removed")
+        }
+    }
+
+    fun setThemeMode(mode: ThemeMode) = viewModelScope.launch { prefsRepo.setThemeMode(mode) }
+    fun setAppLockEnabled(enabled: Boolean) = viewModelScope.launch { prefsRepo.setAppLockEnabled(enabled) }
+    fun setLockTimeout(timeout: LockTimeout) = viewModelScope.launch { prefsRepo.setLockTimeout(timeout) }
+    fun setDefaultReminderTime(time: String) = viewModelScope.launch { prefsRepo.setDefaultReminderTime(time) }
+    fun setDefaultNotifyDayBefore(enabled: Boolean) = viewModelScope.launch { prefsRepo.setDefaultNotifyDayBefore(enabled) }
+    fun setBudgetAlertsEnabled(enabled: Boolean) = viewModelScope.launch { prefsRepo.setBudgetAlertsEnabled(enabled) }
+
+    fun openExportSheet(open: Boolean) = _uiState.update { it.copy(showExportSheet = open) }
+    fun selectPerson(personId: Long?) = _uiState.update { it.copy(selectedPersonId = personId) }
+    fun setMoneyAccountFilter(accountId: Long?) = _uiState.update { it.copy(moneyFilterAccountId = accountId) }
+
+    // ---- Export & Backup ----
+
+    fun exportExcel(startEpochDay: Long?, endEpochDay: Long?) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isExporting = true) }
+            try {
+                val file = withContext(Dispatchers.IO) {
+                    container.excelExporter.export(startEpochDay, endEpochDay)
+                }
+                shareFile(
+                    file = file,
+                    mimeType = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    title = "Export xTrack Excel"
+                )
+                _uiState.update { it.copy(showExportSheet = false) }
+            } catch (e: Exception) {
+                Log.e(TAG, "Excel export failed", e)
+                emitToast("Export failed: ${e.localizedMessage ?: "unknown error"}")
+            } finally {
+                _uiState.update { it.copy(isExporting = false) }
+            }
+        }
+    }
+
+    fun exportJsonBackup() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isExporting = true) }
+            try {
+                val file = withContext(Dispatchers.IO) {
+                    container.jsonBackupManager.exportToFile()
+                }
+                shareFile(file = file, mimeType = "application/json", title = "Share xTrack JSON backup")
+                emitToast("Backup ready to share")
+            } catch (e: Exception) {
+                Log.e(TAG, "JSON export failed", e)
+                emitToast("Backup failed: ${e.localizedMessage ?: "unknown error"}")
+            } finally {
+                _uiState.update { it.copy(isExporting = false) }
+            }
+        }
+    }
+
+    fun importJsonBackup(rawJson: String, replaceAll: Boolean) {
+        viewModelScope.launch {
+            try {
+                val count = withContext(Dispatchers.IO) {
+                    container.jsonBackupManager.importFromJson(rawJson, replaceAll)
+                }
+                repo.ensureDefaultsSeeded()
+                scheduler.rescheduleAll(container.db)
+                emitToast("Imported $count records")
+            } catch (e: Exception) {
+                Log.e(TAG, "JSON import failed", e)
+                emitToast("Invalid backup file: ${e.localizedMessage ?: "could not parse JSON"}")
+            }
+        }
+    }
+
+    private fun shareFile(file: File, mimeType: String, title: String) {
+        val app = getApplication<Application>()
+        val uri = FileProvider.getUriForFile(app, "${app.packageName}.fileprovider", file)
+        _events.tryEmit(UiEvent.ShareFile(uri, mimeType, title))
+    }
+
+    fun hasNotificationPermission(): Boolean = container.notifications.hasNotificationPermission()
+    fun canScheduleExactAlarms(): Boolean = scheduler.canScheduleExact()
+}

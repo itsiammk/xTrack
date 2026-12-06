@@ -1,0 +1,16 @@
+<resources>
+    <string name="app_name">xTrack</string>
+    <string name="nav_home">Home</string>
+    <string name="nav_money">Money</string>
+    <string name="nav_people">People</string>
+    <string name="nav_plan">Plan</string>
+    <string name="nav_settings">Settings</string>
+    <string name="offline_badge">Offline</string>
+    <string name="lock_title">xTrack is locked</string>
+    <string name="lock_subtitle">Authenticate with fingerprint or device PIN to continue.</string>
+    <string name="lock_unlock_btn">Unlock</string>
+    <string name="composer_placeholder">Type or speak: 200 grocery, Kamlesh ko 20k diye…</string>
+    <string name="composer_hint">Local-first · Saved to Inbox before AI</string>
+    <string name="voice_offline_toast">Voice needs internet on this phone. Type instead.</string>
+    <string name="about_privacy">Data stays on this phone</string>
+</resources>

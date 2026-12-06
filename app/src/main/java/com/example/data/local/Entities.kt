@@ -1,0 +1,233 @@
+package com.example.data.local
+
+import androidx.room.Entity
+import androidx.room.ForeignKey
+import androidx.room.Index
+import androidx.room.PrimaryKey
+
+object AccountType {
+    const val BANK = "BANK"
+    const val CASH = "CASH"
+    const val UPI = "UPI"
+    const val CREDIT_CARD = "CREDIT_CARD"
+    val all = listOf(BANK, CASH, UPI, CREDIT_CARD)
+}
+
+object CategoryKind {
+    const val EXPENSE = "EXPENSE"
+    const val INCOME = "INCOME"
+}
+
+object TransactionType {
+    const val EXPENSE = "EXPENSE"
+    const val INCOME = "INCOME"
+    const val TRANSFER = "TRANSFER"
+}
+
+object LedgerKind {
+    const val LEND = "LEND"
+    const val BORROW = "BORROW"
+    const val REPAY_RECEIVED = "REPAY_RECEIVED"
+    const val REPAY_PAID = "REPAY_PAID"
+}
+
+object RecurringFrequency {
+    const val MONTHLY = "MONTHLY"
+    const val WEEKLY = "WEEKLY"
+    const val YEARLY = "YEARLY"
+}
+
+object BuyDueType {
+    const val TODAY = "TODAY"
+    const val WEEK = "WEEK"
+    const val MONTH = "MONTH"
+    const val DATE = "DATE"
+    const val NONE = "NONE"
+}
+
+object ReminderRepeat {
+    const val NONE = "NONE"
+    const val MONTHLY = "MONTHLY"
+    const val YEARLY = "YEARLY"
+}
+
+object InboxInputType {
+    const val VOICE = "VOICE"
+    const val TEXT = "TEXT"
+}
+
+object InboxStatus {
+    const val UNPARSED = "UNPARSED"
+    const val PARSING = "PARSING"
+    const val READY_TO_REVIEW = "READY_TO_REVIEW"
+    const val CONFIRMED = "CONFIRMED"
+    const val DISCARDED = "DISCARDED"
+    const val FAILED = "FAILED"
+}
+
+object ParseErrorCode {
+    const val OFFLINE = "OFFLINE"
+    const val TIMEOUT = "TIMEOUT"
+    const val QUOTA = "QUOTA"
+    const val INVALID_JSON = "INVALID_JSON"
+    const val UNKNOWN = "UNKNOWN"
+}
+
+@Entity(tableName = "accounts")
+data class AccountEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val name: String,
+    val type: String, // BANK | CASH | UPI | CREDIT_CARD
+    val openingBalancePaise: Long = 0L,
+    val archived: Boolean = false
+)
+
+@Entity(tableName = "categories")
+data class CategoryEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val name: String,
+    val icon: String,
+    val colorHex: String,
+    val kind: String, // EXPENSE | INCOME
+    val isDefault: Boolean = false
+)
+
+@Entity(
+    tableName = "transactions",
+    indices = [
+        Index(value = ["dateEpochDay"]),
+        Index(value = ["categoryId"]),
+        Index(value = ["accountId"]),
+        Index(value = ["personId"])
+    ]
+)
+data class TransactionEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val type: String, // EXPENSE | INCOME | TRANSFER
+    val amountPaise: Long,
+    val accountId: Long,
+    val toAccountId: Long? = null,
+    val categoryId: Long? = null,
+    val personId: Long? = null,
+    val payee: String? = null,
+    val note: String? = null,
+    val dateEpochDay: Long,
+    val createdAt: Long = System.currentTimeMillis(),
+    val sourceInboxId: Long? = null
+)
+
+@Entity(
+    tableName = "expense_items",
+    foreignKeys = [
+        ForeignKey(
+            entity = TransactionEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["transactionId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [Index(value = ["transactionId"])]
+)
+data class ExpenseItemEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val transactionId: Long,
+    val name: String,
+    val amountPaise: Long
+)
+
+@Entity(tableName = "people")
+data class PersonEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val name: String,
+    val aliases: String = "" // comma-separated aliases
+)
+
+@Entity(
+    tableName = "ledger_entries",
+    indices = [Index(value = ["personId"]), Index(value = ["accountId"]), Index(value = ["dateEpochDay"])]
+)
+data class LedgerEntryEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val personId: Long,
+    val kind: String, // LEND | BORROW | REPAY_RECEIVED | REPAY_PAID
+    val amountPaise: Long,
+    val accountId: Long,
+    val dateEpochDay: Long,
+    val note: String? = null,
+    val createdAt: Long = System.currentTimeMillis(),
+    val sourceInboxId: Long? = null
+)
+
+@Entity(tableName = "recurring_rules")
+data class RecurringRuleEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val title: String,
+    val amountPaise: Long,
+    val accountId: Long,
+    val categoryId: Long,
+    val frequency: String, // MONTHLY | WEEKLY | YEARLY
+    val dayOfPeriod: Int, // dayOfMonth (1..31) or dayOfWeek (1..7)
+    val nextDueEpochDay: Long,
+    val active: Boolean = true
+)
+
+@Entity(tableName = "buy_items")
+data class BuyItemEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val name: String,
+    val dueType: String, // TODAY | WEEK | MONTH | DATE | NONE
+    val dueEpochDay: Long? = null,
+    val done: Boolean = false,
+    val createdAt: Long = System.currentTimeMillis(),
+    val sourceInboxId: Long? = null
+)
+
+@Entity(tableName = "todos")
+data class TodoEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val title: String,
+    val dueEpochDay: Long? = null,
+    val done: Boolean = false,
+    val createdAt: Long = System.currentTimeMillis(),
+    val sourceInboxId: Long? = null
+)
+
+@Entity(tableName = "reminders")
+data class ReminderEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val title: String,
+    val epochDay: Long,
+    val timeOfDay: String = "09:00", // HH:mm
+    val repeat: String = ReminderRepeat.NONE, // NONE | MONTHLY | YEARLY
+    val note: String? = null,
+    val done: Boolean = false,
+    val notifyDayBefore: Boolean = true,
+    val createdAt: Long = System.currentTimeMillis(),
+    val sourceInboxId: Long? = null
+)
+
+@Entity(
+    tableName = "budgets",
+    indices = [Index(value = ["categoryId"], unique = true)]
+)
+data class BudgetEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val categoryId: Long,
+    val monthlyLimitPaise: Long
+)
+
+@Entity(
+    tableName = "inbox_items",
+    indices = [Index(value = ["status"])]
+)
+data class InboxItemEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val rawText: String,
+    val inputType: String, // VOICE | TEXT
+    val status: String, // UNPARSED | PARSING | READY_TO_REVIEW | CONFIRMED | DISCARDED | FAILED
+    val errorCode: String? = null,
+    val parsedJson: String? = null,
+    val attempts: Int = 0,
+    val createdAt: Long = System.currentTimeMillis(),
+    val updatedAt: Long = System.currentTimeMillis()
+)

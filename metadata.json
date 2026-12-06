@@ -1,0 +1,6 @@
+{
+  "name": "xTrack",
+  "description": "Local-first personal finance, lending ledger, and planner with voice and Hinglish AI command capture.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

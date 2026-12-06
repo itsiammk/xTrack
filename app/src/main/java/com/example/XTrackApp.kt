@@ -1,0 +1,50 @@
+package com.example
+
+import android.app.Application
+import com.example.ai.CommandParser
+import com.example.ai.GeminiCommandParser
+import com.example.data.local.XTrackDatabase
+import com.example.data.prefs.PreferencesRepository
+import com.example.data.repository.XTrackRepository
+import com.example.domain.CommandExecutor
+import com.example.domain.InboxPipeline
+import com.example.domain.export.ExcelExporter
+import com.example.domain.export.JsonBackupManager
+import com.example.platform.ConnectivityMonitor
+import com.example.platform.NotificationHelper
+import com.example.platform.ReminderScheduler
+
+class AppContainer(context: Application) {
+    val db: XTrackDatabase = XTrackDatabase.getInstance(context)
+    val prefs: PreferencesRepository = PreferencesRepository(context)
+    val repository: XTrackRepository = XTrackRepository(db)
+    val connectivity: ConnectivityMonitor = ConnectivityMonitor(context)
+    val notifications: NotificationHelper = NotificationHelper(context)
+    val reminderScheduler: ReminderScheduler = ReminderScheduler(context)
+    val commandParser: CommandParser = GeminiCommandParser()
+    val commandExecutor: CommandExecutor = CommandExecutor(db, prefs)
+    val inboxPipeline: InboxPipeline = InboxPipeline(
+        context = context,
+        db = db,
+        prefs = prefs,
+        parser = commandParser,
+        connectivity = connectivity,
+        notifications = notifications
+    )
+    val excelExporter: ExcelExporter = ExcelExporter(context, db)
+    val jsonBackupManager: JsonBackupManager = JsonBackupManager(context, db, prefs)
+}
+
+class XTrackApp : Application() {
+    lateinit var container: AppContainer
+        private set
+
+    override fun onCreate() {
+        super.onCreate()
+        // NOTE: Firebase App Check is intentionally NOT initialized here.
+        // It is strictly initialized in MainActivity.onCreate(savedInstanceState) with the launch intent.
+        container = AppContainer(this)
+        container.notifications.createChannels()
+        InboxPipeline.scheduleDailyWorker(this)
+    }
+}

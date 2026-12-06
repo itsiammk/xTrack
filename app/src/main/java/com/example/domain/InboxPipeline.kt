@@ -1,0 +1,385 @@
+package com.example.domain
+
+import android.content.Context
+import androidx.work.BackoffPolicy
+import androidx.work.Constraints
+import androidx.work.CoroutineWorker
+import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.ExistingWorkPolicy
+import androidx.work.NetworkType
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.WorkManager
+import androidx.work.WorkerParameters
+import com.example.XTrackApp
+import com.example.ai.CommandJsonCodec
+import com.example.ai.CommandParser
+import com.example.ai.CommandType
+import com.example.ai.ContextAccount
+import com.example.ai.ContextCategory
+import com.example.ai.ContextPerson
+import com.example.ai.ContextRecentEntry
+import com.example.ai.ParseInput
+import com.example.ai.ParseResult
+import com.example.ai.ProposedCommand
+import com.example.data.local.InboxInputType
+import com.example.data.local.InboxItemEntity
+import com.example.data.local.InboxStatus
+import com.example.data.local.LedgerKind
+import com.example.data.local.ParseErrorCode
+import com.example.data.local.XTrackDatabase
+import com.example.data.prefs.PreferencesRepository
+import com.example.domain.util.DateUtils
+import com.example.domain.util.MoneyUtils
+import com.example.platform.ConnectivityMonitor
+import com.example.platform.NotificationHelper
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Locale
+import java.util.TimeZone
+import java.util.concurrent.TimeUnit
+
+class InboxPipeline(
+    private val context: Context,
+    private val db: XTrackDatabase,
+    private val prefs: PreferencesRepository,
+    private val parser: CommandParser,
+    private val connectivity: ConnectivityMonitor,
+    private val notifications: NotificationHelper
+) {
+    /**
+     * INBOX FIRST: saves raw input as UNPARSED immediately before any AI call.
+     */
+    suspend fun capture(rawText: String, inputType: String): InboxItemEntity {
+        val clean = rawText.trim()
+        val now = System.currentTimeMillis()
+        val entity = InboxItemEntity(
+            rawText = clean,
+            inputType = inputType,
+            status = InboxStatus.UNPARSED,
+            errorCode = if (connectivity.checkOnlineNow()) null else ParseErrorCode.OFFLINE,
+            createdAt = now,
+            updatedAt = now
+        )
+        val id = db.inboxDao().insert(entity)
+        val saved = entity.copy(id = id)
+        if (!connectivity.checkOnlineNow()) {
+            scheduleRetryWorker(isQuotaBackoff = false)
+        }
+        return saved
+    }
+
+    /**
+     * Runs CommandParser on a single InboxItem, updating its state machine safely.
+     * Never throws; returns the updated InboxItemEntity.
+     */
+    suspend fun parseItem(itemId: Long): InboxItemEntity? {
+        val current = db.inboxDao().getById(itemId) ?: return null
+        if (!connectivity.checkOnlineNow()) {
+            val offline = current.copy(
+                status = InboxStatus.UNPARSED,
+                errorCode = ParseErrorCode.OFFLINE,
+                updatedAt = System.currentTimeMillis()
+            )
+            db.inboxDao().update(offline)
+            scheduleRetryWorker(isQuotaBackoff = false)
+            return offline
+        }
+
+        val parsing = current.copy(
+            status = InboxStatus.PARSING,
+            errorCode = null,
+            updatedAt = System.currentTimeMillis()
+        )
+        db.inboxDao().update(parsing)
+
+        // Build CONTEXT in Asia/Kolkata
+        val ist = TimeZone.getTimeZone("Asia/Kolkata")
+        val cal = Calendar.getInstance(ist)
+        val todayIso = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { timeZone = ist }.format(cal.time)
+        val weekday = SimpleDateFormat("EEEE", Locale.US).apply { timeZone = ist }.format(cal.time)
+        val currentTime24h = SimpleDateFormat("HH:mm", Locale.US).apply { timeZone = ist }.format(cal.time)
+
+        val allAccounts = db.accountDao().getAll()
+        val accountsById = allAccounts.associateBy { it.id }
+        val activeAccounts = allAccounts.filter { !it.archived }.map { ContextAccount(it.name, it.type) }
+
+        val allCategories = db.categoryDao().getAll()
+        val categoriesById = allCategories.associateBy { it.id }
+        val contextCategories = allCategories.map { ContextCategory(it.name, it.kind) }
+
+        val allPeople = db.personDao().getAll()
+        val peopleById = allPeople.associateBy { it.id }
+        val allLedger = db.ledgerEntryDao().getAll()
+        val personBalPaise = mutableMapOf<Long, Long>()
+        for (le in allLedger) {
+            val delta = when (le.kind) {
+                LedgerKind.LEND, LedgerKind.REPAY_PAID -> le.amountPaise
+                LedgerKind.BORROW, LedgerKind.REPAY_RECEIVED -> -le.amountPaise
+                else -> 0L
+            }
+            personBalPaise[le.personId] = (personBalPaise[le.personId] ?: 0L) + delta
+        }
+        val contextPeople = allPeople.map { p ->
+            ContextPerson(
+                name = p.name,
+                aliases = p.aliases,
+                balanceRupees = (personBalPaise[p.id] ?: 0L) / 100.0
+            )
+        }
+
+        val habits = prefs.getHabits()
+
+        // Last 5 confirmed entries across transactions and ledger
+        val recentTx = db.transactionDao().getAll().take(5).map { tx ->
+            tx.createdAt to ContextRecentEntry(
+                type = tx.type.lowercase(),
+                amountRupees = tx.amountPaise / 100.0,
+                account = accountsById[tx.accountId]?.name,
+                category = categoriesById[tx.categoryId]?.name,
+                person = peopleById[tx.personId]?.name,
+                payee = tx.payee,
+                note = tx.note,
+                date = DateUtils.formatIsoDate(tx.dateEpochDay)
+            )
+        }
+        val recentLedger = allLedger.take(5).map { le ->
+            val kindName = when (le.kind) {
+                LedgerKind.LEND -> CommandType.LEND
+                LedgerKind.BORROW -> CommandType.BORROW
+                LedgerKind.REPAY_RECEIVED -> CommandType.REPAYMENT_RECEIVED
+                else -> CommandType.REPAYMENT_PAID
+            }
+            le.createdAt to ContextRecentEntry(
+                type = kindName,
+                amountRupees = le.amountPaise / 100.0,
+                account = accountsById[le.accountId]?.name,
+                category = null,
+                person = peopleById[le.personId]?.name,
+                payee = null,
+                note = le.note,
+                date = DateUtils.formatIsoDate(le.dateEpochDay)
+            )
+        }
+        val last5Confirmed = (recentTx + recentLedger)
+            .sortedByDescending { it.first }
+            .take(5)
+            .map { it.second }
+
+        val result = parser.parse(
+            ParseInput(
+                text = current.rawText,
+                todayIsoDate = todayIso,
+                weekday = weekday,
+                currentTime24h = currentTime24h,
+                timezone = "Asia/Kolkata",
+                accounts = activeAccounts,
+                categories = contextCategories,
+                people = contextPeople,
+                habits = habits,
+                last5Confirmed = last5Confirmed
+            )
+        )
+
+        return when (result) {
+            is ParseResult.Success -> {
+                val ready = parsing.copy(
+                    status = InboxStatus.READY_TO_REVIEW,
+                    errorCode = null,
+                    parsedJson = result.normalizedJson,
+                    updatedAt = System.currentTimeMillis()
+                )
+                db.inboxDao().update(ready)
+                ready
+            }
+
+            is ParseResult.Failure -> {
+                val nextAttempts = current.attempts + 1
+                val newStatus = if (nextAttempts >= 5) InboxStatus.FAILED else InboxStatus.UNPARSED
+                val failed = parsing.copy(
+                    status = newStatus,
+                    errorCode = result.code,
+                    attempts = nextAttempts,
+                    updatedAt = System.currentTimeMillis()
+                )
+                db.inboxDao().update(failed)
+                if (newStatus == InboxStatus.UNPARSED && result.retryable) {
+                    scheduleRetryWorker(isQuotaBackoff = result.code == ParseErrorCode.QUOTA)
+                }
+                failed
+            }
+        }
+    }
+
+    /** Retries all UNPARSED waiting items. Returns number of items that became READY_TO_REVIEW. */
+    suspend fun retryAllWaiting(fromBackground: Boolean): Int {
+        if (!connectivity.checkOnlineNow()) return 0
+        val waiting = db.inboxDao().getUnparsed()
+        var readyCount = 0
+        for (item in waiting) {
+            val updated = parseItem(item.id)
+            if (updated?.status == InboxStatus.READY_TO_REVIEW) {
+                readyCount++
+            } else if (updated?.errorCode == ParseErrorCode.QUOTA) {
+                break // stop hammering quota
+            }
+        }
+        if (fromBackground && readyCount > 0) {
+            notifications.showInboxReadyNotification(readyCount)
+        }
+        return readyCount
+    }
+
+    /** Evaluates monthly category budgets and fires 80% / 100% alerts once per month. */
+    suspend fun evaluateBudgets(categoryIds: Set<Long>) {
+        val userPrefs = prefs.getCurrent()
+        if (!userPrefs.budgetAlertsEnabled) return
+        val today = DateUtils.todayEpochDay()
+        val monthStart = DateUtils.startOfMonth(today)
+        val monthEnd = DateUtils.endOfMonth(today)
+        val monthKey = DateUtils.formatMonthKey(today)
+
+        val targetIds = if (categoryIds.isEmpty()) {
+            db.budgetDao().getAll().map { it.categoryId }.toSet()
+        } else {
+            categoryIds
+        }
+
+        for (catId in targetIds) {
+            val budget = db.budgetDao().getForCategory(catId) ?: continue
+            if (budget.monthlyLimitPaise <= 0L) continue
+            val spent = db.transactionDao().sumExpenseForCategoryInRange(catId, monthStart, monthEnd)
+            val pct = ((spent * 100L) / budget.monthlyLimitPaise).toInt()
+            val alreadyNotified = prefs.getBudgetNotifiedLevel(catId, monthKey)
+            val categoryName = db.categoryDao().getById(catId)?.name ?: "Category"
+
+            if (pct >= 100 && alreadyNotified < 100) {
+                notifications.showBudgetNotification(
+                    categoryId = catId,
+                    categoryName = categoryName,
+                    percentUsed = pct,
+                    spentText = MoneyUtils.formatInr(spent),
+                    limitText = MoneyUtils.formatInr(budget.monthlyLimitPaise)
+                )
+                prefs.setBudgetNotifiedLevel(catId, monthKey, 100)
+            } else if (pct >= 80 && alreadyNotified < 80) {
+                notifications.showBudgetNotification(
+                    categoryId = catId,
+                    categoryName = categoryName,
+                    percentUsed = pct,
+                    spentText = MoneyUtils.formatInr(spent),
+                    limitText = MoneyUtils.formatInr(budget.monthlyLimitPaise)
+                )
+                prefs.setBudgetNotifiedLevel(catId, monthKey, 80)
+            }
+        }
+    }
+
+    /**
+     * Checks active recurring rules that are due today or earlier.
+     * NEVER silently creates transactions: creates READY_TO_REVIEW Inbox drafts for confirmation.
+     */
+    suspend fun processDueRecurringRules(): Int {
+        val today = DateUtils.todayEpochDay()
+        val dueRules = db.recurringRuleDao().getDueRules(today)
+        if (dueRules.isEmpty()) return 0
+
+        val accounts = db.accountDao().getAll().associateBy { it.id }
+        val categories = db.categoryDao().getAll().associateBy { it.id }
+        var createdDrafts = 0
+
+        for (rule in dueRules) {
+            val accName = accounts[rule.accountId]?.name
+            val catName = categories[rule.categoryId]?.name
+            val amtText = MoneyUtils.formatInr(rule.amountPaise)
+            val draftCmd = ProposedCommand(
+                type = CommandType.EXPENSE,
+                confidence = 1.0,
+                amountPaise = rule.amountPaise,
+                accountId = rule.accountId,
+                accountName = accName,
+                categoryId = rule.categoryId,
+                categoryName = catName,
+                note = rule.title,
+                dateEpochDay = rule.nextDueEpochDay
+            )
+            val now = System.currentTimeMillis()
+            db.inboxDao().insert(
+                InboxItemEntity(
+                    rawText = "${rule.title} $amtText due today — Confirm",
+                    inputType = InboxInputType.TEXT,
+                    status = InboxStatus.READY_TO_REVIEW,
+                    parsedJson = CommandJsonCodec.encode(listOf(draftCmd)),
+                    createdAt = now,
+                    updatedAt = now
+                )
+            )
+            val nextDue = CommandExecutor.computeNextRecurringDate(rule.nextDueEpochDay, rule.frequency)
+            db.recurringRuleDao().update(rule.copy(nextDueEpochDay = nextDue))
+            createdDrafts++
+        }
+        if (createdDrafts > 0) {
+            notifications.showInboxReadyNotification(createdDrafts)
+        }
+        return createdDrafts
+    }
+
+    fun scheduleRetryWorker(isQuotaBackoff: Boolean) {
+        val constraints = Constraints.Builder()
+            .setRequiredNetworkType(NetworkType.CONNECTED)
+            .build()
+        val builder = OneTimeWorkRequestBuilder<InboxRetryWorker>()
+            .setConstraints(constraints)
+            .setBackoffCriteria(
+                BackoffPolicy.EXPONENTIAL,
+                if (isQuotaBackoff) 15L else 1L,
+                TimeUnit.MINUTES
+            )
+        if (isQuotaBackoff) {
+            builder.setInitialDelay(15L, TimeUnit.MINUTES)
+        }
+        WorkManager.getInstance(context).enqueueUniqueWork(
+            WORK_INBOX_RETRY,
+            ExistingWorkPolicy.REPLACE,
+            builder.build()
+        )
+    }
+
+    companion object {
+        const val WORK_INBOX_RETRY = "xtrack_inbox_retry"
+        const val WORK_DAILY_CHECK = "xtrack_daily_check"
+
+        fun scheduleDailyWorker(context: Context) {
+            val req = PeriodicWorkRequestBuilder<DailyCheckWorker>(12, TimeUnit.HOURS).build()
+            WorkManager.getInstance(context).enqueueUniquePeriodicWork(
+                WORK_DAILY_CHECK,
+                ExistingPeriodicWorkPolicy.KEEP,
+                req
+            )
+        }
+    }
+}
+
+class InboxRetryWorker(
+    appContext: Context,
+    params: WorkerParameters
+) : CoroutineWorker(appContext, params) {
+    override suspend fun doWork(): Result {
+        val container = (applicationContext as? XTrackApp)?.container ?: return Result.success()
+        container.inboxPipeline.retryAllWaiting(fromBackground = true)
+        val remaining = container.db.inboxDao().getUnparsed()
+        return if (remaining.isEmpty()) Result.success() else Result.retry()
+    }
+}
+
+class DailyCheckWorker(
+    appContext: Context,
+    params: WorkerParameters
+) : CoroutineWorker(appContext, params) {
+    override suspend fun doWork(): Result {
+        val container = (applicationContext as? XTrackApp)?.container ?: return Result.success()
+        container.inboxPipeline.processDueRecurringRules()
+        container.inboxPipeline.evaluateBudgets(emptySet())
+        return Result.success()
+    }
+}
