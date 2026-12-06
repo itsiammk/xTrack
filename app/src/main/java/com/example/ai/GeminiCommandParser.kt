@@ -2,6 +2,7 @@ package com.example.ai
 
 import android.util.Log
 import com.example.data.local.ParseErrorCode
+import com.example.data.prefs.PreferencesRepository
 import com.google.firebase.Firebase
 import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
@@ -14,13 +15,18 @@ import com.google.firebase.ai.type.content
 import com.google.firebase.ai.type.generationConfig
 import com.google.firebase.ai.type.thinkingConfig
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.SocketTimeoutException
+import java.net.URL
 import java.net.UnknownHostException
 
 private const val TAG = "GeminiCommandParser"
@@ -41,12 +47,12 @@ private val TRANSIENT_SERVER_ERROR_PHRASES = listOf(
     "deadline exceeded"
 )
 
-class GeminiCommandParser : CommandParser {
+class GeminiCommandParser(
+    private val prefs: PreferencesRepository? = null
+) : CommandParser {
 
     // Exact system instruction as specified
-    private val systemPrompt = content {
-        text(
-            """
+    private val systemInstructionText = """
 You are the understanding engine of xTrack, a personal finance, to-do and reminder app for one person in India. The user types or speaks fast, messy Hinglish (Hindi in Roman letters mixed with English), with typos, missing words and speech-to-text errors. Your job: work out what the user MEANT and return structured commands that pre-fill forms. You never save anything; the user reviews and confirms.
 
 Be genuinely intelligent. Do not match keywords. Think like a sharp personal assistant who knows this user's life.
@@ -77,8 +83,10 @@ CONFIDENCE
 1.0 everything explicit. 0.8 one reasonable inference. 0.6 type is a judgement call. Below 0.5 return type "unknown" with the text.
 
 Output only JSON that matches the schema.
-            """.trimIndent()
-        )
+    """.trimIndent()
+
+    private val systemPrompt = content {
+        text(systemInstructionText)
     }
 
     private val responseSchema = Schema.obj(
@@ -291,6 +299,11 @@ Output only JSON that matches the schema.
             appendLine(input.text)
         }
 
+        val customApiKey = prefs?.getCustomGeminiApiKey().orEmpty().trim()
+        if (customApiKey.isNotEmpty()) {
+            return parseWithCustomApiKey(customApiKey, prompt)
+        }
+
         val jsonText = try {
             try {
                 withTimeout(PRIMARY_TIMEOUT_MS) { streamJson(primaryModel, prompt) }
@@ -336,6 +349,10 @@ Output only JSON that matches the schema.
             )
         }
 
+        return decodeParsedJson(jsonText)
+    }
+
+    private fun decodeParsedJson(jsonText: String): ParseResult {
         if (jsonText.isBlank()) {
             return ParseResult.Failure(
                 code = ParseErrorCode.INVALID_JSON,
@@ -355,5 +372,230 @@ Output only JSON that matches the schema.
             commands = commands,
             normalizedJson = CommandJsonCodec.encode(commands)
         )
+    }
+
+    private class RestHttpException(val statusCode: Int, val detail: String) : Exception(detail)
+
+    private suspend fun parseWithCustomApiKey(apiKey: String, prompt: String): ParseResult {
+        val attempts = listOf(
+            "gemini-4-hydrogen" to "LOW",
+            "gemini-3.8-flash" to "LOW",
+            "gemini-3.5-flash-lite" to "MINIMAL"
+        )
+        var lastError: Exception? = null
+        for ((index, spec) in attempts.withIndex()) {
+            val (modelName, thinkingLevel) = spec
+            try {
+                val jsonText = withTimeout(PRIMARY_TIMEOUT_MS) {
+                    callGeminiRestApi(apiKey, modelName, thinkingLevel, prompt)
+                }
+                return decodeParsedJson(jsonText)
+            } catch (e: TimeoutCancellationException) {
+                currentCoroutineContext().ensureActive()
+                lastError = e
+                Log.w(TAG, "Custom-key model $modelName timed out; trying fallback if available")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: RestHttpException) {
+                lastError = e
+                val lower = e.detail.lowercase()
+                val isAuthError = e.statusCode == 401 || e.statusCode == 403 ||
+                    "api key not valid" in lower || "api_key_invalid" in lower
+                if (isAuthError) {
+                    Log.e(TAG, "Custom Gemini API key rejected (${e.statusCode}): ${e.detail}")
+                    return ParseResult.Failure(
+                        code = ParseErrorCode.UNKNOWN,
+                        retryable = false,
+                        message = "Invalid Gemini API key. Check or remove it in Settings."
+                    )
+                }
+                val canFallback = index < attempts.lastIndex &&
+                    (e.statusCode == 404 || e.statusCode == 429 || e.statusCode == 503 || e.statusCode == 504)
+                if (!canFallback) {
+                    break
+                }
+                Log.w(TAG, "Custom-key model $modelName returned HTTP ${e.statusCode}; trying fallback")
+            } catch (e: Exception) {
+                lastError = e
+                if (e is UnknownHostException || e is IOException) break
+                if (index == attempts.lastIndex) break
+            }
+        }
+
+        val err = lastError
+        Log.e(TAG, "Custom-key Gemini parsing failed", err)
+        return when (err) {
+            is TimeoutCancellationException, is SocketTimeoutException -> ParseResult.Failure(
+                code = ParseErrorCode.TIMEOUT,
+                retryable = true,
+                message = "AI request timed out. Saved safely in Inbox and will retry."
+            )
+            is UnknownHostException, is IOException -> ParseResult.Failure(
+                code = ParseErrorCode.OFFLINE,
+                retryable = true,
+                message = "Waiting for internet."
+            )
+            is RestHttpException -> when (err.statusCode) {
+                429 -> ParseResult.Failure(
+                    code = ParseErrorCode.QUOTA,
+                    retryable = true,
+                    message = "Your Gemini API key quota was reached. Will retry later."
+                )
+                else -> ParseResult.Failure(
+                    code = ParseErrorCode.UNKNOWN,
+                    retryable = err.statusCode >= 500,
+                    message = err.detail.ifBlank { "Gemini API error (${err.statusCode})." }
+                )
+            }
+            else -> ParseResult.Failure(
+                code = ParseErrorCode.UNKNOWN,
+                retryable = false,
+                message = err?.localizedMessage ?: "Couldn't reach Gemini API right now."
+            )
+        }
+    }
+
+    private suspend fun callGeminiRestApi(
+        apiKey: String,
+        modelName: String,
+        thinkingLevel: String,
+        prompt: String
+    ): String = withContext(Dispatchers.IO) {
+        val endpoint = URL("https://generativelanguage.googleapis.com/v1beta/models/$modelName:generateContent")
+        val conn = (endpoint.openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            connectTimeout = PRIMARY_TIMEOUT_MS.toInt()
+            readTimeout = PRIMARY_TIMEOUT_MS.toInt()
+            doOutput = true
+            setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+            setRequestProperty("x-goog-api-key", apiKey)
+        }
+        try {
+            val body = JSONObject().apply {
+                put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemInstructionText))))
+                put(
+                    "contents",
+                    JSONArray().put(
+                        JSONObject()
+                            .put("role", "user")
+                            .put("parts", JSONArray().put(JSONObject().put("text", prompt)))
+                    )
+                )
+                put(
+                    "generationConfig",
+                    JSONObject().apply {
+                        put("temperature", 0)
+                        put("maxOutputTokens", 4096)
+                        put("responseMimeType", "application/json")
+                        put("responseSchema", buildRestResponseSchemaJson())
+                        put("thinkingConfig", JSONObject().put("thinkingLevel", thinkingLevel))
+                    }
+                )
+            }.toString()
+
+            conn.outputStream.use { os ->
+                os.write(body.toByteArray(Charsets.UTF_8))
+            }
+
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val rawResponse = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+
+            if (code !in 200..299) {
+                val errMsg = runCatching {
+                    JSONObject(rawResponse).optJSONObject("error")?.optString("message").orEmpty()
+                }.getOrDefault("")
+                throw RestHttpException(code, errMsg.ifBlank { "HTTP $code" })
+            }
+
+            val root = JSONObject(rawResponse)
+            val candidates = root.optJSONArray("candidates") ?: return@withContext ""
+            if (candidates.length() == 0) return@withContext ""
+            val parts = candidates.getJSONObject(0)
+                .optJSONObject("content")
+                ?.optJSONArray("parts")
+                ?: return@withContext ""
+            val sb = StringBuilder()
+            for (i in 0 until parts.length()) {
+                val p = parts.getJSONObject(i)
+                if (!p.optBoolean("thought", false)) {
+                    val t = p.optString("text", "")
+                    if (t.isNotEmpty()) sb.append(t)
+                }
+            }
+            sb.toString()
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun buildRestResponseSchemaJson(): JSONObject {
+        fun str(nullable: Boolean = true) = JSONObject().put("type", "STRING").apply {
+            if (nullable) put("nullable", true)
+        }
+        fun num(nullable: Boolean = true) = JSONObject().put("type", "NUMBER").apply {
+            if (nullable) put("nullable", true)
+        }
+        fun bool(nullable: Boolean = true) = JSONObject().put("type", "BOOLEAN").apply {
+            if (nullable) put("nullable", true)
+        }
+        val allTypes = JSONArray(
+            listOf(
+                CommandType.EXPENSE, CommandType.INCOME, CommandType.TRANSFER,
+                CommandType.LEND, CommandType.BORROW, CommandType.REPAYMENT_RECEIVED,
+                CommandType.REPAYMENT_PAID, CommandType.RECURRING, CommandType.BUY_ITEM,
+                CommandType.TODO, CommandType.REMINDER, CommandType.EDIT_LAST, CommandType.UNKNOWN
+            )
+        )
+        val altTypes = JSONArray(CommandType.allEditableTypes)
+
+        val itemSchema = JSONObject().apply {
+            put("type", "OBJECT")
+            put("properties", JSONObject().apply {
+                put("name", str(nullable = false))
+                put("amount", num(nullable = true))
+                put("quantity", str(nullable = true))
+            })
+            put("required", JSONArray(listOf("name")))
+        }
+
+        val commandProps = JSONObject().apply {
+            put("type", JSONObject().put("type", "STRING").put("enum", allTypes))
+            put("understood", str(nullable = false))
+            put("confidence", num(nullable = false))
+            put("reason", str(nullable = true))
+            put("alternative_type", JSONObject().put("type", "STRING").put("enum", altTypes).put("nullable", true))
+            put("amount", num(nullable = true))
+            put("account", str(nullable = true))
+            put("to_account", str(nullable = true))
+            put("category", str(nullable = true))
+            put("suggested_new_category", str(nullable = true))
+            put("person", str(nullable = true))
+            put("person_is_new", bool(nullable = true))
+            put("payee", str(nullable = true))
+            put("title", str(nullable = true))
+            put("date", str(nullable = true))
+            put("time", str(nullable = true))
+            put("due", str(nullable = true))
+            put("repeat", str(nullable = true))
+            put("frequency", str(nullable = true))
+            put("items", JSONObject().put("type", "ARRAY").put("items", itemSchema).put("nullable", true))
+            put("note", str(nullable = true))
+            put("edit_field", str(nullable = true))
+            put("edit_value", str(nullable = true))
+            put("missing_required", JSONObject().put("type", "ARRAY").put("items", str(nullable = false)).put("nullable", true))
+        }
+
+        val commandObj = JSONObject().apply {
+            put("type", "OBJECT")
+            put("properties", commandProps)
+            put("required", JSONArray(listOf("type", "understood", "confidence")))
+        }
+
+        return JSONObject().apply {
+            put("type", "OBJECT")
+            put("properties", JSONObject().put("commands", JSONObject().put("type", "ARRAY").put("items", commandObj)))
+            put("required", JSONArray(listOf("commands")))
+        }
     }
 }

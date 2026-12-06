@@ -1,20 +1,10 @@
 package com.example.ui.screens
 
-import android.Manifest
+import android.app.Activity
 import android.content.Intent
-import android.content.pm.PackageManager
-import android.os.Bundle
-import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
-import android.speech.SpeechRecognizer
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -45,13 +35,11 @@ import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.Inbox
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.NotificationsActive
-import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -60,7 +48,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -70,7 +57,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.core.content.ContextCompat
 import com.example.R
 import com.example.ai.RuleParser
 import com.example.data.local.AccountType
@@ -134,87 +120,42 @@ fun HomeScreen(
 
     var composerText by rememberSaveable { mutableStateOf("") }
     var capturedViaVoice by rememberSaveable { mutableStateOf(false) }
-    var isListening by remember { mutableStateOf(false) }
-    var preVoicePrefix by remember { mutableStateOf("") }
 
-    // SpeechRecognizer setup
-    val speechRecognizer = remember {
-        if (SpeechRecognizer.isRecognitionAvailable(context)) {
-            SpeechRecognizer.createSpeechRecognizer(context)
-        } else null
-    }
-
-    DisposableEffect(speechRecognizer) {
-        onDispose {
-            runCatching { speechRecognizer?.destroy() }
+    // Crash-proof system speech recognizer Activity launcher (avoids OEM SpeechRecognizer service-binding crashes)
+    val voiceLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val spoken = result.data
+                ?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+                ?.firstOrNull()
+                ?.trim()
+                .orEmpty()
+            if (spoken.isNotBlank()) {
+                val prefix = composerText.trim()
+                composerText = if (prefix.isBlank()) spoken else "$prefix $spoken"
+                capturedViaVoice = true
+            }
         }
     }
 
-    fun startVoiceRecognition() {
-        if (!state.isOnline || speechRecognizer == null) {
-            onToast(context.getString(R.string.voice_offline_toast))
-            return
-        }
-        preVoicePrefix = composerText.trim()
-        speechRecognizer.setRecognitionListener(object : RecognitionListener {
-            override fun onReadyForSpeech(params: Bundle?) { isListening = true }
-            override fun onBeginningOfSpeech() {}
-            override fun onRmsChanged(rmsdB: Float) {}
-            override fun onBufferReceived(buffer: ByteArray?) {}
-            override fun onEndOfSpeech() { isListening = false }
-            override fun onError(error: Int) {
-                isListening = false
-                if (error == SpeechRecognizer.ERROR_NETWORK || error == SpeechRecognizer.ERROR_NETWORK_TIMEOUT) {
-                    onToast(context.getString(R.string.voice_offline_toast))
-                }
-            }
-            override fun onResults(results: Bundle?) {
-                isListening = false
-                val spoken = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
-                if (spoken.isNotBlank()) {
-                    composerText = if (preVoicePrefix.isBlank()) spoken else "$preVoicePrefix $spoken"
-                    capturedViaVoice = true
-                }
-            }
-            override fun onPartialResults(partialResults: Bundle?) {
-                val partial = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
-                if (partial.isNotBlank()) {
-                    composerText = if (preVoicePrefix.isBlank()) partial else "$preVoicePrefix $partial"
-                    capturedViaVoice = true
-                }
-            }
-            override fun onEvent(eventType: Int, params: Bundle?) {}
-        })
+    fun launchVoiceInput() {
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-IN")
-            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+            putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak in Hinglish or English…")
+            putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, context.packageName)
         }
-        isListening = true
-        runCatching { speechRecognizer.startListening(intent) }.onFailure {
-            isListening = false
-            onToast(context.getString(R.string.voice_offline_toast))
-        }
-    }
-
-    val audioPermLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        if (granted) startVoiceRecognition()
-        else onToast("Microphone permission denied. Type instead.")
-    }
-
-    fun toggleMic() {
-        if (isListening) {
-            runCatching { speechRecognizer?.stopListening() }
-            isListening = false
+        val canHandle = runCatching {
+            intent.resolveActivity(context.packageManager) != null
+        }.getOrDefault(false)
+        if (!canHandle) {
+            onToast("Voice input isn't available on this phone. Please type instead.")
             return
         }
-        val hasPerm = ContextCompat.checkSelfPermission(
-            context,
-            Manifest.permission.RECORD_AUDIO
-        ) == PackageManager.PERMISSION_GRANTED
-        if (hasPerm) startVoiceRecognition() else audioPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        runCatching { voiceLauncher.launch(intent) }.onFailure {
+            onToast("Couldn't open voice input on this phone. Please type instead.")
+        }
     }
 
     // Derived Today metrics
@@ -329,14 +270,6 @@ fun HomeScreen(
 
         // 2. Composer card
         item {
-            val pulseTransition = rememberInfiniteTransition(label = "mic_pulse")
-            val pulseScale by pulseTransition.animateFloat(
-                initialValue = 1f,
-                targetValue = 1.14f,
-                animationSpec = infiniteRepeatable(tween(550), RepeatMode.Reverse),
-                label = "mic_scale"
-            )
-
             XCard(contentPadding = 12.dp) {
                 XTextarea(
                     value = composerText,
@@ -349,31 +282,6 @@ fun HomeScreen(
                     borderless = true,
                     modifier = Modifier.testTag("composer_input")
                 )
-                AnimatedVisibility(visible = isListening) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 6.dp)
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(colors.muted)
-                            .padding(horizontal = 10.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(8.dp)
-                                .scale(pulseScale)
-                                .clip(CircleShape)
-                                .background(colors.destructive)
-                        )
-                        Text(
-                            text = "Listening… tap stop when done",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.foreground
-                        )
-                    }
-                }
                 XSeparator(modifier = Modifier.padding(vertical = 8.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -386,16 +294,14 @@ fun HomeScreen(
                         modifier = Modifier.weight(1f)
                     ) {
                         XButton(
-                            onClick = { toggleMic() },
-                            variant = if (isListening) XButtonVariant.Destructive else XButtonVariant.Outline,
+                            onClick = { launchVoiceInput() },
+                            variant = XButtonVariant.Outline,
                             size = XButtonSize.Icon,
-                            modifier = Modifier
-                                .scale(if (isListening) pulseScale else 1f)
-                                .testTag("mic_button")
+                            modifier = Modifier.testTag("mic_button")
                         ) {
                             Icon(
-                                imageVector = if (isListening) Icons.Outlined.Stop else Icons.Outlined.Mic,
-                                contentDescription = if (isListening) "Stop voice input" else "Start voice input",
+                                imageVector = Icons.Outlined.Mic,
+                                contentDescription = "Start voice input",
                                 modifier = Modifier.size(20.dp)
                             )
                         }

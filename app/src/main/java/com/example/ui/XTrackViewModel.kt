@@ -259,11 +259,12 @@ class XTrackViewModel(application: Application) : AndroidViewModel(application) 
                 if (parsed != null && parsed.status == InboxStatus.READY_TO_REVIEW) {
                     openReviewForInbox(parsed)
                 } else if (parsed != null) {
+                    val detail = pipeline.lastParseErrorMessage?.takeIf { it.isNotBlank() }
                     val msg = when (parsed.errorCode) {
                         ParseErrorCode.QUOTA -> "AI limit reached — saved in Inbox, will retry."
                         ParseErrorCode.OFFLINE -> "Saved offline. Will understand when online."
                         ParseErrorCode.TIMEOUT -> "Timed out — saved in Inbox, will retry."
-                        else -> "Saved in Inbox. Tap Inbox to retry or file manually."
+                        else -> detail ?: "Saved in Inbox. Tap Inbox to retry or file manually."
                     }
                     emitToast(msg)
                 }
@@ -391,7 +392,8 @@ class XTrackViewModel(application: Application) : AndroidViewModel(application) 
                 if (result?.status == InboxStatus.READY_TO_REVIEW) {
                     openReviewForInbox(result)
                 } else {
-                    emitToast("Still couldn't parse. You can file it manually.")
+                    val detail = pipeline.lastParseErrorMessage?.takeIf { it.isNotBlank() }
+                    emitToast(detail ?: "Still couldn't parse. You can file it manually.")
                 }
             } finally {
                 _uiState.update { it.copy(isParsingInForeground = false) }
@@ -769,6 +771,14 @@ class XTrackViewModel(application: Application) : AndroidViewModel(application) 
     fun setDefaultReminderTime(time: String) = viewModelScope.launch { prefsRepo.setDefaultReminderTime(time) }
     fun setDefaultNotifyDayBefore(enabled: Boolean) = viewModelScope.launch { prefsRepo.setDefaultNotifyDayBefore(enabled) }
     fun setBudgetAlertsEnabled(enabled: Boolean) = viewModelScope.launch { prefsRepo.setBudgetAlertsEnabled(enabled) }
+    fun setCustomGeminiApiKey(apiKey: String) = viewModelScope.launch {
+        val clean = apiKey.trim()
+        prefsRepo.setCustomGeminiApiKey(clean)
+        emitToast(
+            if (clean.isNotEmpty()) "Saved your Gemini API key"
+            else "Removed custom key — using built-in AI"
+        )
+    }
 
     fun openExportSheet(open: Boolean) = _uiState.update { it.copy(showExportSheet = open) }
     fun selectPerson(personId: Long?) = _uiState.update { it.copy(selectedPersonId = personId) }

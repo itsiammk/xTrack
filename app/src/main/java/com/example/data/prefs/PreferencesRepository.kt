@@ -31,7 +31,8 @@ data class UserPrefs(
     val defaultReminderTime: String = "09:00",
     val defaultNotifyDayBefore: Boolean = true,
     val budgetAlertsEnabled: Boolean = true,
-    val lastBackupAtMillis: Long = 0L
+    val lastBackupAtMillis: Long = 0L,
+    val customGeminiApiKey: String = ""
 )
 
 class PreferencesRepository(private val context: Context) {
@@ -45,6 +46,7 @@ class PreferencesRepository(private val context: Context) {
         val BUDGET_ALERTS_ENABLED = booleanPreferencesKey("budget_alerts_enabled")
         val LAST_BACKUP_MILLIS = longPreferencesKey("last_backup_millis")
         val USER_HABITS_JSON = stringPreferencesKey("ai_user_habits_json")
+        val CUSTOM_GEMINI_API_KEY = stringPreferencesKey("custom_gemini_api_key")
         val BUDGET_NOTIFIED_PREFIX = "budget_notified_"
     }
 
@@ -59,7 +61,8 @@ class PreferencesRepository(private val context: Context) {
             defaultReminderTime = prefs[Keys.DEFAULT_REMINDER_TIME] ?: "09:00",
             defaultNotifyDayBefore = prefs[Keys.DEFAULT_NOTIFY_DAY_BEFORE] ?: true,
             budgetAlertsEnabled = prefs[Keys.BUDGET_ALERTS_ENABLED] ?: true,
-            lastBackupAtMillis = prefs[Keys.LAST_BACKUP_MILLIS] ?: 0L
+            lastBackupAtMillis = prefs[Keys.LAST_BACKUP_MILLIS] ?: 0L,
+            customGeminiApiKey = prefs[Keys.CUSTOM_GEMINI_API_KEY].orEmpty()
         )
     }
 
@@ -115,5 +118,17 @@ class PreferencesRepository(private val context: Context) {
 
     suspend fun saveHabits(habits: UserHabits) {
         context.xTrackDataStore.edit { it[Keys.USER_HABITS_JSON] = habits.toJsonString() }
+    }
+
+    suspend fun getCustomGeminiApiKey(): String {
+        return context.xTrackDataStore.data.first()[Keys.CUSTOM_GEMINI_API_KEY].orEmpty().trim()
+    }
+
+    suspend fun setCustomGeminiApiKey(apiKey: String) {
+        val clean = apiKey.trim()
+        context.xTrackDataStore.edit {
+            if (clean.isEmpty()) it.remove(Keys.CUSTOM_GEMINI_API_KEY)
+            else it[Keys.CUSTOM_GEMINI_API_KEY] = clean
+        }
     }
 }

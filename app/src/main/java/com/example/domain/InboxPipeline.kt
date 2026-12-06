@@ -47,6 +47,9 @@ class InboxPipeline(
     private val connectivity: ConnectivityMonitor,
     private val notifications: NotificationHelper
 ) {
+    @Volatile
+    var lastParseErrorMessage: String? = null
+        private set
     /**
      * INBOX FIRST: saves raw input as UNPARSED immediately before any AI call.
      */
@@ -183,6 +186,7 @@ class InboxPipeline(
 
         return when (result) {
             is ParseResult.Success -> {
+                lastParseErrorMessage = null
                 val ready = parsing.copy(
                     status = InboxStatus.READY_TO_REVIEW,
                     errorCode = null,
@@ -194,6 +198,7 @@ class InboxPipeline(
             }
 
             is ParseResult.Failure -> {
+                lastParseErrorMessage = result.message
                 val nextAttempts = current.attempts + 1
                 val newStatus = if (nextAttempts >= 5) InboxStatus.FAILED else InboxStatus.UNPARSED
                 val failed = parsing.copy(

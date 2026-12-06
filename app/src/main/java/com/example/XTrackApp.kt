@@ -21,7 +21,7 @@ class AppContainer(context: Application) {
     val connectivity: ConnectivityMonitor = ConnectivityMonitor(context)
     val notifications: NotificationHelper = NotificationHelper(context)
     val reminderScheduler: ReminderScheduler = ReminderScheduler(context)
-    val commandParser: CommandParser = GeminiCommandParser()
+    val commandParser: CommandParser = GeminiCommandParser(prefs)
     val commandExecutor: CommandExecutor = CommandExecutor(db, prefs)
     val inboxPipeline: InboxPipeline = InboxPipeline(
         context = context,

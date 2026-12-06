@@ -26,10 +26,13 @@ import androidx.compose.material.icons.outlined.CloudDone
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.NotificationsNone
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Upload
+import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -90,6 +93,7 @@ fun SettingsScreen(
     onSetReminderTime: (String) -> Unit,
     onSetNotifyDayBefore: (Boolean) -> Unit,
     onSetBudgetAlerts: (Boolean) -> Unit,
+    onSetCustomGeminiApiKey: (String) -> Unit,
     onRetryWaiting: () -> Unit,
     onOpenExportExcel: () -> Unit,
     onExportJson: () -> Unit,
@@ -108,6 +112,7 @@ fun SettingsScreen(
     var showAccountsSheet by remember { mutableStateOf(false) }
     var showCategoriesSheet by remember { mutableStateOf(false) }
     var showRecurringSheet by remember { mutableStateOf(false) }
+    var showApiKeySheet by remember { mutableStateOf(false) }
     var pendingImportJson by remember { mutableStateOf<String?>(null) }
     var confirmReplaceAll by remember { mutableStateOf(false) }
 
@@ -185,13 +190,21 @@ fun SettingsScreen(
             }
         }
 
-        // AI status
+        // AI status & optional user Gemini API key
         item {
+            val hasCustomKey = state.prefs.customGeminiApiKey.isNotBlank()
+            val maskedKey = if (hasCustomKey) {
+                val tail = state.prefs.customGeminiApiKey.takeLast(4)
+                "••••$tail"
+            } else {
+                "Built-in AI"
+            }
             val aiStatusText = when {
                 !state.isOnline -> "Offline · entries stay safe in Inbox"
                 state.hasQuotaWait -> "Waiting: quota reached, will retry"
                 state.waitingInboxCount > 0 -> "Waiting to parse ${state.waitingInboxCount} entries"
-                else -> "Ready (Firebase AI Logic)"
+                hasCustomKey -> "Ready (Your Gemini API key)"
+                else -> "Ready (Built-in Firebase AI Logic)"
             }
             val aiVariant = when {
                 !state.isOnline || state.hasQuotaWait -> XBadgeVariant.Warning
@@ -228,6 +241,49 @@ fun SettingsScreen(
                         Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                         Text("Retry now")
                     }
+                }
+                Spacer(Modifier.height(10.dp))
+                XSeparator()
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { showApiKeySheet = true }
+                        .padding(vertical = 2.dp)
+                        .testTag("settings_gemini_api_key_row"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Key,
+                            contentDescription = null,
+                            tint = colors.mutedForeground,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Column {
+                            Text(
+                                text = "Gemini API key (optional)",
+                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                color = colors.foreground
+                            )
+                            Text(
+                                text = if (hasCustomKey) "Custom key active ($maskedKey)" else "Use your own Gemini API key",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.mutedForeground
+                            )
+                        }
+                    }
+                    Icon(
+                        imageVector = Icons.Outlined.ChevronRight,
+                        contentDescription = "Configure Gemini API key",
+                        tint = colors.mutedForeground,
+                        modifier = Modifier.size(18.dp)
+                    )
                 }
             }
         }
@@ -529,6 +585,75 @@ fun SettingsScreen(
                             }
                         }
                         XSeparator()
+                    }
+                }
+            }
+        }
+    }
+
+    // Optional custom Gemini API key sheet
+    if (showApiKeySheet) {
+        val currentKey = state.prefs.customGeminiApiKey
+        var keyDraft by remember(showApiKeySheet) { mutableStateOf(currentKey) }
+        var showKeyPlain by remember { mutableStateOf(false) }
+
+        XSheet(
+            onDismiss = { showApiKeySheet = false },
+            title = "Gemini API key",
+            subtitle = "Optional. Stored only on this device (excluded from JSON backups). Leave empty to use built-in AI."
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                XInput(
+                    value = if (showKeyPlain || keyDraft.isEmpty()) keyDraft else "•".repeat(keyDraft.length.coerceAtMost(32)),
+                    onValueChange = { typed ->
+                        if (showKeyPlain || keyDraft.isEmpty()) {
+                            keyDraft = typed
+                        } else {
+                            // If user pastes or types while masked, switch to editable plain mode cleanly
+                            showKeyPlain = true
+                            keyDraft = typed.replace("•", "")
+                        }
+                    },
+                    label = "Your Gemini API key",
+                    placeholder = "Paste key from Google AI Studio (AIza…)",
+                    trailingContent = {
+                        IconButton(
+                            onClick = { showKeyPlain = !showKeyPlain },
+                            modifier = Modifier.size(32.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (showKeyPlain) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                                contentDescription = if (showKeyPlain) "Hide API key" else "Show API key",
+                                tint = colors.mutedForeground,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    },
+                    modifier = Modifier.testTag("settings_gemini_api_key_input")
+                )
+                XButton(
+                    onClick = {
+                        onSetCustomGeminiApiKey(keyDraft.trim())
+                        showApiKeySheet = false
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("settings_gemini_api_key_save")
+                ) {
+                    Text(if (keyDraft.isBlank()) "Use built-in AI" else "Save API key")
+                }
+                if (currentKey.isNotBlank()) {
+                    XButton(
+                        onClick = {
+                            onSetCustomGeminiApiKey("")
+                            showApiKeySheet = false
+                        },
+                        variant = XButtonVariant.Outline,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_gemini_api_key_clear")
+                    ) {
+                        Text("Remove key & use built-in AI")
                     }
                 }
             }

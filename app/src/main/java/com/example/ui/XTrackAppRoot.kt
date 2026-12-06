@@ -326,6 +326,7 @@ fun XTrackAppRoot(
                             onSetReminderTime = { viewModel.setDefaultReminderTime(it) },
                             onSetNotifyDayBefore = { viewModel.setDefaultNotifyDayBefore(it) },
                             onSetBudgetAlerts = { viewModel.setBudgetAlertsEnabled(it) },
+                            onSetCustomGeminiApiKey = { viewModel.setCustomGeminiApiKey(it) },
                             onRetryWaiting = { viewModel.retryAllWaiting() },
                             onOpenExportExcel = { viewModel.openExportSheet(true) },
                             onExportJson = { viewModel.exportJsonBackup() },
