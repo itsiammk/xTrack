@@ -1,0 +1,618 @@
+================================================================================
+xTrack — COMPLETE STANDARD OPERATING PROCEDURE (SOP) & SYSTEM REFERENCE
+================================================================================
+
+Purpose:
+This document details every major and minor workflow, calculation rule, AI
+understanding behavior, storage structure, permission, security control, and
+operational step inside the xTrack Android app so you can use it directly as a
+user SOP and reference guide.
+
+
+================================================================================
+1. APP PURPOSE & FIVE CORE OPERATING PRINCIPLES
+================================================================================
+
+xTrack is a personal finance, people-ledger (lend/borrow), shopping list,
+to-do, and exact-time reminder app built for fast Hinglish (Hindi in Roman
+letters mixed with English) and English input in India (INR ₹, Indian comma
+grouping like 1,00,000, timezone Asia/Kolkata).
+
+Core Principles:
+1. Inbox-First Capture
+   Every typed or spoken entry is written immediately to your local Inbox
+   database BEFORE any AI or network call happens. Nothing is ever lost if the
+   app closes or internet drops.
+
+2. Review Before Save
+   AI never writes directly to your financial records, ledger, or reminders.
+   Every AI-understood entry opens in a Review popup where you verify, edit, or
+   change its type. Nothing is saved until you tap Confirm.
+
+3. Zero Guessing on Missing Required Fields
+   If AI cannot determine a required field (amount, account, person, date, or
+   title), it leaves that field EMPTY. The Review card highlights each missing
+   required field in amber with "Fill this" and focuses the first one.
+
+4. Strict Accounting Separation
+   - Expenses and Income count toward Spent, Received, and Net.
+   - Transfers (including Credit Card bill payments) move money between your
+     own accounts and are NEVER counted in Spent.
+   - Lend, Borrow, and Repayments update your Account balances and Person
+     balances, but stay completely separate from Spent and Received.
+
+5. Local-First & Private
+   All your financial data is stored locally on your phone in a Room SQLite
+   database. Only the raw text and minimal active context (account names,
+   categories, people names/balances, habits, last 5 entries) are sent to
+   Gemini when parsing.
+
+
+================================================================================
+2. FIRST-TIME SETUP & APP LAUNCH FLOW
+================================================================================
+
+2.1 Automatic Default Seed Data (No Fake Transactions)
+On first launch, if empty, xTrack automatically seeds:
+- 4 Default Accounts (opening balance ₹0):
+  1. UPI          (type: UPI)
+  2. Bank         (type: BANK)
+  3. Cash         (type: CASH)
+  4. Credit Card  (type: CREDIT_CARD)
+- 14 Default Categories:
+  * Expense (10): Groceries, Food & Dining, Transport, Home & Rent,
+                  Bills & Utilities, Shopping, Health, Entertainment,
+                  Education, Other
+  * Income  (4):  Salary, Freelance, Gift & Refund, Other Income
+
+2.2 Startup Background Tasks (Every Launch)
+1. Initializes Firebase App Check.
+2. Ensures default accounts and categories exist.
+3. Checks active Recurring Rules that are due today or earlier and creates
+   Inbox confirmation drafts (never silently posts transactions).
+4. Re-arms all active Reminders with Android AlarmManager.
+5. Registers a 12-hour periodic background worker (DailyCheckWorker) to check
+   recurring rules and monthly budget limits.
+
+2.3 First-Launch Permissions Onboarding
+If any required permission is not granted on first launch, a top-anchored
+Permissions Setup sheet prompts you to grant:
+1. Notifications (POST_NOTIFICATIONS on Android 13+)
+   For reminders, birthdays, budget alerts, and Inbox-ready alerts.
+2. Microphone (RECORD_AUDIO)
+   For speaking entries on the Home screen.
+3. Exact Alarms (SCHEDULE_EXACT_ALARM on Android 12+)
+   So reminders ring at the exact minute instead of delayed system batches.
+
+You can check live permission status or grant/fix permissions anytime under:
+Settings -> Permissions.
+
+2.4 App Lock (Optional)
+Enable under Settings -> App lock.
+- Locks the app on cold start or after returning from background past your
+  timeout setting (Immediately, 1 minute, or 5 minutes).
+- Unlocks using Android BiometricPrompt (Fingerprint, Face, or Device PIN).
+- Release builds set FLAG_SECURE to hide screen contents in Recent Apps and
+  block screenshots.
+
+
+================================================================================
+3. NAVIGATION & POPUP BEHAVIOR
+================================================================================
+
+Bottom Navigation Bar (5 Tabs):
+1. Home
+   - Voice/text composer, quick-add chips, Today summary, Due Soon (reminders &
+     to-dos due overdue/today/tomorrow), Buy list preview (top 3), Inbox icon
+     with pending count badge.
+   - Floating (+) button opens Manual Add -> Expense.
+
+2. Money
+   - Timeframe reports (Day / Week / Month / Year / Custom), Spent / Received /
+     Lent / Borrowed / Net summary, Category Donut chart, Daily Bar chart,
+     Search & Filters, Transactions list, Categories & Monthly Budgets,
+     Accounts balances, Excel Export.
+   - Floating (+) button opens Manual Add -> Expense.
+
+3. People
+   - Summary of "You are owed" vs "You owe", list of people with live balance
+     badges, Person Detail screen with full ledger history and Settle Up flow.
+   - Floating (+) button: on People list opens "Add person"; inside a Person
+     Detail screen opens Manual Add -> Lend/Borrow pre-selected for that person.
+
+4. Plan
+   - Three sub-tabs: Buy | To-do | Reminders.
+   - Floating (+) button opens Manual Add matching the active sub-tab.
+
+5. Settings
+   - Appearance (System / Light / Dark), Permissions, App Lock, AI Status &
+     Optional Gemini API Key, Manage Accounts / Categories / Recurring Rules,
+     Default Reminder Time & Alerts, Excel Export, JSON Backup & Import.
+   - Floating (+) button is hidden on Settings.
+
+Top-Anchored Popups with Cross (X) Close Button:
+- Every popup sheet and dialog opens anchored near the TOP of the screen so the
+  on-screen keyboard does not hide fields, with a circular Cross (X) button in
+  the top-right header to close cleanly.
+
+
+================================================================================
+4. CORE CAPTURE FLOW (TYPING & VOICE INPUT)
+================================================================================
+
+4.1 Typing an Entry (Home Screen)
+1. Tap the text composer on Home.
+2. Type naturally in Hinglish or English. You can include multiple intents in
+   one message (for example: "chai aur samosa 40 gpay se aur kal shaam 6 baje
+   mom ka birthday wish karna hai").
+3. Tap Send.
+
+4.2 Speaking an Entry (3-Tier Voice Capture)
+1. Tap the Mic button next to the composer.
+2. If Microphone permission is missing, xTrack requests it and automatically
+   starts listening once granted.
+3. 3-Tier Capture Fallback:
+   - Tier 1: Launches Android's system Speech Recognition dialog (en-IN).
+   - Tier 2: If no voice Activity exists on the phone, starts an inline
+     SpeechRecognizer showing live partial words in the composer bar (tap the
+     red Stop button to stop listening).
+   - Tier 3: If no speech engine is installed, displays a helpful toast telling
+     you to install Speech Services by Google or use your keyboard microphone.
+4. Captured text is appended into the composer so you can review or add details
+   before tapping Send.
+
+4.3 What Happens Immediately After Tapping "Send"
+1. Raw text + input type (VOICE or TEXT) + timestamp is saved IMMEDIATELY to
+   local Room table `inbox_items` with status = UNPARSED.
+2. If OFFLINE:
+   - Marked with errorCode = OFFLINE.
+   - Toast shows: "Saved offline. I'll understand it when internet is back."
+   - WorkManager schedules InboxRetryWorker with a CONNECTED network constraint
+     so it parses automatically when internet returns.
+3. If ONLINE:
+   - Status changes to PARSING and a progress spinner shows on the Inbox icon.
+   - Sends raw text + live CONTEXT JSON to Gemini.
+   - On success: status becomes READY_TO_REVIEW and the Review popup opens
+     immediately.
+   - On failure (timeout, quota, network error, invalid JSON): stays safely in
+     Inbox to auto-retry or be filed manually.
+
+
+================================================================================
+5. AI UNDERSTANDING ENGINE & HABIT LEARNING
+================================================================================
+
+5.1 AI Providers & Fallback Routing
+- Built-in AI (Default via Firebase AI Logic — no key needed):
+  * Primary model:  gemini-4-hydrogen (ThinkingLevel.LOW, temperature 0,
+                    strict JSON schema, 20-second timeout)
+  * Fallback model: gemini-3.5-flash-lite (ThinkingLevel.MINIMAL, 20s timeout)
+- Custom Gemini API Key (Optional — Settings -> AI Categorisation):
+  * Useful if you build/install a standalone APK from GitHub or prefer your own
+    quota.
+  * Calls Gemini REST API directly with fallback chain:
+    gemini-4-hydrogen -> gemini-3.8-flash -> gemini-3.5-flash-lite.
+  * Stored only on your device in DataStore and EXCLUDED from JSON backups.
+
+5.2 Live CONTEXT Sent With Every Request
+Built fresh in Asia/Kolkata timezone:
+- today (YYYY-MM-DD), weekday, current_time (24h HH:MM), timezone Asia/Kolkata
+- accounts: active (non-archived) account names and types
+- categories: all category names and kinds (EXPENSE / INCOME)
+- people: names, aliases, and current balances in INR (positive = they owe me)
+- habits: learned user corrections (max 30 items per bucket):
+  1. person_to_type           (e.g., "Mummy" -> "expense" or "lend")
+  2. word_to_category         (e.g., "chai" -> "Food & Dining")
+  3. merchant_to_category     (e.g., "swiggy" -> "Food & Dining")
+  4. category_to_last_account (informational only; AI never copies it into
+                               account unless you mention an account/app)
+- last_5_confirmed: your 5 most recent confirmed transactions/ledger entries
+  (used for follow-up corrections like "last wala 250 kar do").
+
+5.3 All 13 Command Types Supported by AI
+1.  expense             - Purchases, food, groceries, fuel, bills, fees, travel
+2.  income              - Salary, freelance, refunds, cash received
+3.  transfer            - Moving money between own accounts OR credit card bill
+4.  lend                - Money given to a person with no purchase purpose
+5.  borrow              - Money taken from a person ("<person> se liye")
+6.  repayment_received  - Person who owes you pays back ("<person> ne wapas")
+7.  repayment_paid      - You pay back person you owe ("<person> ko wapas")
+8.  recurring           - Added alongside an expense for monthly/EMI/SIP/rent
+9.  buy_item            - Item to buy/order with no price paid yet
+10. todo                - Task, errand, form, call, renewal, submission
+11. reminder            - Date/time alert (birthday, anniversary, bill due)
+12. edit_last           - Edit or delete the most recent saved transaction
+13. unknown             - Returned when confidence < 0.5
+
+5.4 Key Intelligence Rules
+- Credit Card Bill Payments:
+  Inputs like "i paid 150000rs credit card bill today" or "credit card bill
+  bhara 15000 on 5th nov" are automatically recognized as a TRANSFER (never an
+  expense) with:
+    * From Account = Bank (unless UPI/Cash explicitly stated)
+    * To Account   = Credit Card
+    * Amount       = exact INR value
+    * Date         = stated date or today
+    * Note         = "Credit card bill"
+  This is reinforced both in the Gemini instruction and locally in
+  CommandExecutor.enrichForReview().
+- Amounts:
+  Understands ₹, rs, rs., rupees, rupaye, k (1,000), hazaar, sau (100),
+  lakh/L/lac (1,00,000), crore/cr, and Hindi words (ek, do, paanch, dedh, dhai,
+  sadhe). Keeps item quantities ("2 kg aloo 60") in the item name and uses the
+  money number as the amount.
+- Dates & Times:
+  aaj = today; kal = yesterday for past actions or tomorrow for future tasks;
+  parso = ±2 days; calendar dates like "5th nov" resolve to the most recent
+  past date for past transactions or next upcoming date for future reminders;
+  subah = 09:00, dopahar = 13:00, shaam = 18:00, raat = 21:00; "5 baje" = 17:00
+  in evening context; birthdays/anniversaries default to repeat = yearly.
+- Habit Learning:
+  Whenever you tap Confirm in Review, xTrack compares the AI draft against your
+  confirmed edits and saves your corrections into UserHabits for future inputs.
+
+
+================================================================================
+6. REVIEW & CONFIRM FLOW (HUMAN-IN-THE-LOOP GATE)
+================================================================================
+
+When the "Review entries" popup opens:
+1. Top Quote Box shows your exact original input text.
+2. One card is shown per extracted intent (you can delete any extra card via
+   its top-right X icon).
+3. Each Card Shows:
+   - Type badge + underlined "Change type" button. Changing type re-maps fields
+     LOCALLY with ZERO new AI call.
+   - AI's one-line plain-English "understood" sentence.
+   - If confidence < 0.8 and an alternative_type exists: an amber one-tap
+     suggestion bar ("Did you mean [Type]? · Switch").
+   - "Duplicate?" warning badge if a matching transaction (same amount, same
+     account, similar note/payee) was saved within the last 2 minutes.
+   - "Future" badge for future-dated expenses.
+   - Inline New Category prompt if AI suggested a new category (Create or Use
+     Other).
+   - Expandable Line Items list when multiple items were detected.
+4. Missing Field Highlighting:
+   - Required fields left null by AI appear empty with an amber border and
+     "Fill this" label.
+   - The first missing field is automatically focused.
+   - The Confirm button remains disabled until all amber fields are filled.
+5. Actions:
+   - Confirm N entries:
+     * Executes ALL cards in ONE atomic Room transaction (all-or-nothing).
+     * Marks the Inbox item CONFIRMED.
+     * Saves learned habits.
+     * Schedules exact alarms for any created reminders.
+     * Evaluates monthly category budgets (80% / 100% alerts).
+     * Updates default account to the last used account.
+     * Shows a 10-second Undo toast.
+   - Undo (within 10 seconds):
+     * Atomically deletes all newly created transactions, ledger entries,
+       reminders (and cancels alarms), buy items, to-dos, recurring rules, and
+       newly created people/categories, restores edited/deleted last
+       transactions, and returns the Inbox item to its previous state.
+   - Discard all:
+     * Marks Inbox item DISCARDED (with Undo toast).
+   - Close (X) / Tap Outside:
+     * Prompts "Keep for later?" — tapping "Keep in Inbox" saves your edits
+       back into parsedJson so you can finish later from Inbox.
+
+
+================================================================================
+7. MANUAL ENTRY & EDITING FLOW
+================================================================================
+
+Ways to Open the Manual Add / Edit Sheet:
+- Floating (+) button on Home, Money, People, or Plan.
+- Quick-add chips on Home (Expense, Income, Reminder, Buy, To-do).
+- "File manually" on any Inbox item (runs offline RuleParser to pre-fill tab,
+  amount, date, time, person, and credit card bill accounts).
+- Tapping Edit on any existing Transaction, Buy item, To-do, or Reminder.
+
+The 7 Manual Tabs:
+1. Expense:
+   Amount (live ₹ preview, supports 2k / 1.5 lakh), Account, Category
+   (searchable + quick inline create), Date, Payee (optional), Note (optional),
+   and optional Line Items (warns if items sum != total).
+2. Income:
+   Amount, Account, Income Category, Date, Note.
+3. Transfer:
+   Amount (marked "not counted in Spent"), From Account, To Account (must be
+   different), Date, Note.
+4. Lend/Borrow:
+   4 options: "I gave" (LEND) | "I took" (BORROW) | "They repaid"
+   (REPAY_RECEIVED) | "I repaid" (REPAY_PAID). Plus Person (searchable + quick
+   inline create), Amount, Account, Date, Note.
+5. Buy:
+   Item name + When (Today / This week / This month / Pick date / No date).
+6. To-do:
+   Title + optional "Set due date" switch and Date picker.
+7. Reminder:
+   Title, Date, Time (12-hour picker), Repeat (None / Monthly / Yearly),
+   "Also remind 1 day before" switch, Note.
+
+
+================================================================================
+8. MONEY & ANALYTICS FLOW
+================================================================================
+
+8.1 Period Controls
+- Range tabs: Day | Week | Month | Year | Custom (From / To date pickers).
+- Left (<) and Right (>) arrows step through periods.
+
+8.2 Accounting Formulas
+- Spent    = sum of EXPENSE transactions in period.
+- Received = sum of INCOME transactions in period.
+- Net      = Received - Spent (with spend trend sparkline).
+- Lent     = sum of LEND ledger entries in period (excluded from Spent).
+- Borrowed = sum of BORROW ledger entries in period (excluded from Received).
+- Account Balance = Opening Balance
+                    + Income + Borrow + Repayment Received + Incoming Transfers
+                    - Expense - Lend - Repayment Paid - Outgoing Transfers
+  * Credit Card accounts display negative balances as "Outstanding ₹X".
+
+8.3 Interactive Charts
+- By category (Donut chart): Tap a slice to filter Transactions by category.
+- By day (Bar chart): Tap a bar to filter Transactions to that specific day.
+
+8.4 Money Sub-Tabs
+1. Transactions:
+   - Search bar (matches notes, payees, categories, accounts).
+   - Filter popup (Type, Account, Min ₹, Max ₹) with dismissible filter chips.
+   - Grouped by date with daily totals.
+   - Tap any row for Transaction Details -> Edit, Duplicate (copies to today),
+     or Delete (with confirmation + Undo).
+2. Categories (Monthly Budgets):
+   - Shows Expense categories with spent vs monthly limit and color-coded
+     progress bar (Green < 80%, Amber 80%-99%, Red >= 100%).
+   - Tap "Set budget" / "Edit" to configure or clear a monthly limit.
+   - Sends push notification ONCE per month when crossing 80% and ONCE at 100%
+     (toggleable in Settings).
+3. Accounts:
+   - Lists active accounts and live balances.
+   - Tap any account to filter Transactions for that account.
+   - Tap "Add account" to add Bank, Cash, UPI, or Credit Card accounts.
+
+
+================================================================================
+9. PEOPLE & LEND/BORROW LEDGER FLOW
+================================================================================
+
+9.1 Person Balance Formula
+Balance = (Lend + Repayment Paid) - (Borrow + Repayment Received)
+- Positive (> 0): Green badge "owes you ₹X"  -> summed in "You are owed".
+- Negative (< 0): Red badge "you owe ₹X"     -> summed in "You owe".
+- Zero     (= 0): Neutral badge "settled".
+
+9.2 Workflows
+- Add Person:
+  Tap (+) on the People list or "+ Add person" inside any Person picker.
+  Optional comma-separated Aliases (e.g., "Raju, Bhaiya") help AI match
+  nicknames and spelling variants automatically.
+- Person Detail:
+  Tap a person card to see their net balance and full chronological ledger
+  ("You gave", "You took", "They repaid", "You repaid") with delete + Undo.
+- Settle Up (Full or Partial):
+  1. Tap "Settle up" on Person Detail (available whenever balance != 0).
+  2. Direction is chosen automatically:
+     - If they owe you -> records REPAY_RECEIVED.
+     - If you owe them -> records REPAY_PAID.
+  3. Pre-fills full remaining amount (editable for partial repayment).
+  4. Choose Account and Date, then tap "Record repayment".
+
+
+================================================================================
+10. PLAN FLOW — BUY LIST, TO-DOS & EXACT-TIME REMINDERS
+================================================================================
+
+Common Gestures on All 3 Tabs:
+- Tap checkbox to toggle done (with haptic feedback + Undo toast).
+- Tap any row to edit in the Add/Edit sheet.
+- Swipe right-to-left to delete (with Undo toast).
+- Expand/collapse "Done (N)" section at the bottom.
+
+10.1 Buy List
+- Grouped into: Today, This week, This month, Later.
+- Top 3 active items also appear on the Home screen.
+
+10.2 To-dos
+- Grouped into: Today & Overdue, This week, This month, Later.
+- Overdue, Today, and Tomorrow to-dos appear in Home -> Due soon.
+
+10.3 Reminders & Exact-Time Alarms
+- Grouped into: Today & Overdue, This week, This month, Later.
+- Exact Alarm Engine:
+  * Uses AlarmManager.setAlarmClock() when Exact Alarms permission is granted
+    so alerts fire on the exact minute even in Doze mode.
+  * Falls back to setAndAllowWhileIdle() if Exact Alarms permission is off.
+  * When "Also remind 1 day before" is ON, arms a second notification 24 hours
+    earlier at the same time of day.
+  * Repeating reminders (Monthly / Yearly) in the past automatically advance to
+    the next upcoming occurrence.
+- Notification Shade Actions:
+  * Tap notification: opens the reminder directly inside xTrack.
+  * Mark Done: marks one-time reminders done, or rolls Monthly/Yearly reminders
+    forward to the next occurrence and re-arms the alarm.
+  * Snooze 1 day: moves reminder to tomorrow at the same time and re-arms.
+- Reboot & Timezone Safety:
+  * BootReceiver listens for BOOT_COMPLETED, TIME_CHANGED, and TIMEZONE_CHANGED
+    and re-arms all active reminders automatically.
+
+
+================================================================================
+11. RECURRING RULES FLOW
+================================================================================
+
+1. Creation:
+   Include recurring phrasing in any input (e.g., "rent 15000 har mahine bank
+   se", "netflix 499 monthly auto debit"). AI proposes today's expense PLUS a
+   recurring rule (WEEKLY, MONTHLY, or YEARLY).
+2. Due Drafts (Never Auto-Posted):
+   On app launch and every 12 hours (DailyCheckWorker), due rules create a
+   READY_TO_REVIEW item in Inbox ("<Title> ₹X due today — Confirm"), advance
+   nextDueEpochDay, and notify you. Nothing posts until you confirm it.
+3. Management:
+   Settings -> Recurring rules lets you pause/resume (switch) or delete rules.
+
+
+================================================================================
+12. INBOX LIFECYCLE & OFFLINE RETRY STATE MACHINE
+================================================================================
+
+Inbox Status Flow:
+  UNPARSED -> PARSING -> READY_TO_REVIEW -> CONFIRMED (or DISCARDED)
+                      \-> UNPARSED (retryable failure, attempts < 5)
+                      \-> FAILED   (after 5 attempts or non-retryable error)
+
+Inbox Sections:
+- Ready to review : Tap to open Review sheet.
+- Waiting         : UNPARSED / PARSING items (Offline, Quota, Timeout). Tap to
+                    Retry now, File manually, or Delete.
+- Needs attention : FAILED items. Tap to Retry now, File manually, or Delete.
+- Done (last 20)  : Collapsible archive of CONFIRMED and DISCARDED items.
+
+Auto-Retry Behavior:
+- Reconnecting to internet immediately triggers automatic retry of all UNPARSED
+  items (both in-app via ConnectivityMonitor and in background via
+  InboxRetryWorker).
+- Quota Backoff: HTTP 429 / quota errors pause retries for 15 minutes with
+  exponential backoff and stop hammering the API.
+- Manual Retry: Tap "Retry all" in Inbox or "Retry now" in Settings.
+
+
+================================================================================
+13. DATA STORAGE, DATABASE SCHEMA & PRIVACY
+================================================================================
+
+13.1 Local Room SQLite Database (XTrackDatabase)
+- All money is stored as exact integer Paise (Long: ₹100.50 = 10050L) to avoid
+  floating-point errors.
+- All dates are stored as integer Epoch Days (Long) for timezone-safe math.
+
+12 Tables:
+1.  accounts        (id, name, type, openingBalancePaise, archived)
+2.  categories      (id, name, icon, colorHex, kind, isDefault)
+3.  transactions    (id, type, amountPaise, accountId, toAccountId, categoryId,
+                     personId, payee, note, dateEpochDay, createdAt,
+                     sourceInboxId)
+4.  expense_items   (id, transactionId [CASCADE], name, amountPaise)
+5.  people          (id, name, aliases)
+6.  ledger_entries  (id, personId, kind, amountPaise, accountId, dateEpochDay,
+                     note, createdAt, sourceInboxId)
+7.  recurring_rules (id, title, amountPaise, accountId, categoryId, frequency,
+                     dayOfPeriod, nextDueEpochDay, active)
+8.  buy_items       (id, name, dueType, dueEpochDay, done, createdAt,
+                     sourceInboxId)
+9.  todos           (id, title, dueEpochDay, done, createdAt, sourceInboxId)
+10. reminders       (id, title, epochDay, timeOfDay, repeat, note, done,
+                     notifyDayBefore, createdAt, sourceInboxId)
+11. budgets         (id, categoryId [UNIQUE], monthlyLimitPaise)
+12. inbox_items     (id, rawText, inputType, status, errorCode, parsedJson,
+                     attempts, createdAt, updatedAt)
+
+13.2 Preferences Storage (Jetpack DataStore: xtrack_prefs)
+Stores: theme_mode, app_lock_enabled, lock_timeout, default_account_id,
+default_reminder_time (default 09:00), default_notify_day_before (true),
+budget_alerts_enabled (true), last_backup_millis, per-category monthly budget
+alert flags, ai_user_habits_json, permissions_prompt_shown, and optional
+custom_gemini_api_key.
+
+13.3 Deletion Safeguards
+- Accounts in use by transactions or ledger entries are ARCHIVED instead of
+  deleted so past records remain intact. Unused accounts are deleted.
+- Custom categories in use are reassigned (defaulting to Other) before
+  deletion. Default categories in use cannot be deleted.
+
+
+================================================================================
+14. BACKUP, RESTORE & EXCEL EXPORT
+================================================================================
+
+14.1 Excel Export (.xlsx)
+Location: Money -> Export  OR  Settings -> Export Excel (.xlsx)
+- Presets: This month | Last month | This year | All time | Custom range.
+- Output file: xTrack_YYYY-MM-DD.xlsx (genuine OOXML workbook with INR grouping
+  and formatted Excel dates), shared via Android Share Sheet (FileProvider).
+- Contains 9 Worksheets:
+  1. Expenses         (expands into one row per line item when itemized)
+  2. Income
+  3. Transfers
+  4. Ledger
+  5. People Balances
+  6. Buy List
+  7. To-do
+  8. Reminders
+  9. Monthly Summary  (totals grouped by Month, Category, and Type)
+
+14.2 Full JSON Backup & Restore
+Location: Settings -> Backup & export
+- Export JSON:
+  Exports version-1 JSON of all 11 core data tables plus learned habits
+  (excludes your custom Gemini API key for security). Updates Last Export time.
+- Import JSON:
+  Pick a .json backup file and choose:
+  * Merge with existing data — appends backup records to current data.
+  * Replace all data         — asks confirmation, wipes local tables, imports
+                               backup, and reschedules all reminder alarms.
+- Android Auto Backup is also enabled for the local database.
+
+
+================================================================================
+15. QUICK DAILY USAGE CHEAT SHEET (EXAMPLE INPUTS)
+================================================================================
+
+- Quick expense:
+  "chai aur samosa 40 gpay se"
+  -> Expense | ₹40 | Food & Dining | UPI | Today
+
+- Itemized expense:
+  "2 kg aloo 60 aur pyaz 40 cash"
+  -> Expense | ₹100 | Groceries | Cash | 2 line items
+
+- Credit card bill payment:
+  "i paid 150000rs credit card bill today"
+  -> Transfer | ₹1,50,000 | Bank -> Credit Card | Today | Not counted in Spent
+
+- Past-dated credit card payment:
+  "paid 15000 rs to credit card on 5th nov"
+  -> Transfer | ₹15,000 | Bank -> Credit Card | 5 Nov (most recent past)
+
+- Lending money:
+  "rahul ko 2000 diye upi se"
+  -> Lend | Rahul | ₹2,000 | UPI (offers Expense as one-tap alternative)
+
+- Borrowing money:
+  "amit se 5k liye cash"
+  -> Borrow | Amit | ₹5,000 | Cash
+
+- Repayment received:
+  "rahul ne 1500 wapas kiye" (when Rahul owes you)
+  -> Repayment Received | Rahul | ₹1,500
+
+- Recurring expense:
+  "rent 15000 har mahine bank se"
+  -> Expense ₹15,000 + Monthly Recurring Rule
+
+- Buy list item:
+  "is mahine black pant lena hai"
+  -> Buy Item | "Black pant" | Due: This month
+
+- To-do:
+  "car insurance renew karna hai next week"
+  -> To-do | Due next week
+
+- Birthday reminder:
+  "mom birthday 15 march 8 am"
+  -> Reminder | 15 Mar | 8:00 AM | Repeat: Yearly | Exact Alarm
+
+- Multiple intents in one message:
+  "petrol 500 cash aur kal 10 baje dentist yaad dilana"
+  -> 2 cards in one Review: Expense ₹500 + Reminder tomorrow 10:00 AM
+
+- Fix or delete last saved transaction:
+  "last wala 250 kar do"  /  "pichla delete karo"
+  -> Edit Last card showing Before -> After preview
+
+================================================================================
+END OF SOP
+================================================================================
