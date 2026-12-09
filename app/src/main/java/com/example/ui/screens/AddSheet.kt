@@ -20,6 +20,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.CalendarToday
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -72,6 +73,7 @@ import com.example.ui.components.XSelectTrigger
 import com.example.ui.components.XSeparator
 import com.example.ui.components.XSheet
 import com.example.ui.components.XSwitch
+import com.example.ui.components.XTimePickerSheet
 import com.example.ui.theme.TabularNumberStyle
 import com.example.ui.theme.XTheme
 
@@ -183,10 +185,18 @@ fun AddSheet(
         mutableStateOf(request.editTodo?.dueEpochDay != null)
     }
     var reminderTime by rememberSaveable(request) {
-        mutableStateOf(request.editReminder?.timeOfDay ?: state.prefs.defaultReminderTime)
+        mutableStateOf(
+            request.editReminder?.timeOfDay
+                ?: request.prefill?.reminderTime
+                ?: state.prefs.defaultReminderTime
+        )
     }
     var reminderRepeat by rememberSaveable(request) {
-        mutableStateOf(request.editReminder?.repeat ?: ReminderRepeat.NONE)
+        mutableStateOf(
+            request.editReminder?.repeat
+                ?: request.prefill?.reminderRepeat
+                ?: ReminderRepeat.NONE
+        )
     }
     var reminderDayBefore by rememberSaveable(request) {
         mutableStateOf(request.editReminder?.notifyDayBefore ?: state.prefs.defaultNotifyDayBefore)
@@ -214,6 +224,7 @@ fun AddSheet(
     var showCategoryPicker by remember { mutableStateOf(false) }
     var showPersonPicker by remember { mutableStateOf(false) }
     var showDatePicker by remember { mutableStateOf(false) }
+    var showTimePicker by remember { mutableStateOf(false) }
 
     val desiredCategoryKind = if (selectedTab == 1) CategoryKind.INCOME else CategoryKind.EXPENSE
     val currentCategory = state.categories.firstOrNull { it.id == categoryId && it.kind == desiredCategoryKind }
@@ -354,7 +365,7 @@ fun AddSheet(
                         id = request.editReminder?.id ?: 0L,
                         title = noteOrTitle.trim(),
                         epochDay = dateEpochDay,
-                        timeOfDay = reminderTime.ifBlank { "09:00" },
+                        timeOfDay = DateUtils.normalizeTimeTo24h(reminderTime) ?: state.prefs.defaultReminderTime,
                         repeat = reminderRepeat,
                         note = reminderNote.trim().ifBlank { null },
                         done = request.editReminder?.done ?: false,
@@ -679,13 +690,13 @@ fun AddSheet(
                             onClick = { showDatePicker = true },
                             modifier = Modifier.weight(1.2f)
                         )
-                        XInput(
-                            value = reminderTime,
-                            onValueChange = { reminderTime = it },
-                            label = "Time (24h)",
-                            placeholder = "09:00",
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            modifier = Modifier.weight(0.8f)
+                        XSelectTrigger(
+                            label = "Time",
+                            valueText = DateUtils.formatTime12h(reminderTime),
+                            placeholder = "Select time",
+                            leadingIcon = Icons.Outlined.Schedule,
+                            onClick = { showTimePicker = true },
+                            modifier = Modifier.weight(0.95f)
                         )
                     }
                     Text("Repeat", style = MaterialTheme.typography.labelMedium, color = colors.foreground)
@@ -788,6 +799,14 @@ fun AddSheet(
             initialEpochDay = dateEpochDay,
             onSelect = { dateEpochDay = it },
             onDismiss = { showDatePicker = false }
+        )
+    }
+    if (showTimePicker) {
+        XTimePickerSheet(
+            title = "Reminder time",
+            initialTime24h = reminderTime,
+            onSelect = { reminderTime = it },
+            onDismiss = { showTimePicker = false }
         )
     }
 }

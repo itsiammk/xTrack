@@ -42,6 +42,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -69,9 +70,11 @@ import com.example.ui.screens.InboxScreen
 import com.example.ui.screens.LockScreen
 import com.example.ui.screens.MoneyScreen
 import com.example.ui.screens.PeopleScreen
+import com.example.ui.screens.PermissionsOnboardingSheet
 import com.example.ui.screens.PlanScreen
 import com.example.ui.screens.ReviewSheet
 import com.example.ui.screens.SettingsScreen
+import com.example.ui.screens.rememberLivePermissionStatus
 import com.example.ui.theme.XTheme
 import com.example.ui.theme.XTrackTheme
 
@@ -115,6 +118,14 @@ fun XTrackAppRoot(
     val toastState = remember { XToastState() }
     var planInitialTab by remember { mutableIntStateOf(0) }
     var showAddPersonSheet by remember { mutableStateOf(false) }
+    val (permStatus, _) = rememberLivePermissionStatus()
+    var showPermissionsOnboarding by rememberSaveable { mutableStateOf(false) }
+
+    LaunchedEffect(state.isLoading, state.prefs.permissionsPromptShown, isLocked) {
+        if (!isLocked && !state.isLoading && !state.prefs.permissionsPromptShown && !permStatus.allGranted) {
+            showPermissionsOnboarding = true
+        }
+    }
 
     LaunchedEffect(Unit) {
         viewModel.events.collect { event ->
@@ -390,6 +401,20 @@ fun XTrackAppRoot(
                     isExporting = state.isExporting,
                     onExport = { s, e -> viewModel.exportExcel(s, e) },
                     onDismiss = { viewModel.openExportSheet(false) }
+                )
+            }
+
+            // First-launch Permissions Setup Sheet (latched so granting permissions updates badges cleanly without mid-callback disposal)
+            if (showPermissionsOnboarding &&
+                state.activeReview == null &&
+                state.activeAddRequest == null &&
+                !state.showExportSheet
+            ) {
+                PermissionsOnboardingSheet(
+                    onDone = {
+                        showPermissionsOnboarding = false
+                        viewModel.markPermissionsPromptShown()
+                    }
                 )
             }
         }

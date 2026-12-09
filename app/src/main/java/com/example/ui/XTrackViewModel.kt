@@ -353,7 +353,23 @@ class XTrackViewModel(application: Application) : AndroidViewModel(application) 
                     pipeline.evaluateBudgets(batch.touchedExpenseCategoryIds)
                 }
                 _uiState.update { it.copy(activeReview = null) }
-                val label = if (batch.count == 1) "Saved 1 entry" else "Saved ${batch.count} entries"
+                val label = when {
+                    batch.createdReminders.size == 1 && batch.count == 1 -> {
+                        val r = batch.createdReminders.first()
+                        val whenStr = "${DateUtils.formatShortDate(r.epochDay)} at ${DateUtils.formatTime12h(r.timeOfDay)}"
+                        if (!hasNotificationPermission()) {
+                            "Reminder saved ($whenStr) — enable Notifications in Settings"
+                        } else {
+                            "Reminder set for $whenStr"
+                        }
+                    }
+                    batch.createdReminders.isNotEmpty() && !hasNotificationPermission() -> {
+                        val base = if (batch.count == 1) "Saved 1 entry" else "Saved ${batch.count} entries"
+                        "$base · Enable Notifications in Settings for reminder alerts"
+                    }
+                    batch.count == 1 -> "Saved 1 entry"
+                    else -> "Saved ${batch.count} entries"
+                }
                 emitToast(label, actionLabel = "Undo", durationMs = 10_000L) {
                     undoLastBatch()
                 }
@@ -652,7 +668,13 @@ class XTrackViewModel(application: Application) : AndroidViewModel(application) 
                 }
             }
             closeAddSheet()
-            emitToast(if (isNew) "Reminder scheduled" else "Reminder updated", actionLabel = if (isNew) "Undo" else null) {
+            val whenStr = "${DateUtils.formatShortDate(reminder.epochDay)} at ${DateUtils.formatTime12h(reminder.timeOfDay)}"
+            val msg = when {
+                !hasNotificationPermission() -> "Reminder saved ($whenStr) — enable Notifications in Settings"
+                isNew -> "Reminder set for $whenStr"
+                else -> "Reminder updated ($whenStr)"
+            }
+            emitToast(msg, actionLabel = if (isNew) "Undo" else null) {
                 viewModelScope.launch {
                     repo.deleteReminder(id)
                     scheduler.cancel(id)
@@ -779,6 +801,7 @@ class XTrackViewModel(application: Application) : AndroidViewModel(application) 
             else "Removed custom key — using built-in AI"
         )
     }
+    fun markPermissionsPromptShown() = viewModelScope.launch { prefsRepo.setPermissionsPromptShown(true) }
 
     fun openExportSheet(open: Boolean) = _uiState.update { it.copy(showExportSheet = open) }
     fun selectPerson(personId: Long?) = _uiState.update { it.copy(selectedPersonId = personId) }

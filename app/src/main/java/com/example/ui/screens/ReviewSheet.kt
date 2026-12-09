@@ -80,6 +80,7 @@ import com.example.ui.components.XInput
 import com.example.ui.components.XSelectSheet
 import com.example.ui.components.XSeparator
 import com.example.ui.components.XSheet
+import com.example.ui.components.XTimePickerSheet
 import com.example.ui.theme.TabularNumberStyle
 import com.example.ui.theme.XTheme
 
@@ -613,48 +614,20 @@ fun ReviewSheet(
         )
     }
 
-    // Reminder Time Editor Sheet
+    // Reminder Time Picker Sheet
     editTimeForId?.let { localId ->
         val current = commands.firstOrNull { it.localId == localId }
-        var timeText by remember(localId) { mutableStateOf(current?.timeOfDay.orEmpty()) }
-        var err by remember { mutableStateOf<String?>(null) }
-        XSheet(onDismiss = { editTimeForId = null }, title = "Reminder time") {
-            XInput(
-                value = timeText,
-                onValueChange = { timeText = it; err = null },
-                label = "Time (24h HH:mm)",
-                placeholder = "e.g. 09:00, 18:30",
-                errorText = err
-            )
-            Spacer(Modifier.height(12.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                XButton(
-                    onClick = {
-                        updateOne(localId) { it.copy(timeOfDay = null) }
-                        editTimeForId = null
-                    },
-                    variant = XButtonVariant.Outline,
-                    modifier = Modifier.weight(1f)
-                ) { Text("Clear") }
-                XButton(
-                    onClick = {
-                        val trimmed = timeText.trim()
-                        if (trimmed.isEmpty()) {
-                            updateOne(localId) { it.copy(timeOfDay = null) }
-                            editTimeForId = null
-                        } else if (!Regex("""^([01]?\d|2[0-3]):[0-5]\d$""").matches(trimmed)) {
-                            err = "Use HH:mm format (00:00 – 23:59)"
-                        } else {
-                            val parts = trimmed.split(":")
-                            val normalized = "${parts[0].padStart(2, '0')}:${parts[1]}"
-                            updateOne(localId) { it.copy(timeOfDay = normalized) }
-                            editTimeForId = null
-                        }
-                    },
-                    modifier = Modifier.weight(1f)
-                ) { Text("Save time") }
-            }
-        }
+        XTimePickerSheet(
+            title = "Reminder time",
+            initialTime24h = current?.timeOfDay ?: state.prefs.defaultReminderTime,
+            onSelect = { normalized ->
+                updateOne(localId) { it.copy(timeOfDay = normalized) }
+            },
+            onClear = {
+                updateOne(localId) { it.copy(timeOfDay = null) }
+            },
+            onDismiss = { editTimeForId = null }
+        )
     }
 }
 
@@ -990,7 +963,7 @@ private fun ReviewCommandCard(
                     )
                     ReviewFieldPill(
                         label = "Time",
-                        value = cmd.timeOfDay,
+                        value = cmd.timeOfDay?.let { DateUtils.formatTime12h(it) },
                         emptyPlaceholder = "Not set",
                         missing = "time" in emptyRequired,
                         isFirstMissing = focusedField == "time",

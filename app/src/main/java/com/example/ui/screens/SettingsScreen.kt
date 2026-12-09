@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Alarm
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.CloudDone
 import androidx.compose.material.icons.outlined.DeleteOutline
@@ -28,8 +29,11 @@ import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.Mic
+import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.NotificationsNone
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Upload
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
@@ -78,6 +82,7 @@ import com.example.ui.components.XSegmentedControl
 import com.example.ui.components.XSeparator
 import com.example.ui.components.XSheet
 import com.example.ui.components.XSwitch
+import com.example.ui.components.XTimePickerSheet
 import com.example.ui.theme.ThemeMode
 import com.example.ui.theme.XTheme
 
@@ -113,13 +118,36 @@ fun SettingsScreen(
     var showCategoriesSheet by remember { mutableStateOf(false) }
     var showRecurringSheet by remember { mutableStateOf(false) }
     var showApiKeySheet by remember { mutableStateOf(false) }
+    var showDefaultTimePicker by remember { mutableStateOf(false) }
     var pendingImportJson by remember { mutableStateOf<String?>(null) }
     var confirmReplaceAll by remember { mutableStateOf(false) }
+
+    val (permStatus, refreshPermissions) = rememberLivePermissionStatus()
+    var askedNotifOnce by remember { mutableStateOf(false) }
+    var askedMicOnce by remember { mutableStateOf(false) }
 
     val notifPermLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
-        onToast(if (granted) "Notifications enabled" else "Notifications denied — reminders still save in-app")
+        askedNotifOnce = true
+        refreshPermissions()
+        onToast(if (granted) "Notifications enabled" else "Notifications denied — you can enable in system settings")
+    }
+
+    val micPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        askedMicOnce = true
+        refreshPermissions()
+        onToast(if (granted) "Microphone enabled for voice input" else "Microphone denied — enable in app settings for voice")
+    }
+
+    val multiPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        askedNotifOnce = true
+        askedMicOnce = true
+        refreshPermissions()
     }
 
     val jsonPickerLauncher = rememberLauncherForActivityResult(
@@ -155,6 +183,88 @@ fun SettingsScreen(
                     options = listOf("System", "Light", "Dark"),
                     selectedIndex = state.prefs.themeMode.ordinal,
                     onSelect = { onSetThemeMode(ThemeMode.entries[it]) }
+                )
+            }
+        }
+
+        // Permissions (Notifications, Microphone, Exact Alarms)
+        item {
+            val missingRuntime = remember(permStatus) { missingRuntimePermissions(permStatus) }
+            XCard(modifier = Modifier.testTag("settings_permissions_card")) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        "Permissions",
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.foreground
+                    )
+                    if (permStatus.allGranted) {
+                        XBadge(text = "All allowed", variant = XBadgeVariant.Success)
+                    } else {
+                        XButton(
+                            onClick = {
+                                if (missingRuntime.isNotEmpty()) {
+                                    runCatching { multiPermLauncher.launch(missingRuntime) }
+                                        .onFailure { openAppDetailsSettings(context) }
+                                } else if (!permStatus.exactAlarms) {
+                                    openExactAlarmSettings(context)
+                                } else {
+                                    openAppNotificationSettings(context)
+                                }
+                            },
+                            variant = XButtonVariant.Outline,
+                            size = XButtonSize.Sm,
+                            modifier = Modifier.testTag("settings_permissions_allow_all")
+                        ) {
+                            Text("Allow all")
+                        }
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+                PermissionStatusRow(
+                    icon = Icons.Outlined.NotificationsActive,
+                    title = "Notifications",
+                    subtitle = "Alerts for reminders, birthdays & budgets",
+                    granted = permStatus.notifications,
+                    onAction = {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                            canShowSystemPermissionPrompt(context, Manifest.permission.POST_NOTIFICATIONS, askedNotifOnce)
+                        ) {
+                            runCatching { notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }
+                                .onFailure { openAppNotificationSettings(context) }
+                        } else {
+                            openAppNotificationSettings(context)
+                        }
+                    },
+                    modifier = Modifier.testTag("settings_perm_notifications")
+                )
+                XSeparator()
+                PermissionStatusRow(
+                    icon = Icons.Outlined.Mic,
+                    title = "Microphone",
+                    subtitle = "Speak expenses, to-dos & reminders",
+                    granted = permStatus.microphone,
+                    onAction = {
+                        if (canShowSystemPermissionPrompt(context, Manifest.permission.RECORD_AUDIO, askedMicOnce)) {
+                            runCatching { micPermLauncher.launch(Manifest.permission.RECORD_AUDIO) }
+                                .onFailure { openAppDetailsSettings(context) }
+                        } else {
+                            openAppDetailsSettings(context)
+                        }
+                    },
+                    modifier = Modifier.testTag("settings_perm_microphone")
+                )
+                XSeparator()
+                PermissionStatusRow(
+                    icon = Icons.Outlined.Alarm,
+                    title = "Exact alarms",
+                    subtitle = "Deliver reminders at the exact minute",
+                    granted = permStatus.exactAlarms,
+                    onAction = { openExactAlarmSettings(context) },
+                    modifier = Modifier.testTag("settings_perm_exact_alarms")
                 )
             }
         }
@@ -302,54 +412,23 @@ fun SettingsScreen(
         // Notifications
         item {
             XCard {
-                Text("Notifications", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold), color = colors.foreground)
+                Text("Reminders & alerts", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold), color = colors.foreground)
                 Spacer(Modifier.height(10.dp))
-                if (!hasNotificationPermission || !canScheduleExactAlarms) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(bottom = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = if (!hasNotificationPermission) "Notification permission needed" else "Exact alarms restricted",
-                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
-                                color = colors.warning
-                            )
-                            Text("Reminders still save, but alerts may be delayed.", style = MaterialTheme.typography.bodySmall, color = colors.mutedForeground)
-                        }
-                        XButton(
-                            onClick = {
-                                if (!hasNotificationPermission && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                    notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                                } else if (!canScheduleExactAlarms && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                                    runCatching {
-                                        context.startActivity(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM))
-                                    }
-                                }
-                            },
-                            variant = XButtonVariant.Outline,
-                            size = XButtonSize.Sm
-                        ) { Text("Fix") }
-                    }
-                    XSeparator()
-                    Spacer(Modifier.height(8.dp))
-                }
-
-                var remTime by remember(state.prefs.defaultReminderTime) { mutableStateOf(state.prefs.defaultReminderTime) }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Text("Default reminder time", style = MaterialTheme.typography.bodyMedium, color = colors.foreground)
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf("08:00", "09:00", "10:00", "18:00").forEach { t ->
-                            XChip(t, selected = remTime == t, onClick = { remTime = t; onSetReminderTime(t) })
-                        }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Default reminder time", style = MaterialTheme.typography.bodyMedium, color = colors.foreground)
+                        Text("Used when no time is specified", style = MaterialTheme.typography.bodySmall, color = colors.mutedForeground)
                     }
+                    XChip(
+                        label = DateUtils.formatTime12h(state.prefs.defaultReminderTime),
+                        leadingIcon = Icons.Outlined.Schedule,
+                        selected = true,
+                        onClick = { showDefaultTimePicker = true }
+                    )
                 }
                 Spacer(Modifier.height(10.dp))
                 Row(
@@ -395,7 +474,13 @@ fun SettingsScreen(
                             Text("Export JSON")
                         }
                         XButton(
-                            onClick = { jsonPickerLauncher.launch(arrayOf("application/json", "text/plain", "*/*")) },
+                            onClick = {
+                                runCatching {
+                                    jsonPickerLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                                }.onFailure {
+                                    onToast("Could not open file picker on this device")
+                                }
+                            },
                             variant = XButtonVariant.Outline,
                             modifier = Modifier.weight(1f)
                         ) {
@@ -658,6 +743,15 @@ fun SettingsScreen(
                 }
             }
         }
+    }
+
+    if (showDefaultTimePicker) {
+        XTimePickerSheet(
+            title = "Default reminder time",
+            initialTime24h = state.prefs.defaultReminderTime,
+            onSelect = { onSetReminderTime(it) },
+            onDismiss = { showDefaultTimePicker = false }
+        )
     }
 }
 

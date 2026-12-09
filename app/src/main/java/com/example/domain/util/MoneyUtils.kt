@@ -91,6 +91,9 @@ object MoneyUtils {
     fun parseHinglishAmountToPaise(raw: String): Long? {
         val cleaned = raw.trim()
             .replace("₹", "")
+            .replace("rupees", "", ignoreCase = true)
+            .replace("rupee", "", ignoreCase = true)
+            .replace("rupaye", "", ignoreCase = true)
             .replace("rs.", "", ignoreCase = true)
             .replace("rs", "", ignoreCase = true)
             .replace("inr", "", ignoreCase = true)

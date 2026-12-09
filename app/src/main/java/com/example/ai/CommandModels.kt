@@ -4,6 +4,7 @@ import com.example.data.local.BuyDueType
 import com.example.data.local.RecurringFrequency
 import com.example.data.local.ReminderRepeat
 import com.example.domain.util.DateUtils
+import com.example.domain.util.MoneyUtils
 import org.json.JSONArray
 import org.json.JSONObject
 import kotlin.math.roundToLong
@@ -301,15 +302,24 @@ object CommandJsonCodec {
                     }
                     o.has("amount") && !o.isNull("amount") -> {
                         val v = o.optDouble("amount", Double.NaN)
-                        if (v.isNaN() || v <= 0.0) return null
-                        (v * 100.0).roundToLong().takeIf { it > 0L } ?: return null
+                        if (!v.isNaN()) {
+                            if (v <= 0.0) return null
+                            (v * 100.0).roundToLong().takeIf { it > 0L } ?: return null
+                        } else {
+                            MoneyUtils.parseHinglishAmountToPaise(o.optString("amount", "")) ?: return null
+                        }
                     }
                     else -> null
                 }
 
+                val isPastRecordType = type in setOf(
+                    CommandType.EXPENSE, CommandType.INCOME, CommandType.TRANSFER,
+                    CommandType.LEND, CommandType.BORROW, CommandType.REPAYMENT_RECEIVED,
+                    CommandType.REPAYMENT_PAID
+                )
                 val rawDate = optNullableString(o, "date")
                 val dateEpoch: Long? = if (rawDate != null) {
-                    DateUtils.parseIsoDate(rawDate) ?: return null
+                    DateUtils.parseFlexibleDate(rawDate, preferPast = isPastRecordType) ?: return null
                 } else {
                     null
                 }
@@ -318,7 +328,7 @@ object CommandJsonCodec {
                 var dueType: String? = null
                 var resolvedDateEpoch = dateEpoch
                 if (rawDue != null) {
-                    val parsedDueDate = DateUtils.parseIsoDate(rawDue)
+                    val parsedDueDate = DateUtils.parseFlexibleDate(rawDue, preferPast = false)
                     if (parsedDueDate != null) {
                         dueType = BuyDueType.DATE
                         if (resolvedDateEpoch == null) resolvedDateEpoch = parsedDueDate
@@ -391,9 +401,7 @@ object CommandJsonCodec {
                 val suggestedNewCat = optNullableString(o, "suggested_new_category")
                 val categoryName = optNullableString(o, "category")
 
-                val rawTime = optNullableString(o, "time")?.takeIf {
-                    Regex("""^\d{1,2}:\d{2}$""").matches(it)
-                }
+                val rawTime = optNullableString(o, "time")?.let { DateUtils.normalizeTimeTo24h(it) }
 
                 val dayOfPeriod = if (o.has("day") && !o.isNull("day")) {
                     o.optInt("day", -1).takeIf { it in 1..31 }

@@ -30,7 +30,24 @@ class ReminderScheduler(private val context: Context) {
         if (reminder.done) return
 
         val now = System.currentTimeMillis()
-        val mainTrigger = DateUtils.toLocalTriggerMillis(reminder.epochDay, reminder.timeOfDay)
+        val normalizedTime = DateUtils.normalizeTimeTo24h(reminder.timeOfDay) ?: reminder.timeOfDay
+        var targetEpochDay = reminder.epochDay
+        var mainTrigger = DateUtils.toLocalTriggerMillis(targetEpochDay, normalizedTime)
+
+        // For repeating reminders (e.g., yearly birthdays), advance past occurrences so the next alert is always armed
+        if (mainTrigger <= now && reminder.repeat != ReminderRepeat.NONE) {
+            var guard = 0
+            while (mainTrigger <= now && guard < 24) {
+                targetEpochDay = when (reminder.repeat) {
+                    ReminderRepeat.YEARLY -> DateUtils.addYears(targetEpochDay, 1)
+                    ReminderRepeat.MONTHLY -> DateUtils.addMonths(targetEpochDay, 1)
+                    else -> break
+                }
+                mainTrigger = DateUtils.toLocalTriggerMillis(targetEpochDay, normalizedTime)
+                guard++
+            }
+        }
+
         if (mainTrigger > now) {
             scheduleOne(
                 requestCode = (reminder.id * 2).toInt(),
@@ -40,7 +57,7 @@ class ReminderScheduler(private val context: Context) {
             )
         }
         if (reminder.notifyDayBefore) {
-            val dayBeforeTrigger = DateUtils.toLocalTriggerMillis(reminder.epochDay - 1L, reminder.timeOfDay)
+            val dayBeforeTrigger = DateUtils.toLocalTriggerMillis(targetEpochDay - 1L, normalizedTime)
             if (dayBeforeTrigger > now) {
                 scheduleOne(
                     requestCode = (reminder.id * 2 + 1).toInt(),
@@ -72,7 +89,17 @@ class ReminderScheduler(private val context: Context) {
         )
         runCatching {
             if (canScheduleExact()) {
-                alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMillis, pi)
+                val showIntent = Intent(context, com.example.MainActivity::class.java).apply {
+                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                    putExtra(NotificationConstants.EXTRA_OPEN_REMINDER_ID, reminder.id)
+                }
+                val showPi = PendingIntent.getActivity(
+                    context,
+                    (reminder.id * 10 + 9).toInt(),
+                    showIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+                alarmManager.setAlarmClock(AlarmManager.AlarmClockInfo(triggerAtMillis, showPi), pi)
             } else {
                 alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMillis, pi)
             }

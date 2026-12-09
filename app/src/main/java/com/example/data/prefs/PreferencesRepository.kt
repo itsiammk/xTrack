@@ -32,7 +32,8 @@ data class UserPrefs(
     val defaultNotifyDayBefore: Boolean = true,
     val budgetAlertsEnabled: Boolean = true,
     val lastBackupAtMillis: Long = 0L,
-    val customGeminiApiKey: String = ""
+    val customGeminiApiKey: String = "",
+    val permissionsPromptShown: Boolean = false
 )
 
 class PreferencesRepository(private val context: Context) {
@@ -47,6 +48,7 @@ class PreferencesRepository(private val context: Context) {
         val LAST_BACKUP_MILLIS = longPreferencesKey("last_backup_millis")
         val USER_HABITS_JSON = stringPreferencesKey("ai_user_habits_json")
         val CUSTOM_GEMINI_API_KEY = stringPreferencesKey("custom_gemini_api_key")
+        val PERMISSIONS_PROMPT_SHOWN = booleanPreferencesKey("permissions_prompt_shown")
         val BUDGET_NOTIFIED_PREFIX = "budget_notified_"
     }
 
@@ -62,7 +64,8 @@ class PreferencesRepository(private val context: Context) {
             defaultNotifyDayBefore = prefs[Keys.DEFAULT_NOTIFY_DAY_BEFORE] ?: true,
             budgetAlertsEnabled = prefs[Keys.BUDGET_ALERTS_ENABLED] ?: true,
             lastBackupAtMillis = prefs[Keys.LAST_BACKUP_MILLIS] ?: 0L,
-            customGeminiApiKey = prefs[Keys.CUSTOM_GEMINI_API_KEY].orEmpty()
+            customGeminiApiKey = prefs[Keys.CUSTOM_GEMINI_API_KEY].orEmpty(),
+            permissionsPromptShown = prefs[Keys.PERMISSIONS_PROMPT_SHOWN] ?: false
         )
     }
 
@@ -130,5 +133,9 @@ class PreferencesRepository(private val context: Context) {
             if (clean.isEmpty()) it.remove(Keys.CUSTOM_GEMINI_API_KEY)
             else it[Keys.CUSTOM_GEMINI_API_KEY] = clean
         }
+    }
+
+    suspend fun setPermissionsPromptShown(shown: Boolean) {
+        context.xTrackDataStore.edit { it[Keys.PERMISSIONS_PROMPT_SHOWN] = shown }
     }
 }

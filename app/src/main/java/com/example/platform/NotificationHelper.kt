@@ -6,6 +6,7 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.app.Notification
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.core.app.NotificationCompat
@@ -40,7 +41,12 @@ class NotificationHelper(private val context: Context) {
                     NotificationConstants.CHANNEL_REMINDERS,
                     "Reminders",
                     NotificationManager.IMPORTANCE_HIGH
-                ).apply { description = "Scheduled reminders and 1-day advance notices" },
+                ).apply {
+                    description = "Scheduled reminders and 1-day advance notices"
+                    enableVibration(true)
+                    enableLights(true)
+                    lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                },
                 NotificationChannel(
                     NotificationConstants.CHANNEL_BUDGETS,
                     "Budget alerts",
@@ -113,10 +119,13 @@ class NotificationHelper(private val context: Context) {
             ?: if (isDayBefore) "Scheduled for tomorrow in xTrack" else "Reminder from xTrack"
 
         val notif = NotificationCompat.Builder(context, NotificationConstants.CHANNEL_REMINDERS)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_notification_bell)
             .setContentTitle(displayTitle)
             .setContentText(displayBody)
+            .setCategory(NotificationCompat.CATEGORY_REMINDER)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setDefaults(NotificationCompat.DEFAULT_ALL)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setAutoCancel(true)
             .setContentIntent(openPi)
             .addAction(0, "Done", donePi)
@@ -154,7 +163,7 @@ class NotificationHelper(private val context: Context) {
             "$categoryName nearing budget ($percentUsed%)"
         }
         val notif = NotificationCompat.Builder(context, NotificationConstants.CHANNEL_BUDGETS)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_notification_bell)
             .setContentTitle(title)
             .setContentText("$spentText spent of $limitText monthly limit")
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
@@ -181,7 +190,7 @@ class NotificationHelper(private val context: Context) {
         )
         val label = if (readyCount == 1) "1 entry ready to review" else "$readyCount entries ready to review"
         val notif = NotificationCompat.Builder(context, NotificationConstants.CHANNEL_INBOX)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_notification_bell)
             .setContentTitle("xTrack Inbox")
             .setContentText(label)
             .setPriority(NotificationCompat.PRIORITY_LOW)

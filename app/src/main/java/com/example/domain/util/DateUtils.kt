@@ -116,13 +116,145 @@ object DateUtils {
 
     fun parseIsoDate(iso: String?): Long? {
         if (iso.isNullOrBlank()) return null
-        val parts = iso.trim().split("-")
+        val trimmed = iso.trim().substringBefore('T').substringBefore(' ')
+        val parts = trimmed.split("-")
         if (parts.size != 3) return null
         val y = parts[0].toIntOrNull() ?: return null
         val m = parts[1].toIntOrNull() ?: return null
         val d = parts[2].toIntOrNull() ?: return null
         if (m !in 1..12 || d !in 1..daysInMonth(y, m)) return null
         return ymdToEpochDay(y, m, d)
+    }
+
+    private val monthLookup = mapOf(
+        "jan" to 1, "january" to 1,
+        "feb" to 2, "february" to 2,
+        "mar" to 3, "march" to 3,
+        "apr" to 4, "april" to 4,
+        "may" to 5,
+        "jun" to 6, "june" to 6,
+        "jul" to 7, "july" to 7,
+        "aug" to 8, "august" to 8,
+        "sep" to 9, "sept" to 9, "september" to 9,
+        "oct" to 10, "october" to 10,
+        "nov" to 11, "november" to 11,
+        "dec" to 12, "december" to 12
+    )
+
+    private val dmySlashRegex = Regex("""^(\d{1,2})[/-](\d{1,2})(?:[/-](\d{2,4}))?$""")
+    private val dayMonthRegex = Regex(
+        """^(\d{1,2})(?:st|nd|rd|th)?\s+(?:of\s+)?([a-z]{3,9})(?:[,\s]+(\d{2,4}))?$""",
+        RegexOption.IGNORE_CASE
+    )
+    private val monthDayRegex = Regex(
+        """^([a-z]{3,9})\s+(\d{1,2})(?:st|nd|rd|th)?(?:[,\s]+(\d{2,4}))?$""",
+        RegexOption.IGNORE_CASE
+    )
+
+    /**
+     * Parses ISO dates (YYYY-MM-DD / YYYY-MM-DDTHH:mm), DD/MM/YYYY, and natural English dates
+     * such as "5th nov", "5 nov", "nov 5", "15 march 2026".
+     */
+    fun parseFlexibleDate(
+        raw: String?,
+        referenceToday: Long = todayEpochDay(),
+        preferPast: Boolean = false
+    ): Long? {
+        if (raw.isNullOrBlank()) return null
+        val cleaned = raw.trim().trimEnd('.', ',', ';')
+        parseIsoDate(cleaned)?.let { return it }
+
+        val (refY, _, _) = epochDayToYmd(referenceToday)
+
+        fun resolveYear(rawYear: String?, month: Int, day: Int): Long? {
+            if (month !in 1..12 || day !in 1..31) return null
+            if (!rawYear.isNullOrBlank()) {
+                var y = rawYear.toIntOrNull() ?: return null
+                if (y < 100) y += 2000
+                if (day > daysInMonth(y, month)) return null
+                return ymdToEpochDay(y, month, day)
+            }
+            val clampedDay = day.coerceAtMost(daysInMonth(refY, month))
+            val thisYearDay = ymdToEpochDay(refY, month, clampedDay)
+            return if (preferPast) {
+                if (thisYearDay <= referenceToday) thisYearDay
+                else ymdToEpochDay(refY - 1, month, day.coerceAtMost(daysInMonth(refY - 1, month)))
+            } else {
+                if (thisYearDay >= referenceToday) thisYearDay
+                else ymdToEpochDay(refY + 1, month, day.coerceAtMost(daysInMonth(refY + 1, month)))
+            }
+        }
+
+        dmySlashRegex.matchEntire(cleaned)?.let { m ->
+            val d = m.groupValues[1].toIntOrNull() ?: return null
+            val mo = m.groupValues[2].toIntOrNull() ?: return null
+            val yr = m.groupValues[3].ifBlank { null }
+            return resolveYear(yr, mo, d)
+        }
+
+        dayMonthRegex.matchEntire(cleaned)?.let { m ->
+            val d = m.groupValues[1].toIntOrNull() ?: return null
+            val mo = monthLookup[m.groupValues[2].lowercase()] ?: return null
+            val yr = m.groupValues[3].ifBlank { null }
+            return resolveYear(yr, mo, d)
+        }
+
+        monthDayRegex.matchEntire(cleaned)?.let { m ->
+            val mo = monthLookup[m.groupValues[1].lowercase()] ?: return null
+            val d = m.groupValues[2].toIntOrNull() ?: return null
+            val yr = m.groupValues[3].ifBlank { null }
+            return resolveYear(yr, mo, d)
+        }
+
+        return null
+    }
+
+    /**
+     * Normalizes flexible time inputs ("9:30 pm", "21:30", "09:00:00", "7am", "1830", "9.30 pm")
+     * into strict 24-hour "HH:mm" format, or returns null if unparseable.
+     */
+    fun normalizeTimeTo24h(raw: String?): String? {
+        if (raw.isNullOrBlank()) return null
+        val s = raw.trim().lowercase()
+
+        // 4-digit compact 24h e.g. "1830" or "0900"
+        Regex("""^([01]\d|2[0-3])([0-5]\d)$""").matchEntire(s)?.let { m ->
+            return "${m.groupValues[1]}:${m.groupValues[2]}"
+        }
+
+        // HH:mm(:ss)? with optional am/pm
+        val clockMatch = Regex("""^(\d{1,2})(?:[:.](\d{2}))?(?::\d{2})?\s*(am|pm)?$""").matchEntire(s)
+            ?: return null
+        var hour = clockMatch.groupValues[1].toIntOrNull() ?: return null
+        val minute = clockMatch.groupValues[2].ifBlank { "00" }.toIntOrNull() ?: return null
+        val meridiem = clockMatch.groupValues[3]
+        if (minute !in 0..59) return null
+
+        if (meridiem.isNotEmpty()) {
+            if (hour !in 1..12) return null
+            hour = when {
+                meridiem == "am" && hour == 12 -> 0
+                meridiem == "pm" && hour != 12 -> hour + 12
+                else -> hour
+            }
+        } else {
+            if (hour !in 0..23) return null
+        }
+        return "%02d:%02d".format(Locale.US, hour, minute)
+    }
+
+    fun formatTime12h(time24h: String): String {
+        val norm = normalizeTimeTo24h(time24h) ?: return time24h
+        val parts = norm.split(":")
+        val h = parts[0].toIntOrNull() ?: return norm
+        val m = parts[1].toIntOrNull() ?: 0
+        val suffix = if (h >= 12) "PM" else "AM"
+        val h12 = when {
+            h == 0 -> 12
+            h > 12 -> h - 12
+            else -> h
+        }
+        return "%d:%02d %s".format(Locale.US, h12, m, suffix)
     }
 
     fun formatHeaderDate(epochDay: Long): String {
@@ -173,7 +305,8 @@ object DateUtils {
     /** Computes trigger epoch millis in device local timezone for a given epochDay + HH:mm */
     fun toLocalTriggerMillis(epochDay: Long, timeOfDay: String): Long {
         val (y, m, d) = epochDayToYmd(epochDay)
-        val parts = timeOfDay.split(":")
+        val norm = normalizeTimeTo24h(timeOfDay) ?: "09:00"
+        val parts = norm.split(":")
         val hour = parts.getOrNull(0)?.toIntOrNull()?.coerceIn(0, 23) ?: 9
         val min = parts.getOrNull(1)?.toIntOrNull()?.coerceIn(0, 59) ?: 0
         val cal = Calendar.getInstance(TimeZone.getDefault())

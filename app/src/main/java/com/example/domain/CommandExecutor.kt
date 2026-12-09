@@ -3,6 +3,7 @@ package com.example.domain
 import androidx.room.withTransaction
 import com.example.ai.CommandType
 import com.example.ai.ProposedCommand
+import com.example.data.local.AccountType
 import com.example.data.local.BuyDueType
 import com.example.data.local.BuyItemEntity
 import com.example.data.local.CategoryEntity
@@ -58,18 +59,57 @@ class CommandExecutor(
         val people = db.personDao().getAll()
         val twoMinutesAgo = System.currentTimeMillis() - 120_000L
 
-        return commands.map { cmd ->
-            val resolvedAccount = when {
+        return commands.map { rawCmd ->
+            val combinedText = listOfNotNull(
+                rawCmd.note,
+                rawCmd.payee,
+                rawCmd.understood,
+                rawCmd.title,
+                rawCmd.categoryName
+            ).joinToString(" ").lowercase()
+
+            val mentionsCcBill =
+                "credit card bill" in combinedText ||
+                    "cc bill" in combinedText ||
+                    "card bill" in combinedText ||
+                    "credit card payment" in combinedText ||
+                    "paid to credit card" in combinedText ||
+                    "paid credit card" in combinedText ||
+                    "credit card paid" in combinedText ||
+                    "credit card bhara" in combinedText ||
+                    "credit card bhar" in combinedText ||
+                    (rawCmd.type == CommandType.TRANSFER && (
+                        "credit card" in combinedText ||
+                            rawCmd.toAccountName?.contains("credit", ignoreCase = true) == true ||
+                            rawCmd.accountName?.contains("credit", ignoreCase = true) == true
+                        ))
+
+            val isCreditCardBill = mentionsCcBill &&
+                rawCmd.type in setOf(CommandType.TRANSFER, CommandType.EXPENSE)
+
+            val cmd = if (isCreditCardBill && rawCmd.type != CommandType.TRANSFER) {
+                rawCmd.copy(
+                    type = CommandType.TRANSFER,
+                    categoryId = null,
+                    categoryName = null,
+                    suggestedNewCategory = null,
+                    isSuggestedNewCategory = false
+                )
+            } else {
+                rawCmd
+            }
+
+            var resolvedAccount = when {
                 cmd.accountId != null -> accounts.firstOrNull { it.id == cmd.accountId }
                 !cmd.accountName.isNullOrBlank() -> accounts.firstOrNull {
                     it.name.equals(cmd.accountName, ignoreCase = true) ||
                         it.type.replace("_", " ").equals(cmd.accountName, ignoreCase = true) ||
                         it.name.contains(cmd.accountName, ignoreCase = true)
                 }
-                else -> null // NEVER auto-fill defaultAccount
+                else -> null // NEVER auto-fill defaultAccount for normal commands
             }
 
-            val resolvedToAccount = when {
+            var resolvedToAccount = when {
                 cmd.type != CommandType.TRANSFER -> null
                 cmd.toAccountId != null -> accounts.firstOrNull { it.id == cmd.toAccountId }
                 !cmd.toAccountName.isNullOrBlank() -> accounts.firstOrNull {
@@ -77,7 +117,47 @@ class CommandExecutor(
                         it.type.replace("_", " ").equals(cmd.toAccountName, ignoreCase = true) ||
                         it.name.contains(cmd.toAccountName, ignoreCase = true)
                 }
-                else -> null // NEVER auto-fill creditCardAccount
+                else -> null
+            }
+
+            var resolvedDateEpoch = cmd.dateEpochDay
+            var resolvedNote = cmd.note
+            var resolvedMissing = cmd.missingRequired
+
+            if (isCreditCardBill) {
+                val ccAccount = accounts.firstOrNull { it.type == AccountType.CREDIT_CARD }
+                val defaultBank = accounts.firstOrNull { it.type == AccountType.BANK }
+                    ?: accounts.firstOrNull { it.type == AccountType.UPI }
+                    ?: accounts.firstOrNull { it.id != ccAccount?.id }
+
+                if (ccAccount != null) {
+                    if (resolvedToAccount?.type == AccountType.CREDIT_CARD) {
+                        if (resolvedAccount == null || resolvedAccount.id == resolvedToAccount.id) {
+                            resolvedAccount = defaultBank
+                        }
+                    } else if (resolvedAccount?.type == AccountType.CREDIT_CARD) {
+                        val other = resolvedToAccount?.takeIf { it.id != resolvedAccount.id }
+                        resolvedToAccount = resolvedAccount
+                        resolvedAccount = other ?: defaultBank
+                    } else {
+                        resolvedToAccount = ccAccount
+                        if (resolvedAccount == null || resolvedAccount.id == ccAccount.id) {
+                            resolvedAccount = defaultBank
+                        }
+                    }
+                }
+                if (resolvedDateEpoch == null) {
+                    resolvedDateEpoch = DateUtils.todayEpochDay()
+                }
+                if (resolvedNote.isNullOrBlank()) {
+                    resolvedNote = "Credit card bill"
+                }
+                resolvedMissing = resolvedMissing.filterNot { f ->
+                    val k = f.lowercase()
+                    (k == "account" && resolvedAccount != null) ||
+                        ((k == "to_account" || k == "toaccount") && resolvedToAccount != null) ||
+                        (k == "date" && resolvedDateEpoch != null)
+                }
             }
 
             val desiredKind = if (cmd.type == CommandType.INCOME) CategoryKind.INCOME else CategoryKind.EXPENSE
@@ -120,7 +200,7 @@ class CommandExecutor(
                 )
                 recent.any { tx ->
                     val noteA = (tx.note ?: tx.payee).orEmpty().trim().lowercase()
-                    val noteB = (cmd.note ?: cmd.payee).orEmpty().trim().lowercase()
+                    val noteB = (resolvedNote ?: cmd.payee).orEmpty().trim().lowercase()
                     noteA.isEmpty() || noteB.isEmpty() || noteA == noteB || noteA.contains(noteB) || noteB.contains(noteA)
                 }
             } else {
@@ -139,6 +219,9 @@ class CommandExecutor(
                 personId = uniquePerson?.id,
                 personName = uniquePerson?.name ?: cmd.personName,
                 personIsNew = cmd.personIsNew || (!cmd.personName.isNullOrBlank() && uniquePerson == null),
+                dateEpochDay = resolvedDateEpoch,
+                note = resolvedNote,
+                missingRequired = resolvedMissing,
                 possibleDuplicate = isDuplicate
             )
         }
@@ -383,7 +466,7 @@ class CommandExecutor(
                         val entity = ReminderEntity(
                             title = remTitle,
                             epochDay = day,
-                            timeOfDay = cmd.timeOfDay?.ifBlank { null } ?: userPrefs.defaultReminderTime,
+                            timeOfDay = DateUtils.normalizeTimeTo24h(cmd.timeOfDay) ?: userPrefs.defaultReminderTime,
                             repeat = cmd.repeat ?: ReminderRepeat.NONE,
                             note = cmd.note?.takeIf { it.isNotBlank() },
                             notifyDayBefore = cmd.notifyDayBefore,
