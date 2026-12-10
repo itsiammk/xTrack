@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.DeleteOutline
@@ -39,6 +40,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -88,7 +91,6 @@ fun InboxScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(colors.background)
     ) {
         // Minimal top app bar
         Row(
@@ -290,14 +292,24 @@ private fun InboxRow(
         state = dismissState,
         enableDismissFromStartToEnd = false,
         backgroundContent = {
+            val swipingToDelete = dismissState.dismissDirection == SwipeToDismissBoxValue.EndToStart ||
+                dismissState.targetValue == SwipeToDismissBoxValue.EndToStart
+            val shape = RoundedCornerShape(if (colors.isGlass) 16.dp else 12.dp)
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(colors.destructiveMuted)
+                    .clip(shape)
+                    .background(if (swipingToDelete) colors.destructiveMuted else Color.Transparent)
                     .padding(horizontal = 20.dp),
                 contentAlignment = Alignment.CenterEnd
             ) {
-                Icon(Icons.Outlined.DeleteOutline, contentDescription = "Delete", tint = colors.destructive)
+                if (swipingToDelete) {
+                    Icon(
+                        Icons.Outlined.DeleteOutline,
+                        contentDescription = "Delete",
+                        tint = colors.destructive
+                    )
+                }
             }
         }
     ) {

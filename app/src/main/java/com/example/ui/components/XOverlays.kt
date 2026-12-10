@@ -121,7 +121,7 @@ fun XSheet(
                         onClick = {}
                     ),
                 shape = shape,
-                color = colors.background,
+                color = colors.sheetBackground,
                 contentColor = colors.foreground,
                 tonalElevation = 4.dp,
                 shadowElevation = 10.dp
@@ -129,7 +129,10 @@ fun XSheet(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .border(1.dp, colors.border, shape)
+                        .then(
+                            if (colors.cardBorderBrush != null) Modifier.border(1.dp, colors.cardBorderBrush, shape)
+                            else Modifier.border(1.dp, colors.border, shape)
+                        )
                         .padding(horizontal = 16.dp, vertical = 14.dp)
                 ) {
                     Row(
@@ -218,8 +221,11 @@ fun XDialog(
                     .fillMaxWidth()
                     .widthIn(max = 460.dp)
                     .clip(shape)
-                    .background(colors.background)
-                    .border(1.dp, colors.border, shape)
+                    .background(colors.sheetBackground)
+                    .then(
+                        if (colors.cardBorderBrush != null) Modifier.border(1.dp, colors.cardBorderBrush, shape)
+                        else Modifier.border(1.dp, colors.border, shape)
+                    )
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
@@ -342,17 +348,17 @@ fun XToastHost(
         modifier = modifier
     ) {
         if (msg != null) {
-            val shape = RoundedCornerShape(10.dp)
+            val shape = RoundedCornerShape(12.dp)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp)
                     .clip(shape)
                     .background(colors.foreground)
-                    .border(1.dp, colors.border.copy(alpha = 0.25f), shape)
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                    .border(1.dp, colors.border.copy(alpha = 0.28f), shape)
+                    .padding(start = 14.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text(
                     text = msg.message,
@@ -374,6 +380,23 @@ fun XToastHost(
                                 act()
                             }
                             .padding(horizontal = 10.dp, vertical = 6.dp)
+                            .testTag("toast_action_button")
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .background(colors.background.copy(alpha = 0.14f))
+                        .clickable { toastState.dismiss() }
+                        .testTag("toast_close_button"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Close,
+                        contentDescription = "Close notification",
+                        tint = colors.background,
+                        modifier = Modifier.size(16.dp)
                     )
                 }
             }

@@ -852,12 +852,18 @@ class XTrackViewModel(application: Application) : AndroidViewModel(application) 
     fun importJsonBackup(rawJson: String, replaceAll: Boolean) {
         viewModelScope.launch {
             try {
-                val count = withContext(Dispatchers.IO) {
+                val result = withContext(Dispatchers.IO) {
                     container.jsonBackupManager.importFromJson(rawJson, replaceAll)
                 }
                 repo.ensureDefaultsSeeded()
                 scheduler.rescheduleAll(container.db)
-                emitToast("Imported $count records")
+                val msg = when {
+                    replaceAll -> "Restored ${result.importedCount} records"
+                    result.skippedDuplicates > 0 ->
+                        "Imported ${result.importedCount} new · ${result.skippedDuplicates} duplicates skipped"
+                    else -> "Imported ${result.importedCount} records"
+                }
+                emitToast(msg)
             } catch (e: Exception) {
                 Log.e(TAG, "JSON import failed", e)
                 emitToast("Invalid backup file: ${e.localizedMessage ?: "could not parse JSON"}")

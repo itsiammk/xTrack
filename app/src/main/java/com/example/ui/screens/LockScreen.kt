@@ -31,6 +31,7 @@ import com.example.R
 import com.example.ui.components.XButton
 import com.example.ui.components.XButtonSize
 import com.example.ui.theme.XTheme
+import com.example.ui.theme.XThemeBackdrop
 
 @Composable
 fun LockScreen(
@@ -43,30 +44,30 @@ fun LockScreen(
         onUnlockClick()
     }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(colors.background)
-            .padding(24.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center
+    XThemeBackdrop {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(24.dp),
+            contentAlignment = Alignment.Center
         ) {
-            Box(
-                modifier = Modifier
-                    .size(72.dp)
-                    .clip(RoundedCornerShape(16.dp))
-                    .border(1.dp, colors.border, RoundedCornerShape(16.dp)),
-                contentAlignment = Alignment.Center
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
             ) {
-                Image(
-                    painter = painterResource(R.drawable.xtrack_launcher_fg_1796501862905),
-                    contentDescription = "xTrack mark",
-                    modifier = Modifier.fillMaxSize()
-                )
-            }
+                Box(
+                    modifier = Modifier
+                        .size(72.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .border(1.dp, colors.border, RoundedCornerShape(16.dp)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Image(
+                        painter = painterResource(R.drawable.xtrack_logo_mark_1796919118629),
+                        contentDescription = "xTrack mark",
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
             Spacer(Modifier.height(20.dp))
             Text(
                 text = stringResource(R.string.lock_title),
@@ -102,6 +103,7 @@ fun LockScreen(
                 )
                 Text(stringResource(R.string.lock_unlock_btn))
             }
+        }
         }
     }
 }

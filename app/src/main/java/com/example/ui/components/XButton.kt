@@ -52,7 +52,7 @@ fun XButton(
     val baseBg = when (variant) {
         XButtonVariant.Default -> colors.primary
         XButtonVariant.Secondary -> colors.secondary
-        XButtonVariant.Outline -> colors.background
+        XButtonVariant.Outline -> colors.inputBackground
         XButtonVariant.Ghost -> Color.Transparent
         XButtonVariant.Destructive -> colors.destructive
     }

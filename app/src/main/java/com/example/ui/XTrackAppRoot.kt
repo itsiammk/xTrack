@@ -76,6 +76,7 @@ import com.example.ui.screens.ReviewSheet
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.rememberLivePermissionStatus
 import com.example.ui.theme.XTheme
+import com.example.ui.theme.XThemeBackdrop
 import com.example.ui.theme.XTrackTheme
 
 object XRoutes {
@@ -179,9 +180,9 @@ fun XTrackAppRoot(
         val showBottomNav = currentRoute != XRoutes.INBOX
         val showFab = currentRoute in setOf(XRoutes.HOME, XRoutes.MONEY, XRoutes.PEOPLE, XRoutes.PLAN)
 
-        Box(modifier = Modifier.fillMaxSize().background(colors.background)) {
+        XThemeBackdrop {
             Scaffold(
-                containerColor = colors.background,
+                containerColor = Color.Transparent,
                 contentWindowInsets = WindowInsets(0, 0, 0, 0),
                 bottomBar = {
                     if (showBottomNav) {
@@ -430,7 +431,7 @@ private fun XBottomNavBar(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(colors.background)
+            .background(colors.navBarBackground)
             .navigationBarsPadding()
     ) {
         XSeparator()

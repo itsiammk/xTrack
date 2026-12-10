@@ -166,7 +166,7 @@ fun SettingsScreen(
     }
 
     LazyColumn(
-        modifier = Modifier.fillMaxSize().background(colors.background),
+        modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 104.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
@@ -178,11 +178,19 @@ fun SettingsScreen(
         item {
             XCard {
                 Text("Appearance", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold), color = colors.foreground)
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = state.prefs.themeMode.subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.mutedForeground
+                )
                 Spacer(Modifier.height(10.dp))
                 XSegmentedControl(
-                    options = listOf("System", "Light", "Dark"),
+                    options = ThemeMode.entries.map { it.label },
                     selectedIndex = state.prefs.themeMode.ordinal,
-                    onSelect = { onSetThemeMode(ThemeMode.entries[it]) }
+                    onSelect = { onSetThemeMode(ThemeMode.entries[it]) },
+                    scrollable = true,
+                    modifier = Modifier.fillMaxWidth().testTag("settings_theme_selector")
                 )
             }
         }

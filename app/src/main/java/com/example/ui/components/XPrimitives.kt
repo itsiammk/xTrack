@@ -71,11 +71,21 @@ fun XCard(
     content: @Composable ColumnScope.() -> Unit
 ) {
     val colors = XTheme.colors
-    val shape = RoundedCornerShape(12.dp)
+    val shape = RoundedCornerShape(if (colors.isGlass) 16.dp else 12.dp)
+    val bgMod = if (colors.cardBrush != null) {
+        Modifier.background(colors.cardBrush)
+    } else {
+        Modifier.background(colors.card)
+    }
+    val borderMod = if (colors.cardBorderBrush != null) {
+        Modifier.border(1.dp, colors.cardBorderBrush, shape)
+    } else {
+        Modifier.border(1.dp, colors.border, shape)
+    }
     val baseMod = modifier
         .clip(shape)
-        .background(colors.card)
-        .border(1.dp, colors.border, shape)
+        .then(bgMod)
+        .then(borderMod)
         .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
 
     Column(modifier = baseMod) {
@@ -207,7 +217,7 @@ fun XInput(
                 .fillMaxWidth()
                 .defaultMinSize(minHeight = 48.dp)
                 .clip(shape)
-                .background(if (enabled) colors.background else colors.muted)
+                .background(if (enabled) colors.inputBackground else colors.muted)
                 .border(if (focused || errorText != null) 1.5.dp else 1.dp, borderColor, shape)
                 .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -300,7 +310,7 @@ fun XTextarea(
                     if (borderless) Modifier
                     else Modifier
                         .clip(shape)
-                        .background(colors.background)
+                        .background(colors.inputBackground)
                         .border(if (focused || errorText != null) 1.5.dp else 1.dp, borderColor, shape)
                         .padding(12.dp)
                 )
@@ -363,7 +373,7 @@ fun XSelectTrigger(
                 .fillMaxWidth()
                 .defaultMinSize(minHeight = 48.dp)
                 .clip(shape)
-                .background(colors.background)
+                .background(colors.inputBackground)
                 .border(1.dp, borderColor, shape)
                 .clickable(role = Role.Button, onClick = onClick)
                 .padding(horizontal = 12.dp, vertical = 10.dp),
@@ -503,7 +513,7 @@ fun XSegmentedControl(
         options.forEachIndexed { index, label ->
             val selected = index == selectedIndex
             val bg by animateColorAsState(
-                targetValue = if (selected) colors.background else Color.Transparent,
+                targetValue = if (selected) colors.inputBackground else Color.Transparent,
                 animationSpec = tween(150),
                 label = "xseg_bg"
             )
@@ -513,7 +523,7 @@ fun XSegmentedControl(
                     .clip(itemShape)
                     .background(bg)
                     .then(
-                        if (selected) Modifier.border(0.5.dp, colors.border, itemShape) else Modifier
+                        if (selected) Modifier.border(0.75.dp, colors.border, itemShape) else Modifier
                     )
                     .clickable(role = Role.Tab) { onSelect(index) }
                     .padding(horizontal = 12.dp, vertical = 8.dp),
@@ -656,7 +666,7 @@ fun XChip(
 ) {
     val colors = XTheme.colors
     val shape = RoundedCornerShape(8.dp)
-    val bg = if (selected) colors.primary else colors.background
+    val bg = if (selected) colors.primary else colors.inputBackground
     val fg = if (selected) colors.primaryForeground else colors.foreground
     Row(
         modifier = modifier

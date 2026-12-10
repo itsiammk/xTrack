@@ -3,6 +3,6 @@
     <item
         android:width="66dp"
         android:height="66dp"
-        android:drawable="@drawable/xtrack_launcher_fg_1796501862905"
+        android:drawable="@drawable/xtrack_logo_mark_1796919118629"
         android:gravity="center" />
 </layer-list>
