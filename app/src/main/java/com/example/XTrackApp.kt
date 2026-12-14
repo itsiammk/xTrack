@@ -10,9 +10,13 @@ import com.example.domain.CommandExecutor
 import com.example.domain.InboxPipeline
 import com.example.domain.export.ExcelExporter
 import com.example.domain.export.JsonBackupManager
+import com.example.domain.util.DateUtils
 import com.example.platform.ConnectivityMonitor
 import com.example.platform.NotificationHelper
 import com.example.platform.ReminderScheduler
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 
 class AppContainer(context: Application) {
     val db: XTrackDatabase = XTrackDatabase.getInstance(context)
@@ -46,5 +50,12 @@ class XTrackApp : Application() {
         container = AppContainer(this)
         container.notifications.createChannels()
         InboxPipeline.scheduleDailyWorker(this)
+        InboxPipeline.schedulePendingTasksWorker(this)
+        CoroutineScope(Dispatchers.IO).launch {
+            runCatching {
+                val userPrefs = container.prefs.getCurrent()
+                DateUtils.setTimeZoneId(userPrefs.timeZoneMode.zoneId)
+            }
+        }
     }
 }

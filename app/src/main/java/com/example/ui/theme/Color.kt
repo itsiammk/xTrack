@@ -44,29 +44,29 @@ val DarkWarning = Color(0xFFF59E0B)
 val DarkWarningMuted = Color(0xFF451A03)
 val DarkDestructiveMuted = Color(0xFF450A0A)
 
-// Glass (Apple iOS Liquid Glass) tokens
-val GlassBackground = Color(0xFFECF3FC)
-val GlassForeground = Color(0xFF0B1220)
-val GlassCard = Color(0xADFFFFFF)
-val GlassSheet = Color(0xF5F8FBFF)
-val GlassNavBar = Color(0xCCFFFFFF)
-val GlassInputBg = Color(0xB8FFFFFF)
-val GlassBorder = Color(0xCCF8FAFC)
-val GlassInputBorder = Color(0xFFCBD5E1)
-val GlassMuted = Color(0x73FFFFFF)
-val GlassMutedForeground = Color(0xFF475569)
-val GlassPrimary = Color(0xFF0F172A)
-val GlassPrimaryForeground = Color(0xFFFFFFFF)
-val GlassSecondary = Color(0x8AFFFFFF)
-val GlassSecondaryForeground = Color(0xFF0F172A)
-val GlassDestructive = Color(0xFFDC2626)
-val GlassDestructiveForeground = Color(0xFFFFFFFF)
-val GlassDestructiveMuted = Color(0xCCFDE2E2)
-val GlassRing = Color(0xFF38BDF8)
-val GlassSuccess = Color(0xFF15803D)
-val GlassSuccessMuted = Color(0xCCDCFCE7)
-val GlassWarning = Color(0xFFB45309)
-val GlassWarningMuted = Color(0xCCFEF3C7)
+// Glass (Apple iOS 26 Liquid Glass — deep oceanic smoked crystal & optical specular highlights)
+val GlassBackground = Color(0xFF060E1F)
+val GlassForeground = Color(0xFFFFFFFF)
+val GlassCard = Color(0x26FFFFFF)
+val GlassSheet = Color(0xF20B162C)
+val GlassNavBar = Color(0x30FFFFFF)
+val GlassInputBg = Color(0x1EFFFFFF)
+val GlassBorder = Color(0x52FFFFFF)
+val GlassInputBorder = Color(0x4DFFFFFF)
+val GlassMuted = Color(0x24FFFFFF)
+val GlassMutedForeground = Color(0xFFCBD5E1)
+val GlassPrimary = Color(0xFFF8FAFC)
+val GlassPrimaryForeground = Color(0xFF071124)
+val GlassSecondary = Color(0x2BFFFFFF)
+val GlassSecondaryForeground = Color(0xFFFFFFFF)
+val GlassDestructive = Color(0xFFFB7185)
+val GlassDestructiveForeground = Color(0xFF071124)
+val GlassDestructiveMuted = Color(0x47BE123C)
+val GlassRing = Color(0xFF7DD3FC)
+val GlassSuccess = Color(0xFF4ADE80)
+val GlassSuccessMuted = Color(0x3D15803D)
+val GlassWarning = Color(0xFFFBBF24)
+val GlassWarningMuted = Color(0x40B45309)
 
 // Gradient (Sleek Minimal Midnight Gradient) tokens
 val GradientBackground = Color(0xFF0B1120)
@@ -116,14 +116,14 @@ val ChartPaletteDark = listOf(
 )
 
 val ChartPaletteGlass = listOf(
-    Color(0xFF0284C7),
-    Color(0xFF0F172A),
-    Color(0xFF10B981),
-    Color(0xFF6366F1),
-    Color(0xFFF59E0B),
-    Color(0xFFEC4899),
-    Color(0xFF06B6D4),
-    Color(0xFF64748B)
+    Color(0xFF7DD3FC),
+    Color(0xFF4ADE80),
+    Color(0xFFC4B5FD),
+    Color(0xFFFDE047),
+    Color(0xFFFB7185),
+    Color(0xFF2DD4BF),
+    Color(0xFFF8FAFC),
+    Color(0xFF60A5FA)
 )
 
 val ChartPaletteGradient = listOf(
@@ -242,22 +242,23 @@ val GlassXColors = XColors(
     warning = GlassWarning,
     warningMuted = GlassWarningMuted,
     chartPalette = ChartPaletteGlass,
-    isDark = false,
+    isDark = true,
     sheetBackground = GlassSheet,
     navBarBackground = GlassNavBar,
     inputBackground = GlassInputBg,
     cardBrush = Brush.linearGradient(
         colors = listOf(
-            Color(0xC9FFFFFF),
-            Color(0x94FFFFFF),
-            Color(0xB3F0F9FF)
+            Color(0x33FFFFFF),
+            Color(0x17FFFFFF),
+            Color(0x227DD3FC)
         )
     ),
     cardBorderBrush = Brush.linearGradient(
         colors = listOf(
-            Color(0xF5FFFFFF),
-            Color(0x73CBD5E1),
-            Color(0xE0FFFFFF)
+            Color(0xBAFFFFFF),
+            Color(0x33FFFFFF),
+            Color(0x1CFFFFFF),
+            Color(0x617DD3FC)
         )
     ),
     isGlass = true

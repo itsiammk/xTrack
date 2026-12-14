@@ -136,10 +136,16 @@ fun AddSheet(
         )
     }
     var accountId by rememberSaveable(request) {
-        mutableLongStateOf(request.editTransaction?.accountId ?: defaultAccId)
+        val hintAcc = request.prefill?.fromAccountTypeHint?.let { hintType ->
+            state.activeAccounts.firstOrNull { it.type == hintType }?.id
+        }
+        mutableLongStateOf(request.editTransaction?.accountId ?: hintAcc ?: defaultAccId)
     }
     var toAccountId by rememberSaveable(request) {
-        mutableLongStateOf(request.editTransaction?.toAccountId ?: secondAccId)
+        val hintToAcc = request.prefill?.toAccountTypeHint?.let { hintType ->
+            state.activeAccounts.firstOrNull { it.type == hintType }?.id
+        }
+        mutableLongStateOf(request.editTransaction?.toAccountId ?: hintToAcc ?: secondAccId)
     }
     var categoryId by rememberSaveable(request) {
         mutableLongStateOf(
@@ -360,6 +366,15 @@ fun AddSheet(
             6 -> { // Reminder
                 if (noteOrTitle.isBlank()) { titleError = "Enter a reminder title"; return }
                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                val initialEpochDay = request.editReminder?.epochDay ?: request.prefill?.dateEpochDay
+                val preservedAnchor = when {
+                    initialEpochDay != null && dateEpochDay == initialEpochDay -> {
+                        request.editReminder?.anchorDay?.takeIf { it in 1..31 }
+                            ?: request.prefill?.anchorDay?.takeIf { it in 1..31 }
+                            ?: DateUtils.epochDayToYmd(dateEpochDay).third
+                    }
+                    else -> DateUtils.epochDayToYmd(dateEpochDay).third
+                }
                 onSaveReminder(
                     ReminderEntity(
                         id = request.editReminder?.id ?: 0L,
@@ -371,7 +386,9 @@ fun AddSheet(
                         done = request.editReminder?.done ?: false,
                         notifyDayBefore = reminderDayBefore,
                         createdAt = request.editReminder?.createdAt ?: System.currentTimeMillis(),
-                        sourceInboxId = request.sourceInboxId
+                        sourceInboxId = request.sourceInboxId,
+                        anchorDay = preservedAnchor,
+                        completedAt = request.editReminder?.completedAt
                     ),
                     request.sourceInboxId
                 )
@@ -673,11 +690,18 @@ fun AddSheet(
                 }
 
                 6 -> { // Reminder
+                    if (request.editReminder?.done == true) {
+                        val doneAt = request.editReminder.completedAt ?: request.editReminder.createdAt
+                        XBadge(
+                            text = "Completed · ${DateUtils.formatDateTimeMillis(doneAt)}",
+                            variant = XBadgeVariant.Secondary
+                        )
+                    }
                     XInput(
                         value = noteOrTitle,
                         onValueChange = { noteOrTitle = it; titleError = null },
                         label = "Reminder title",
-                        placeholder = "e.g. Wish Abhishek happy anniversary",
+                        placeholder = "e.g. Pay credit card bill",
                         errorText = titleError,
                         modifier = Modifier.testTag("add_reminder_input")
                     )
@@ -699,13 +723,43 @@ fun AddSheet(
                             modifier = Modifier.weight(0.95f)
                         )
                     }
-                    Text("Repeat", style = MaterialTheme.typography.labelMedium, color = colors.foreground)
-                    val repeats = listOf(ReminderRepeat.NONE to "None", ReminderRepeat.MONTHLY to "Monthly", ReminderRepeat.YEARLY to "Yearly")
+                    Text("Recurrence", style = MaterialTheme.typography.labelMedium, color = colors.foreground)
+                    val repeats = listOf(
+                        ReminderRepeat.NONE to "Once",
+                        ReminderRepeat.DAILY to "Daily",
+                        ReminderRepeat.WEEKLY to "Weekly",
+                        ReminderRepeat.MONTHLY to "Monthly",
+                        ReminderRepeat.YEARLY to "Yearly"
+                    )
                     XSegmentedControl(
                         options = repeats.map { it.second },
                         selectedIndex = repeats.indexOfFirst { it.first == reminderRepeat }.coerceAtLeast(0),
-                        onSelect = { idx -> reminderRepeat = repeats[idx].first }
+                        onSelect = { idx -> reminderRepeat = repeats[idx].first },
+                        scrollable = true,
+                        modifier = Modifier.fillMaxWidth().testTag("reminder_recurrence_selector")
                     )
+                    val (_, _, selectedDayOfMonth) = DateUtils.epochDayToYmd(dateEpochDay)
+                    val recurrenceHint = when (reminderRepeat) {
+                        ReminderRepeat.DAILY -> "Repeats every day at ${DateUtils.formatTime12h(reminderTime)} · repopulates automatically when completed"
+                        ReminderRepeat.WEEKLY -> "Repeats every ${DateUtils.dayOfWeekFullName(dateEpochDay)} · repopulates automatically when completed"
+                        ReminderRepeat.MONTHLY -> {
+                            val ord = DateUtils.formatOrdinalDay(selectedDayOfMonth)
+                            if (selectedDayOfMonth >= 29) {
+                                "Repeats on the $ord of every month (last day in shorter months) · auto-repopulates when done"
+                            } else {
+                                "Repeats on the $ord of every month · auto-repopulates for next month when done"
+                            }
+                        }
+                        ReminderRepeat.YEARLY -> "Repeats every year on ${DateUtils.formatRelativeDay(dateEpochDay).takeIf { it !in setOf("Today", "Tomorrow", "Yesterday") } ?: DateUtils.formatShortDate(dateEpochDay).substringBeforeLast(" ")} · auto-repopulates when done"
+                        else -> null
+                    }
+                    if (recurrenceHint != null) {
+                        Text(
+                            text = recurrenceHint,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.mutedForeground
+                        )
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,

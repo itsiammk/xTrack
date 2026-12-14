@@ -47,6 +47,8 @@ object BuyDueType {
 
 object ReminderRepeat {
     const val NONE = "NONE"
+    const val DAILY = "DAILY"
+    const val WEEKLY = "WEEKLY"
     const val MONTHLY = "MONTHLY"
     const val YEARLY = "YEARLY"
 }
@@ -198,12 +200,14 @@ data class ReminderEntity(
     val title: String,
     val epochDay: Long,
     val timeOfDay: String = "09:00", // HH:mm
-    val repeat: String = ReminderRepeat.NONE, // NONE | MONTHLY | YEARLY
+    val repeat: String = ReminderRepeat.NONE, // NONE | DAILY | WEEKLY | MONTHLY | YEARLY
     val note: String? = null,
     val done: Boolean = false,
     val notifyDayBefore: Boolean = true,
     val createdAt: Long = System.currentTimeMillis(),
-    val sourceInboxId: Long? = null
+    val sourceInboxId: Long? = null,
+    val anchorDay: Int = 0, // preserved day-of-month (1..31) for drift-free monthly/yearly recurrence
+    val completedAt: Long? = null // exact epoch millis when this reminder (or recurring occurrence) was completed
 )
 
 @Entity(

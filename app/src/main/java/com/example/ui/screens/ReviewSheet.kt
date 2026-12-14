@@ -517,10 +517,13 @@ fun ReviewSheet(
             initialEpochDay = current?.dateEpochDay ?: DateUtils.todayEpochDay(),
             onSelect = { day ->
                 updateOne(localId) {
-                    if (it.type == CommandType.BUY_ITEM) {
-                        it.copy(dateEpochDay = day, dueType = BuyDueType.DATE)
-                    } else {
-                        it.copy(dateEpochDay = day)
+                    when (it.type) {
+                        CommandType.BUY_ITEM -> it.copy(dateEpochDay = day, dueType = BuyDueType.DATE)
+                        CommandType.REMINDER, CommandType.RECURRING -> it.copy(
+                            dateEpochDay = day,
+                            dayOfPeriod = DateUtils.epochDayToYmd(day).third
+                        )
+                        else -> it.copy(dateEpochDay = day)
                     }
                 }
             },
@@ -579,6 +582,8 @@ fun ReviewSheet(
             title = "Repeat",
             options = listOf(
                 SelectOption(ReminderRepeat.NONE, "Does not repeat"),
+                SelectOption(ReminderRepeat.DAILY, "Daily"),
+                SelectOption(ReminderRepeat.WEEKLY, "Weekly"),
                 SelectOption(ReminderRepeat.MONTHLY, "Monthly"),
                 SelectOption(ReminderRepeat.YEARLY, "Yearly")
             ),
@@ -952,9 +957,13 @@ private fun ReviewCommandCard(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    val dateDisplay = cmd.dateEpochDay?.let { d ->
+                        val rel = DateUtils.formatRelativeDay(d)
+                        if (rel in setOf("Today", "Tomorrow", "Yesterday")) rel else DateUtils.formatShortDate(d)
+                    }
                     ReviewFieldPill(
                         label = "Date",
-                        value = cmd.dateEpochDay?.let { DateUtils.formatRelativeDay(it) },
+                        value = dateDisplay,
                         missing = "date" in emptyRequired,
                         isFirstMissing = focusedField == "date",
                         focusRequester = focusRequester,
@@ -964,7 +973,7 @@ private fun ReviewCommandCard(
                     ReviewFieldPill(
                         label = "Time",
                         value = cmd.timeOfDay?.let { DateUtils.formatTime12h(it) },
-                        emptyPlaceholder = "Not set",
+                        emptyPlaceholder = "Default",
                         missing = "time" in emptyRequired,
                         isFirstMissing = focusedField == "time",
                         focusRequester = focusRequester,
@@ -977,21 +986,25 @@ private fun ReviewCommandCard(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    val anchorDay = cmd.dayOfPeriod?.takeIf { it in 1..31 }
+                        ?: cmd.dateEpochDay?.let { DateUtils.epochDayToYmd(it).third }
                     val repeatLabel = when (cmd.repeat) {
-                        ReminderRepeat.MONTHLY -> "Monthly"
+                        ReminderRepeat.DAILY -> "Daily"
+                        ReminderRepeat.WEEKLY -> cmd.dateEpochDay?.let { "Weekly · ${DateUtils.dayOfWeekShortName(it)}" } ?: "Weekly"
+                        ReminderRepeat.MONTHLY -> anchorDay?.let { "Monthly · ${DateUtils.formatOrdinalDay(it)}" } ?: "Monthly"
                         ReminderRepeat.YEARLY -> "Yearly"
-                        ReminderRepeat.NONE -> "None"
+                        ReminderRepeat.NONE -> "Once"
                         else -> null
                     }
                     ReviewFieldPill(
                         label = "Repeat",
                         value = repeatLabel,
-                        emptyPlaceholder = "Not set",
+                        emptyPlaceholder = "Once",
                         missing = false,
                         isFirstMissing = false,
                         focusRequester = focusRequester,
                         onClick = onPickRepeat,
-                        modifier = Modifier.weight(0.9f)
+                        modifier = Modifier.weight(1f)
                     )
                     ReviewInlineTextField(
                         label = "Note",
@@ -1001,7 +1014,7 @@ private fun ReviewCommandCard(
                         missing = false,
                         isFirstMissing = false,
                         focusRequester = focusRequester,
-                        modifier = Modifier.weight(1.3f)
+                        modifier = Modifier.weight(1.2f)
                     )
                 }
             }

@@ -57,6 +57,9 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.border
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
 import com.example.BuildConfig
 import com.example.R
 import com.example.data.local.AccountEntity
@@ -64,7 +67,10 @@ import com.example.data.local.AccountType
 import com.example.data.local.CategoryEntity
 import com.example.data.local.CategoryKind
 import com.example.data.local.RecurringRuleEntity
+import com.example.data.prefs.AppTimeZoneMode
 import com.example.data.prefs.LockTimeout
+import com.example.domain.export.BackupPreview
+import com.example.domain.export.JsonBackupManager
 import com.example.domain.util.DateUtils
 import com.example.domain.util.MoneyUtils
 import com.example.ui.XTrackUiState
@@ -98,6 +104,8 @@ fun SettingsScreen(
     onSetReminderTime: (String) -> Unit,
     onSetNotifyDayBefore: (Boolean) -> Unit,
     onSetBudgetAlerts: (Boolean) -> Unit,
+    onSetTimeZoneMode: (AppTimeZoneMode) -> Unit,
+    onSetRepeatPendingAlerts: (Boolean) -> Unit,
     onSetCustomGeminiApiKey: (String) -> Unit,
     onRetryWaiting: () -> Unit,
     onOpenExportExcel: () -> Unit,
@@ -120,6 +128,7 @@ fun SettingsScreen(
     var showApiKeySheet by remember { mutableStateOf(false) }
     var showDefaultTimePicker by remember { mutableStateOf(false) }
     var pendingImportJson by remember { mutableStateOf<String?>(null) }
+    var pendingImportPreview by remember { mutableStateOf<BackupPreview?>(null) }
     var confirmReplaceAll by remember { mutableStateOf(false) }
 
     val (permStatus, refreshPermissions) = rememberLivePermissionStatus()
@@ -157,8 +166,18 @@ fun SettingsScreen(
             runCatching {
                 context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
             }.onSuccess { text ->
-                if (!text.isNullOrBlank()) pendingImportJson = text
-                else onToast("Selected file is empty")
+                if (text.isNullOrBlank()) {
+                    onToast("Selected file is empty")
+                } else {
+                    runCatching { JsonBackupManager.inspectBackup(text) }
+                        .onSuccess { preview ->
+                            pendingImportJson = text
+                            pendingImportPreview = preview
+                        }
+                        .onFailure { err ->
+                            onToast("Invalid backup file: ${err.localizedMessage ?: "unrecognized JSON"}")
+                        }
+                }
             }.onFailure {
                 onToast("Could not read backup file")
             }
@@ -453,9 +472,44 @@ fun SettingsScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Repeat pending task alerts", style = MaterialTheme.typography.bodyMedium, color = colors.foreground)
+                        Text(
+                            "Re-notify periodically until today's tasks are done",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.mutedForeground
+                        )
+                    }
+                    XSwitch(
+                        checked = state.prefs.repeatPendingAlertsEnabled,
+                        onCheckedChange = onSetRepeatPendingAlerts,
+                        modifier = Modifier.testTag("settings_repeat_alerts_switch")
+                    )
+                }
+                Spacer(Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
                     Text("Budget alerts (80% & 100%)", style = MaterialTheme.typography.bodyMedium, color = colors.foreground)
                     XSwitch(checked = state.prefs.budgetAlertsEnabled, onCheckedChange = onSetBudgetAlerts)
                 }
+                Spacer(Modifier.height(10.dp))
+                XSeparator()
+                Spacer(Modifier.height(10.dp))
+                val activeTzSummary = remember(state.prefs.timeZoneMode) {
+                    "Active: ${DateUtils.appTimeZoneShortLabel()} · ${DateUtils.formatTimeMillis(System.currentTimeMillis())}"
+                }
+                Text("Time zone", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium), color = colors.foreground)
+                Text(activeTzSummary, style = MaterialTheme.typography.bodySmall, color = colors.mutedForeground)
+                Spacer(Modifier.height(8.dp))
+                XSegmentedControl(
+                    options = AppTimeZoneMode.entries.map { it.label },
+                    selectedIndex = state.prefs.timeZoneMode.ordinal,
+                    onSelect = { onSetTimeZoneMode(AppTimeZoneMode.entries[it]) },
+                    modifier = Modifier.fillMaxWidth().testTag("settings_timezone_selector")
+                )
             }
         }
 
@@ -524,26 +578,76 @@ fun SettingsScreen(
         }
     }
 
-    // Import mode sheet
+    // Import mode sheet with full backup preview
     pendingImportJson?.let { raw ->
+        val preview = pendingImportPreview
+        val summaryParts = remember(preview) {
+            if (preview == null) emptyList()
+            else buildList {
+                if (preview.transactionsCount > 0) add("${preview.transactionsCount} transactions")
+                if (preview.ledgerEntriesCount > 0) add("${preview.ledgerEntriesCount} ledger entries")
+                if (preview.peopleCount > 0) add("${preview.peopleCount} people")
+                if (preview.accountsCount > 0) add("${preview.accountsCount} accounts")
+                if (preview.remindersCount > 0) add("${preview.remindersCount} reminders")
+                if (preview.todosCount > 0) add("${preview.todosCount} to-dos")
+                if (preview.buyItemsCount > 0) add("${preview.buyItemsCount} buy items")
+                if (preview.budgetsCount > 0) add("${preview.budgetsCount} budgets")
+                if (preview.recurringRulesCount > 0) add("${preview.recurringRulesCount} recurring rules")
+                if (preview.inboxItemsCount > 0) add("${preview.inboxItemsCount} inbox items")
+            }
+        }
+        val exportedSubtitle = preview?.exportedAtMillis?.let {
+            "Backup saved ${DateUtils.formatDateTimeMillis(it)}"
+        } ?: "Choose Restore exact backup to view everything identically to this file."
+
         XSheet(
-            onDismiss = { pendingImportJson = null },
+            onDismiss = {
+                pendingImportJson = null
+                pendingImportPreview = null
+            },
             title = "Import JSON backup",
-            subtitle = "Choose whether to merge with your current entries or replace everything."
+            subtitle = exportedSubtitle
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (summaryParts.isNotEmpty()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(colors.muted.copy(alpha = 0.55f))
+                            .border(1.dp, colors.border, RoundedCornerShape(10.dp))
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = "Found in backup",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.foreground
+                        )
+                        Text(
+                            text = summaryParts.joinToString(" · "),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.mutedForeground
+                        )
+                    }
+                }
+                XButton(
+                    onClick = { confirmReplaceAll = true },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("import_replace_all_button")
+                ) { Text("Restore exact backup (Replace all)") }
                 XButton(
                     onClick = {
                         onImportJson(raw, false)
                         pendingImportJson = null
+                        pendingImportPreview = null
                     },
-                    modifier = Modifier.fillMaxWidth()
+                    variant = XButtonVariant.Outline,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("import_merge_button")
                 ) { Text("Merge with existing data") }
-                XButton(
-                    onClick = { confirmReplaceAll = true },
-                    variant = XButtonVariant.Destructive,
-                    modifier = Modifier.fillMaxWidth()
-                ) { Text("Replace all data") }
             }
         }
     }
@@ -551,13 +655,14 @@ fun SettingsScreen(
     if (confirmReplaceAll && pendingImportJson != null) {
         val raw = pendingImportJson!!
         XDialog(
-            title = "Replace all data?",
-            description = "Every local transaction, ledger entry, and plan item will be overwritten by this backup.",
-            confirmLabel = "Replace all",
+            title = "Restore exact backup?",
+            description = "Every local transaction, ledger entry, person, account, reminder, and plan item will be replaced so the app matches this backup exactly.",
+            confirmLabel = "Restore backup",
             destructive = true,
             onConfirm = {
                 confirmReplaceAll = false
                 pendingImportJson = null
+                pendingImportPreview = null
                 onImportJson(raw, true)
             },
             onDismiss = { confirmReplaceAll = false }

@@ -49,7 +49,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -71,20 +74,38 @@ fun XCard(
     content: @Composable ColumnScope.() -> Unit
 ) {
     val colors = XTheme.colors
-    val shape = RoundedCornerShape(if (colors.isGlass) 16.dp else 12.dp)
+    val shape = RoundedCornerShape(if (colors.isGlass) 20.dp else 12.dp)
     val bgMod = if (colors.cardBrush != null) {
         Modifier.background(colors.cardBrush)
     } else {
         Modifier.background(colors.card)
     }
+    val sheenMod = if (colors.isGlass) {
+        Modifier.drawWithContent {
+            // Subtle optical top-edge liquid glass reflection
+            drawRect(
+                brush = Brush.verticalGradient(
+                    colors = listOf(
+                        Color(0x28FFFFFF),
+                        Color(0x08FFFFFF),
+                        Color.Transparent
+                    ),
+                    startY = 0f,
+                    endY = size.height * 0.42f
+                )
+            )
+            drawContent()
+        }
+    } else Modifier
     val borderMod = if (colors.cardBorderBrush != null) {
-        Modifier.border(1.dp, colors.cardBorderBrush, shape)
+        Modifier.border(if (colors.isGlass) 1.dp else 1.dp, colors.cardBorderBrush, shape)
     } else {
         Modifier.border(1.dp, colors.border, shape)
     }
     val baseMod = modifier
         .clip(shape)
         .then(bgMod)
+        .then(sheenMod)
         .then(borderMod)
         .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
 

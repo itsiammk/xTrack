@@ -91,7 +91,7 @@ private val XDarkMaterialScheme = darkColorScheme(
     surfaceContainerHighest = DarkMuted
 )
 
-private val XGlassMaterialScheme = lightColorScheme(
+private val XGlassMaterialScheme = darkColorScheme(
     primary = GlassPrimary,
     onPrimary = GlassPrimaryForeground,
     primaryContainer = GlassMuted,
@@ -178,47 +178,48 @@ fun XThemeBackdrop(
         when {
             colors.isGlass -> {
                 Canvas(modifier = Modifier.fillMaxSize()) {
+                    // Deep Apple wallpaper-grade midnight oceanic obsidian base
                     drawRect(
                         brush = Brush.linearGradient(
                             colors = listOf(
-                                Color(0xFFDBEAFE), // soft ice sky
-                                Color(0xFFEEF2FF), // pearl mist
-                                Color(0xFFE0F2FE), // frosted aqua
-                                Color(0xFFF3E8FF)  // subtle lavender cloud
+                                Color(0xFF040814),
+                                Color(0xFF0A1931),
+                                Color(0xFF0C2240),
+                                Color(0xFF050B18)
                             ),
                             start = Offset(0f, 0f),
                             end = Offset(size.width, size.height)
                         )
                     )
-                    // Soft luminous top-left specular orb
+                    // Luminous sapphire-blue prism light behind top glass panels
                     drawCircle(
                         brush = Brush.radialGradient(
-                            colors = listOf(Color(0x997DD3FC), Color.Transparent),
-                            center = Offset(size.width * 0.14f, size.height * 0.10f),
-                            radius = size.width * 0.72f
+                            colors = listOf(Color(0x9E2563EB), Color(0x470EA5E9), Color.Transparent),
+                            center = Offset(size.width * 0.16f, size.height * 0.12f),
+                            radius = size.width * 0.85f
                         ),
-                        radius = size.width * 0.72f,
-                        center = Offset(size.width * 0.14f, size.height * 0.10f)
+                        radius = size.width * 0.85f,
+                        center = Offset(size.width * 0.16f, size.height * 0.12f)
                     )
-                    // Soft iridescent middle-right lavender/mint glow
+                    // Silky aurora cyan-teal refraction mid-right
                     drawCircle(
                         brush = Brush.radialGradient(
-                            colors = listOf(Color(0x80C4B5FD), Color.Transparent),
-                            center = Offset(size.width * 0.90f, size.height * 0.42f),
-                            radius = size.width * 0.68f
+                            colors = listOf(Color(0x8A06B6D4), Color(0x3814B8A6), Color.Transparent),
+                            center = Offset(size.width * 0.92f, size.height * 0.44f),
+                            radius = size.width * 0.78f
                         ),
-                        radius = size.width * 0.68f,
-                        center = Offset(size.width * 0.90f, size.height * 0.42f)
+                        radius = size.width * 0.78f,
+                        center = Offset(size.width * 0.92f, size.height * 0.44f)
                     )
-                    // Soft lower-left mint-cyan shimmer
+                    // Deep royal indigo prism glow lower-left
                     drawCircle(
                         brush = Brush.radialGradient(
-                            colors = listOf(Color(0x7399F6E4), Color.Transparent),
-                            center = Offset(size.width * 0.22f, size.height * 0.86f),
-                            radius = size.width * 0.65f
+                            colors = listOf(Color(0x7A4F46E5), Color(0x2E38BDF8), Color.Transparent),
+                            center = Offset(size.width * 0.18f, size.height * 0.82f),
+                            radius = size.width * 0.82f
                         ),
-                        radius = size.width * 0.65f,
-                        center = Offset(size.width * 0.22f, size.height * 0.86f)
+                        radius = size.width * 0.82f,
+                        center = Offset(size.width * 0.18f, size.height * 0.82f)
                     )
                 }
             }

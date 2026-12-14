@@ -19,14 +19,69 @@ object DateUtils {
         "July", "August", "September", "October", "November", "December"
     )
     private val dayNamesShort = arrayOf("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+    private val dayNamesFull = arrayOf("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+
+    @Volatile
+    private var overrideZoneId: String? = null
+
+    fun setTimeZoneId(zoneId: String?) {
+        overrideZoneId = zoneId?.takeIf { it.isNotBlank() }
+    }
+
+    fun appTimeZone(): TimeZone {
+        val override = overrideZoneId
+        return if (override != null) TimeZone.getTimeZone(override) else TimeZone.getDefault()
+    }
+
+    fun appTimeZoneShortLabel(): String {
+        val tz = appTimeZone()
+        val now = System.currentTimeMillis()
+        val offsetMinutes = tz.getOffset(now) / 60_000
+        val sign = if (offsetMinutes >= 0) "+" else "-"
+        val absMin = kotlin.math.abs(offsetMinutes)
+        val hrs = absMin / 60
+        val mins = absMin % 60
+        val offsetStr = "GMT%s%02d:%02d".format(Locale.US, sign, hrs, mins)
+        val name = if (tz.id == "Asia/Kolkata" || tz.id == "Asia/Calcutta") "IST" else tz.id
+        return "$name ($offsetStr)"
+    }
 
     fun todayEpochDay(): Long {
-        val cal = Calendar.getInstance(TimeZone.getDefault())
+        val cal = Calendar.getInstance(appTimeZone())
         return ymdToEpochDay(
             cal.get(Calendar.YEAR),
             cal.get(Calendar.MONTH) + 1,
             cal.get(Calendar.DAY_OF_MONTH)
         )
+    }
+
+    fun epochDayFromMillis(millis: Long): Long {
+        val cal = Calendar.getInstance(appTimeZone()).apply { timeInMillis = millis }
+        return ymdToEpochDay(
+            cal.get(Calendar.YEAR),
+            cal.get(Calendar.MONTH) + 1,
+            cal.get(Calendar.DAY_OF_MONTH)
+        )
+    }
+
+    fun hourOfDayMillis(millis: Long = System.currentTimeMillis()): Int {
+        val cal = Calendar.getInstance(appTimeZone()).apply { timeInMillis = millis }
+        return cal.get(Calendar.HOUR_OF_DAY)
+    }
+
+    fun todayIsoDate(): String {
+        val tz = appTimeZone()
+        return SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { timeZone = tz }.format(Date())
+    }
+
+    fun currentWeekdayName(): String {
+        val tz = appTimeZone()
+        return SimpleDateFormat("EEEE", Locale.US).apply { timeZone = tz }.format(Date())
+    }
+
+    fun currentTime24h(): String {
+        val tz = appTimeZone()
+        return SimpleDateFormat("HH:mm", Locale.US).apply { timeZone = tz }.format(Date())
     }
 
     /** Howard Hinnant's civil-to-days algorithm (days since 1970-01-01). */
@@ -102,12 +157,59 @@ object DateUtils {
         return ymdToEpochDay(newY, newM, newD)
     }
 
+    /**
+     * Advances by [delta] months while preserving the original chosen [anchorDay] (1..31),
+     * so a bill set for the 31st hits Feb 28 and returns to Mar 31 instead of drifting.
+     */
+    fun addMonthsAnchored(epochDay: Long, delta: Int, anchorDay: Int): Long {
+        val (y, m, d) = epochDayToYmd(epochDay)
+        val preferredDay = if (anchorDay in 1..31) anchorDay else d
+        val totalMonths = y * 12 + (m - 1) + delta
+        val newY = Math.floorDiv(totalMonths, 12)
+        val newM = Math.floorMod(totalMonths, 12) + 1
+        val newD = preferredDay.coerceAtMost(daysInMonth(newY, newM))
+        return ymdToEpochDay(newY, newM, newD)
+    }
+
     fun addYears(epochDay: Long, delta: Int): Long {
         val (y, m, d) = epochDayToYmd(epochDay)
         val newY = y + delta
         val newD = d.coerceAtMost(daysInMonth(newY, m))
         return ymdToEpochDay(newY, m, newD)
     }
+
+    fun addYearsAnchored(epochDay: Long, delta: Int, anchorDay: Int): Long {
+        val (y, m, d) = epochDayToYmd(epochDay)
+        val preferredDay = if (anchorDay in 1..31) anchorDay else d
+        val newY = y + delta
+        val newD = preferredDay.coerceAtMost(daysInMonth(newY, m))
+        return ymdToEpochDay(newY, m, newD)
+    }
+
+    /** Computes the next occurrence epochDay for a repeating reminder while preserving anchorDay. */
+    fun nextReminderEpochDay(epochDay: Long, repeat: String, anchorDay: Int = 0): Long {
+        return when (repeat) {
+            "DAILY" -> epochDay + 1L
+            "WEEKLY" -> epochDay + 7L
+            "MONTHLY" -> addMonthsAnchored(epochDay, 1, anchorDay)
+            "YEARLY" -> addYearsAnchored(epochDay, 1, anchorDay)
+            else -> epochDay
+        }
+    }
+
+    fun formatOrdinalDay(day: Int): String {
+        val suffix = when {
+            day in 11..13 -> "th"
+            day % 10 == 1 -> "st"
+            day % 10 == 2 -> "nd"
+            day % 10 == 3 -> "rd"
+            else -> "th"
+        }
+        return "$day$suffix"
+    }
+
+    fun dayOfWeekFullName(epochDay: Long): String = dayNamesFull[dayOfWeek(epochDay) - 1]
+    fun dayOfWeekShortName(epochDay: Long): String = dayNamesShort[dayOfWeek(epochDay) - 1]
 
     fun formatIsoDate(epochDay: Long): String {
         val (y, m, d) = epochDayToYmd(epochDay)
@@ -152,8 +254,32 @@ object DateUtils {
     )
 
     /**
-     * Parses ISO dates (YYYY-MM-DD / YYYY-MM-DDTHH:mm), DD/MM/YYYY, and natural English dates
-     * such as "5th nov", "5 nov", "nov 5", "15 march 2026".
+     * Returns the next upcoming occurrence (today or later) of [dayOfMonth] (1..31),
+     * clamping to the month's last day when shorter (e.g. 31st -> Feb 28).
+     */
+    fun nextOccurrenceOfDayOfMonth(dayOfMonth: Int, referenceToday: Long = todayEpochDay()): Long {
+        val targetDay = dayOfMonth.coerceIn(1, 31)
+        val (refY, refM, _) = epochDayToYmd(referenceToday)
+        val thisMonthClamped = targetDay.coerceAtMost(daysInMonth(refY, refM))
+        val thisMonthDate = ymdToEpochDay(refY, refM, thisMonthClamped)
+        if (thisMonthDate >= referenceToday) return thisMonthDate
+
+        val totalMonths = refY * 12 + (refM - 1) + 1
+        val nextY = Math.floorDiv(totalMonths, 12)
+        val nextM = Math.floorMod(totalMonths, 12) + 1
+        val nextClamped = targetDay.coerceAtMost(daysInMonth(nextY, nextM))
+        return ymdToEpochDay(nextY, nextM, nextClamped)
+    }
+
+    private val ordinalOnlyRegex = Regex(
+        """^(?:on\s+(?:the\s+)?)?(\d{1,2})(?:st|nd|rd|th)(?:\s+(?:of\s+)?(?:every|each)\s+month)?$""",
+        RegexOption.IGNORE_CASE
+    )
+
+    /**
+     * Parses ISO dates (YYYY-MM-DD / YYYY-MM-DDTHH:mm), DD/MM/YYYY, natural English dates
+     * such as "5th nov", "5 nov", "nov 5", "15 march 2026", and standalone day-of-month ordinals
+     * such as "15th" or "on 15th".
      */
     fun parseFlexibleDate(
         raw: String?,
@@ -204,6 +330,13 @@ object DateUtils {
             val d = m.groupValues[2].toIntOrNull() ?: return null
             val yr = m.groupValues[3].ifBlank { null }
             return resolveYear(yr, mo, d)
+        }
+
+        ordinalOnlyRegex.matchEntire(cleaned)?.let { m ->
+            val d = m.groupValues[1].toIntOrNull() ?: return null
+            if (d in 1..31) {
+                return nextOccurrenceOfDayOfMonth(d, referenceToday)
+            }
         }
 
         return null
@@ -293,23 +426,27 @@ object DateUtils {
     }
 
     fun formatTimeMillis(millis: Long): String {
-        val fmt = SimpleDateFormat("h:mm a", Locale.getDefault())
+        val fmt = SimpleDateFormat("h:mm a", Locale.getDefault()).apply {
+            timeZone = appTimeZone()
+        }
         return fmt.format(Date(millis))
     }
 
     fun formatDateTimeMillis(millis: Long): String {
-        val fmt = SimpleDateFormat("d MMM, h:mm a", Locale.getDefault())
+        val fmt = SimpleDateFormat("d MMM, h:mm a", Locale.getDefault()).apply {
+            timeZone = appTimeZone()
+        }
         return fmt.format(Date(millis))
     }
 
-    /** Computes trigger epoch millis in device local timezone for a given epochDay + HH:mm */
+    /** Computes trigger epoch millis in the active app timezone (Device Local or IST) for a given epochDay + HH:mm */
     fun toLocalTriggerMillis(epochDay: Long, timeOfDay: String): Long {
         val (y, m, d) = epochDayToYmd(epochDay)
         val norm = normalizeTimeTo24h(timeOfDay) ?: "09:00"
         val parts = norm.split(":")
         val hour = parts.getOrNull(0)?.toIntOrNull()?.coerceIn(0, 23) ?: 9
         val min = parts.getOrNull(1)?.toIntOrNull()?.coerceIn(0, 59) ?: 0
-        val cal = Calendar.getInstance(TimeZone.getDefault())
+        val cal = Calendar.getInstance(appTimeZone())
         cal.set(Calendar.YEAR, y)
         cal.set(Calendar.MONTH, m - 1)
         cal.set(Calendar.DAY_OF_MONTH, d)

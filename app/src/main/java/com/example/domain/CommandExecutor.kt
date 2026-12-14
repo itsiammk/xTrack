@@ -84,19 +84,62 @@ class CommandExecutor(
                             rawCmd.accountName?.contains("credit", ignoreCase = true) == true
                         ))
 
-            val isCreditCardBill = mentionsCcBill &&
+            val isAmountlessRecurringReminder =
+                rawCmd.amountPaise == null &&
+                    (
+                        (rawCmd.type == CommandType.RECURRING && (rawCmd.repeat != null || rawCmd.frequency != null)) ||
+                            (rawCmd.type in setOf(CommandType.TRANSFER, CommandType.EXPENSE) &&
+                                rawCmd.repeat != null && rawCmd.repeat != ReminderRepeat.NONE)
+                        )
+
+            val isCreditCardBill = !isAmountlessRecurringReminder &&
+                mentionsCcBill &&
                 rawCmd.type in setOf(CommandType.TRANSFER, CommandType.EXPENSE)
 
-            val cmd = if (isCreditCardBill && rawCmd.type != CommandType.TRANSFER) {
-                rawCmd.copy(
-                    type = CommandType.TRANSFER,
-                    categoryId = null,
-                    categoryName = null,
-                    suggestedNewCategory = null,
-                    isSuggestedNewCategory = false
-                )
-            } else {
-                rawCmd
+            val cmd = when {
+                isAmountlessRecurringReminder -> {
+                    val mappedRepeat = rawCmd.repeat?.takeIf { it != ReminderRepeat.NONE }
+                        ?: when (rawCmd.frequency) {
+                            RecurringFrequency.WEEKLY -> ReminderRepeat.WEEKLY
+                            RecurringFrequency.YEARLY -> ReminderRepeat.YEARLY
+                            else -> ReminderRepeat.MONTHLY
+                        }
+                    val mappedDate = rawCmd.dateEpochDay
+                        ?: rawCmd.dayOfPeriod?.let { DateUtils.nextOccurrenceOfDayOfMonth(it) }
+                    val mappedTitle = rawCmd.title?.takeIf { it.isNotBlank() }
+                        ?: rawCmd.note?.takeIf { it.isNotBlank() }
+                        ?: if (mentionsCcBill) "Pay credit card bill" else null
+                    rawCmd.copy(
+                        type = CommandType.REMINDER,
+                        title = mappedTitle,
+                        repeat = mappedRepeat,
+                        dateEpochDay = mappedDate,
+                        dayOfPeriod = rawCmd.dayOfPeriod ?: mappedDate?.let { DateUtils.epochDayToYmd(it).third },
+                        categoryId = null,
+                        categoryName = null,
+                        suggestedNewCategory = null,
+                        isSuggestedNewCategory = false,
+                        accountId = null,
+                        accountName = null,
+                        toAccountId = null,
+                        toAccountName = null,
+                        missingRequired = rawCmd.missingRequired.filterNot {
+                            it.lowercase() in setOf("amount", "account", "to_account", "frequency", "category") ||
+                                (it.lowercase() == "date" && mappedDate != null) ||
+                                (it.lowercase() == "title" && !mappedTitle.isNullOrBlank())
+                        }
+                    )
+                }
+                isCreditCardBill && rawCmd.type != CommandType.TRANSFER -> {
+                    rawCmd.copy(
+                        type = CommandType.TRANSFER,
+                        categoryId = null,
+                        categoryName = null,
+                        suggestedNewCategory = null,
+                        isSuggestedNewCategory = false
+                    )
+                }
+                else -> rawCmd
             }
 
             var resolvedAccount = when {
@@ -157,6 +200,15 @@ class CommandExecutor(
                     (k == "account" && resolvedAccount != null) ||
                         ((k == "to_account" || k == "toaccount") && resolvedToAccount != null) ||
                         (k == "date" && resolvedDateEpoch != null)
+                }
+            }
+
+            if (cmd.type == CommandType.REMINDER) {
+                if (resolvedDateEpoch == null && cmd.dayOfPeriod != null && cmd.dayOfPeriod in 1..31) {
+                    resolvedDateEpoch = DateUtils.nextOccurrenceOfDayOfMonth(cmd.dayOfPeriod)
+                }
+                if (resolvedDateEpoch != null) {
+                    resolvedMissing = resolvedMissing.filterNot { it.equals("date", ignoreCase = true) }
                 }
             }
 
@@ -463,6 +515,7 @@ class CommandExecutor(
                         val remTitle = cmd.title?.trim().orEmpty()
                         val day = cmd.dateEpochDay ?: continue
                         if (remTitle.isBlank()) continue
+                        val anchor = cmd.dayOfPeriod?.takeIf { it in 1..31 } ?: DateUtils.epochDayToYmd(day).third
                         val entity = ReminderEntity(
                             title = remTitle,
                             epochDay = day,
@@ -470,7 +523,8 @@ class CommandExecutor(
                             repeat = cmd.repeat ?: ReminderRepeat.NONE,
                             note = cmd.note?.takeIf { it.isNotBlank() },
                             notifyDayBefore = cmd.notifyDayBefore,
-                            sourceInboxId = inboxItemId
+                            sourceInboxId = inboxItemId,
+                            anchorDay = anchor
                         )
                         val remId = db.reminderDao().insert(entity)
                         createdReminderIds.add(remId)

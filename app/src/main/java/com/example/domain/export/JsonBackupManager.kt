@@ -9,6 +9,9 @@ import com.example.data.local.BudgetEntity
 import com.example.data.local.BuyItemEntity
 import com.example.data.local.CategoryEntity
 import com.example.data.local.ExpenseItemEntity
+import com.example.data.local.InboxInputType
+import com.example.data.local.InboxItemEntity
+import com.example.data.local.InboxStatus
 import com.example.data.local.LedgerEntryEntity
 import com.example.data.local.PersonEntity
 import com.example.data.local.RecurringRuleEntity
@@ -16,12 +19,33 @@ import com.example.data.local.ReminderEntity
 import com.example.data.local.TodoEntity
 import com.example.data.local.TransactionEntity
 import com.example.data.local.XTrackDatabase
+import com.example.data.prefs.AppTimeZoneMode
 import com.example.data.prefs.PreferencesRepository
 import com.example.domain.util.DateUtils
 import com.example.ui.theme.ThemeMode
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+
+data class BackupPreview(
+    val version: Int,
+    val exportedAtMillis: Long?,
+    val accountsCount: Int,
+    val categoriesCount: Int,
+    val peopleCount: Int,
+    val transactionsCount: Int,
+    val ledgerEntriesCount: Int,
+    val remindersCount: Int,
+    val todosCount: Int,
+    val buyItemsCount: Int,
+    val budgetsCount: Int,
+    val recurringRulesCount: Int,
+    val inboxItemsCount: Int
+) {
+    val totalRecords: Int
+        get() = transactionsCount + ledgerEntriesCount + remindersCount + todosCount +
+            buyItemsCount + budgetsCount + recurringRulesCount + inboxItemsCount
+}
 
 data class ImportResult(
     val importedCount: Int,
@@ -33,13 +57,46 @@ class JsonBackupManager(
     private val db: XTrackDatabase,
     private val prefs: PreferencesRepository
 ) {
+    companion object {
+        private val knownSectionKeys = listOf(
+            "accounts", "categories", "people", "transactions",
+            "ledgerEntries", "buyItems", "todos", "reminders",
+            "budgets", "recurringRules", "inboxItems"
+        )
+
+        /** Parses and validates a JSON backup without mutating the database. Throws if invalid. */
+        fun inspectBackup(rawJson: String): BackupPreview {
+            val cleaned = rawJson.trim().removePrefix("\uFEFF")
+            val root = JSONObject(cleaned)
+            val hasKnownSection = knownSectionKeys.any { root.optJSONArray(it) != null }
+            if (!hasKnownSection) {
+                throw IllegalArgumentException("Not a valid xTrack backup file")
+            }
+            return BackupPreview(
+                version = root.optInt("version", 1),
+                exportedAtMillis = if (root.has("exportedAt") && !root.isNull("exportedAt")) root.optLong("exportedAt") else null,
+                accountsCount = root.optJSONArray("accounts")?.length() ?: 0,
+                categoriesCount = root.optJSONArray("categories")?.length() ?: 0,
+                peopleCount = root.optJSONArray("people")?.length() ?: 0,
+                transactionsCount = root.optJSONArray("transactions")?.length() ?: 0,
+                ledgerEntriesCount = root.optJSONArray("ledgerEntries")?.length() ?: 0,
+                remindersCount = root.optJSONArray("reminders")?.length() ?: 0,
+                todosCount = root.optJSONArray("todos")?.length() ?: 0,
+                buyItemsCount = root.optJSONArray("buyItems")?.length() ?: 0,
+                budgetsCount = root.optJSONArray("budgets")?.length() ?: 0,
+                recurringRulesCount = root.optJSONArray("recurringRules")?.length() ?: 0,
+                inboxItemsCount = root.optJSONArray("inboxItems")?.length() ?: 0
+            )
+        }
+    }
+
     suspend fun exportToFile(): File {
         val currentPrefs = prefs.getCurrent()
         val habits = prefs.getHabits()
 
         val root = JSONObject()
         root.put("app", "xTrack")
-        root.put("version", 2)
+        root.put("version", 3)
         root.put("exportedAt", System.currentTimeMillis())
 
         root.put("preferences", JSONObject().apply {
@@ -48,6 +105,8 @@ class JsonBackupManager(
             put("defaultReminderTime", currentPrefs.defaultReminderTime)
             put("defaultNotifyDayBefore", currentPrefs.defaultNotifyDayBefore)
             put("budgetAlertsEnabled", currentPrefs.budgetAlertsEnabled)
+            put("timeZoneMode", currentPrefs.timeZoneMode.name)
+            put("repeatPendingAlertsEnabled", currentPrefs.repeatPendingAlertsEnabled)
         })
 
         root.put("habits", habits.toJsonObject())
@@ -184,6 +243,8 @@ class JsonBackupManager(
                     put("done", r.done)
                     put("notifyDayBefore", r.notifyDayBefore)
                     put("createdAt", r.createdAt)
+                    put("anchorDay", r.anchorDay)
+                    r.completedAt?.let { put("completedAt", it) }
                 })
             }
         })
@@ -194,6 +255,22 @@ class JsonBackupManager(
                     put("id", b.id)
                     put("categoryId", b.categoryId)
                     put("monthlyLimitPaise", b.monthlyLimitPaise)
+                })
+            }
+        })
+
+        root.put("inboxItems", JSONArray().apply {
+            db.inboxDao().getAll().sortedBy { it.id }.forEach { item ->
+                put(JSONObject().apply {
+                    put("id", item.id)
+                    put("rawText", item.rawText)
+                    put("inputType", item.inputType)
+                    put("status", item.status)
+                    item.errorCode?.let { put("errorCode", it) }
+                    item.parsedJson?.let { put("parsedJson", it) }
+                    put("attempts", item.attempts)
+                    put("createdAt", item.createdAt)
+                    put("updatedAt", item.updatedAt)
                 })
             }
         })
@@ -209,11 +286,6 @@ class JsonBackupManager(
         val cleaned = rawJson.trim().removePrefix("\uFEFF")
         val root = JSONObject(cleaned)
 
-        val knownSectionKeys = listOf(
-            "accounts", "categories", "people", "transactions",
-            "ledgerEntries", "buyItems", "todos", "reminders",
-            "budgets", "recurringRules"
-        )
         val hasKnownSection = knownSectionKeys.any { root.optJSONArray(it) != null }
         if (!hasKnownSection) {
             throw IllegalArgumentException("Not a valid xTrack backup file")
@@ -233,6 +305,7 @@ class JsonBackupManager(
                 db.todoDao().deleteAll()
                 db.reminderDao().deleteAll()
                 db.budgetDao().deleteAll()
+                db.inboxDao().deleteAll()
                 db.personDao().deleteAll()
                 db.categoryDao().deleteAll()
                 db.accountDao().deleteAll()
@@ -246,6 +319,8 @@ class JsonBackupManager(
                     val oldId = o.optLong("id", 0L)
                     val name = o.optNullableString("name") ?: continue
                     val type = o.optNullableString("type") ?: AccountType.BANK
+                    val incomingOpening = o.optLong("openingBalancePaise", 0L)
+                    val incomingArchived = o.optBoolean("archived", false)
                     val existing = if (!replaceAll) {
                         existingAccounts.firstOrNull {
                             it.name.trim().equals(name, ignoreCase = true) && it.type == type
@@ -255,14 +330,21 @@ class JsonBackupManager(
                     } else null
 
                     val newId = if (existing != null) {
+                        // If local seeded account is still at 0 opening balance, restore backup's opening balance
+                        if (existing.openingBalancePaise == 0L && incomingOpening != 0L) {
+                            val updatedAcc = existing.copy(openingBalancePaise = incomingOpening)
+                            db.accountDao().update(updatedAcc)
+                            val idx = existingAccounts.indexOfFirst { it.id == existing.id }
+                            if (idx >= 0) existingAccounts[idx] = updatedAcc
+                        }
                         existing.id
                     } else {
                         val entity = AccountEntity(
                             id = if (replaceAll && oldId > 0L) oldId else 0L,
                             name = name,
                             type = type,
-                            openingBalancePaise = o.optLong("openingBalancePaise", 0L),
-                            archived = o.optBoolean("archived", false)
+                            openingBalancePaise = incomingOpening,
+                            archived = incomingArchived
                         )
                         val insertedId = db.accountDao().insert(entity)
                         existingAccounts.add(entity.copy(id = insertedId))
@@ -521,16 +603,21 @@ class JsonBackupManager(
                     val title = o.optNullableString("title") ?: continue
                     val oldId = o.optLong("id", 0L)
                     val cleanTime = DateUtils.normalizeTimeTo24h(o.optNullableString("timeOfDay")) ?: "09:00"
+                    val epochDay = o.optLong("epochDay", DateUtils.todayEpochDay())
+                    val anchorDay = o.optInt("anchorDay", 0).takeIf { it in 1..31 }
+                        ?: DateUtils.epochDayToYmd(epochDay).third
                     val candidate = ReminderEntity(
                         id = if (replaceAll && oldId > 0L) oldId else 0L,
                         title = title,
-                        epochDay = o.optLong("epochDay", DateUtils.todayEpochDay()),
+                        epochDay = epochDay,
                         timeOfDay = cleanTime,
                         repeat = o.optNullableString("repeat") ?: "NONE",
                         note = o.optNullableString("note"),
                         done = o.optBoolean("done", false),
                         notifyDayBefore = o.optBoolean("notifyDayBefore", true),
-                        createdAt = o.optLong("createdAt", System.currentTimeMillis())
+                        createdAt = o.optLong("createdAt", System.currentTimeMillis()),
+                        anchorDay = anchorDay,
+                        completedAt = o.optNullableLong("completedAt")
                     )
                     val fp = reminderFingerprint(candidate)
                     if (!replaceAll && fp in existingRemKeys) {
@@ -598,6 +685,39 @@ class JsonBackupManager(
                     }
                 }
             }
+
+            // 11b. Inbox Items (pending drafts, voice notes, and history)
+            val existingInboxKeys = if (!replaceAll) {
+                db.inboxDao().getAll().mapTo(mutableSetOf()) { inboxFingerprint(it) }
+            } else mutableSetOf()
+            root.optJSONArray("inboxItems")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val rawText = o.optNullableString("rawText") ?: continue
+                    val oldId = o.optLong("id", 0L)
+                    val rawStatus = o.optNullableString("status") ?: InboxStatus.UNPARSED
+                    val safeStatus = if (rawStatus == InboxStatus.PARSING) InboxStatus.UNPARSED else rawStatus
+                    val candidate = InboxItemEntity(
+                        id = if (replaceAll && oldId > 0L) oldId else 0L,
+                        rawText = rawText,
+                        inputType = o.optNullableString("inputType") ?: InboxInputType.TEXT,
+                        status = safeStatus,
+                        errorCode = o.optNullableString("errorCode"),
+                        parsedJson = o.optNullableString("parsedJson"),
+                        attempts = o.optInt("attempts", 0),
+                        createdAt = o.optLong("createdAt", System.currentTimeMillis()),
+                        updatedAt = o.optLong("updatedAt", System.currentTimeMillis())
+                    )
+                    val fp = inboxFingerprint(candidate)
+                    if (!replaceAll && fp in existingInboxKeys) {
+                        skippedDuplicates++
+                    } else {
+                        db.inboxDao().insert(candidate)
+                        existingInboxKeys.add(fp)
+                        importedCount++
+                    }
+                }
+            }
         }
 
         // 12. Restore or merge AI learned habits
@@ -642,6 +762,15 @@ class JsonBackupManager(
             }
             if (importedPrefsObj.has("budgetAlertsEnabled") && !importedPrefsObj.isNull("budgetAlertsEnabled")) {
                 prefs.setBudgetAlertsEnabled(importedPrefsObj.optBoolean("budgetAlertsEnabled", true))
+            }
+            if (importedPrefsObj.has("repeatPendingAlertsEnabled") && !importedPrefsObj.isNull("repeatPendingAlertsEnabled")) {
+                prefs.setRepeatPendingAlertsEnabled(importedPrefsObj.optBoolean("repeatPendingAlertsEnabled", true))
+            }
+            importedPrefsObj.optNullableString("timeZoneMode")?.let { tzName ->
+                runCatching { AppTimeZoneMode.valueOf(tzName) }.getOrNull()?.let { mode ->
+                    prefs.setTimeZoneMode(mode)
+                    DateUtils.setTimeZoneId(mode.zoneId)
+                }
             }
             importedPrefsObj.optNullableString("themeMode")?.let { modeName ->
                 runCatching { ThemeMode.valueOf(modeName) }.getOrNull()?.let { prefs.setThemeMode(it) }
@@ -716,6 +845,8 @@ class JsonBackupManager(
         r.epochDay,
         r.timeOfDay,
         r.repeat,
+        r.done,
+        r.completedAt ?: "",
         r.createdAt
     ).joinToString("|")
 
@@ -726,5 +857,11 @@ class JsonBackupManager(
         r.categoryId,
         r.frequency,
         r.dayOfPeriod
+    ).joinToString("|")
+
+    private fun inboxFingerprint(item: InboxItemEntity): String = listOf(
+        item.rawText.trim().lowercase(),
+        item.status,
+        item.createdAt
     ).joinToString("|")
 }

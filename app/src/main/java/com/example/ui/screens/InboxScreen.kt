@@ -294,7 +294,7 @@ private fun InboxRow(
         backgroundContent = {
             val swipingToDelete = dismissState.dismissDirection == SwipeToDismissBoxValue.EndToStart ||
                 dismissState.targetValue == SwipeToDismissBoxValue.EndToStart
-            val shape = RoundedCornerShape(if (colors.isGlass) 16.dp else 12.dp)
+            val shape = RoundedCornerShape(if (colors.isGlass) 20.dp else 12.dp)
             Box(
                 modifier = Modifier
                     .fillMaxSize()

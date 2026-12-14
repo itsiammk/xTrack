@@ -380,7 +380,9 @@ object CommandJsonCodec {
                 }
 
                 val rawRepeat = optNullableString(o, "repeat")?.uppercase()
-                val repeat = when (rawRepeat) {
+                var repeat = when (rawRepeat) {
+                    "DAILY" -> ReminderRepeat.DAILY
+                    "WEEKLY" -> ReminderRepeat.WEEKLY
                     "MONTHLY" -> ReminderRepeat.MONTHLY
                     "YEARLY" -> ReminderRepeat.YEARLY
                     "NONE" -> ReminderRepeat.NONE
@@ -395,6 +397,14 @@ object CommandJsonCodec {
                     else -> null
                 }
 
+                if (type == CommandType.REMINDER && repeat == null && frequency != null) {
+                    repeat = when (frequency) {
+                        RecurringFrequency.WEEKLY -> ReminderRepeat.WEEKLY
+                        RecurringFrequency.YEARLY -> ReminderRepeat.YEARLY
+                        else -> ReminderRepeat.MONTHLY
+                    }
+                }
+
                 val rawAltType = optNullableString(o, "alternative_type")?.lowercase()
                     ?.takeIf { it in validTypes && it != CommandType.UNKNOWN && it != type }
 
@@ -403,11 +413,15 @@ object CommandJsonCodec {
 
                 val rawTime = optNullableString(o, "time")?.let { DateUtils.normalizeTimeTo24h(it) }
 
-                val dayOfPeriod = if (o.has("day") && !o.isNull("day")) {
+                val explicitDay = if (o.has("day") && !o.isNull("day")) {
                     o.optInt("day", -1).takeIf { it in 1..31 }
-                } else {
-                    resolvedDateEpoch?.let { DateUtils.epochDayToYmd(it).third }
+                } else null
+
+                if (resolvedDateEpoch == null && explicitDay != null && type in setOf(CommandType.REMINDER, CommandType.RECURRING, CommandType.TODO)) {
+                    resolvedDateEpoch = DateUtils.nextOccurrenceOfDayOfMonth(explicitDay)
                 }
+
+                val dayOfPeriod = explicitDay ?: resolvedDateEpoch?.let { DateUtils.epochDayToYmd(it).third }
 
                 val editField = optNullableString(o, "edit_field") ?: optNullableString(o, "field")
                 val editValue = optNullableString(o, "edit_value") ?: optNullableString(o, "new_value")

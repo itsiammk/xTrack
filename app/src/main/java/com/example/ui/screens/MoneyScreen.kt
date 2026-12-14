@@ -109,7 +109,7 @@ fun MoneyScreen(
     onClearExternalAccountFilter: () -> Unit
 ) {
     val colors = XTheme.colors
-    val today = remember { DateUtils.todayEpochDay() }
+    val today = remember(state.prefs.timeZoneMode) { DateUtils.todayEpochDay() }
 
     var rangeIndex by rememberSaveable { mutableIntStateOf(MoneyRange.MONTH.ordinal) }
     var anchorDay by rememberSaveable { mutableLongStateOf(today) }
@@ -140,6 +140,36 @@ fun MoneyScreen(
             filterAccountId = state.moneyFilterAccountId
             subTab = 0
             onClearExternalAccountFilter()
+        }
+    }
+
+    var lastResetImportGen by rememberSaveable { mutableIntStateOf(state.importGeneration) }
+    var lastSnappedImportGen by rememberSaveable { mutableIntStateOf(state.importGeneration) }
+
+    LaunchedEffect(state.importGeneration) {
+        if (state.importGeneration > lastResetImportGen) {
+            lastResetImportGen = state.importGeneration
+            searchQuery = ""
+            filterType = null
+            filterCategoryId = null
+            filterAccountId = null
+            filterDay = null
+            filterMinRupees = ""
+            filterMaxRupees = ""
+        }
+    }
+
+    LaunchedEffect(state.importGeneration, state.transactions) {
+        if (state.importGeneration > lastSnappedImportGen && state.transactions.isNotEmpty()) {
+            lastSnappedImportGen = state.importGeneration
+            val latestDay = state.transactions.maxOfOrNull { it.dateEpochDay }
+            val currentStart = DateUtils.startOfMonth(anchorDay)
+            val currentEnd = DateUtils.endOfMonth(anchorDay)
+            val hasInCurrentMonth = state.transactions.any { it.dateEpochDay in currentStart..currentEnd }
+            if (!hasInCurrentMonth && latestDay != null) {
+                rangeIndex = MoneyRange.MONTH.ordinal
+                anchorDay = latestDay
+            }
         }
     }
 

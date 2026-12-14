@@ -128,7 +128,9 @@ fun HomeScreen(
     val colors = XTheme.colors
     val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
-    val today = remember(state.transactions.size, state.reminders.size) { DateUtils.todayEpochDay() }
+    val today = remember(state.transactions.size, state.reminders.size, state.prefs.timeZoneMode) {
+        DateUtils.todayEpochDay()
+    }
 
     var composerText by rememberSaveable { mutableStateOf("") }
     var capturedViaVoice by rememberSaveable { mutableStateOf(false) }

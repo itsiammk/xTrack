@@ -96,12 +96,14 @@ class InboxPipeline(
         )
         db.inboxDao().update(parsing)
 
-        // Build CONTEXT in Asia/Kolkata
-        val ist = TimeZone.getTimeZone("Asia/Kolkata")
-        val cal = Calendar.getInstance(ist)
-        val todayIso = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { timeZone = ist }.format(cal.time)
-        val weekday = SimpleDateFormat("EEEE", Locale.US).apply { timeZone = ist }.format(cal.time)
-        val currentTime24h = SimpleDateFormat("HH:mm", Locale.US).apply { timeZone = ist }.format(cal.time)
+        // Sync and build CONTEXT in the active app timezone (Device Local or IST)
+        val currentPrefs = prefs.getCurrent()
+        DateUtils.setTimeZoneId(currentPrefs.timeZoneMode.zoneId)
+        val appTz = DateUtils.appTimeZone()
+        val cal = Calendar.getInstance(appTz)
+        val todayIso = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { timeZone = appTz }.format(cal.time)
+        val weekday = SimpleDateFormat("EEEE", Locale.US).apply { timeZone = appTz }.format(cal.time)
+        val currentTime24h = SimpleDateFormat("HH:mm", Locale.US).apply { timeZone = appTz }.format(cal.time)
 
         val allAccounts = db.accountDao().getAll()
         val accountsById = allAccounts.associateBy { it.id }
@@ -175,7 +177,7 @@ class InboxPipeline(
                 todayIsoDate = todayIso,
                 weekday = weekday,
                 currentTime24h = currentTime24h,
-                timezone = "Asia/Kolkata",
+                timezone = appTz.id,
                 accounts = activeAccounts,
                 categories = contextCategories,
                 people = contextPeople,
@@ -353,11 +355,21 @@ class InboxPipeline(
     companion object {
         const val WORK_INBOX_RETRY = "xtrack_inbox_retry"
         const val WORK_DAILY_CHECK = "xtrack_daily_check"
+        const val WORK_PENDING_TASKS_NAG = "xtrack_pending_tasks_nag"
 
         fun scheduleDailyWorker(context: Context) {
             val req = PeriodicWorkRequestBuilder<DailyCheckWorker>(12, TimeUnit.HOURS).build()
             WorkManager.getInstance(context).enqueueUniquePeriodicWork(
                 WORK_DAILY_CHECK,
+                ExistingPeriodicWorkPolicy.KEEP,
+                req
+            )
+        }
+
+        fun schedulePendingTasksWorker(context: Context) {
+            val req = PeriodicWorkRequestBuilder<PendingTasksNagWorker>(2, TimeUnit.HOURS).build()
+            WorkManager.getInstance(context).enqueueUniquePeriodicWork(
+                WORK_PENDING_TASKS_NAG,
                 ExistingPeriodicWorkPolicy.KEEP,
                 req
             )
@@ -371,6 +383,8 @@ class InboxRetryWorker(
 ) : CoroutineWorker(appContext, params) {
     override suspend fun doWork(): Result {
         val container = (applicationContext as? XTrackApp)?.container ?: return Result.success()
+        val userPrefs = container.prefs.getCurrent()
+        DateUtils.setTimeZoneId(userPrefs.timeZoneMode.zoneId)
         container.inboxPipeline.retryAllWaiting(fromBackground = true)
         val remaining = container.db.inboxDao().getUnparsed()
         return if (remaining.isEmpty()) Result.success() else Result.retry()
@@ -383,8 +397,38 @@ class DailyCheckWorker(
 ) : CoroutineWorker(appContext, params) {
     override suspend fun doWork(): Result {
         val container = (applicationContext as? XTrackApp)?.container ?: return Result.success()
+        val userPrefs = container.prefs.getCurrent()
+        DateUtils.setTimeZoneId(userPrefs.timeZoneMode.zoneId)
         container.inboxPipeline.processDueRecurringRules()
         container.inboxPipeline.evaluateBudgets(emptySet())
+        return Result.success()
+    }
+}
+
+/**
+ * OS-resilient periodic worker that re-alerts the user for any uncompleted tasks due today
+ * during waking hours (08:00–21:59 in the app's Local/IST timezone).
+ */
+class PendingTasksNagWorker(
+    appContext: Context,
+    params: WorkerParameters
+) : CoroutineWorker(appContext, params) {
+    override suspend fun doWork(): Result {
+        val container = (applicationContext as? XTrackApp)?.container ?: return Result.success()
+        val userPrefs = container.prefs.getCurrent()
+        DateUtils.setTimeZoneId(userPrefs.timeZoneMode.zoneId)
+        if (!userPrefs.repeatPendingAlertsEnabled) {
+            container.reminderScheduler.cancelPendingTasksRepeatAlarm()
+            return Result.success()
+        }
+        val hour = DateUtils.hourOfDayMillis()
+        if (hour in 8..21) {
+            container.notifications.syncTodayTasksNotification(
+                db = container.db,
+                alertUser = true,
+                repeatEnabled = true
+            )
+        }
         return Result.success()
     }
 }

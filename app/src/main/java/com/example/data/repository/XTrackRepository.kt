@@ -14,11 +14,18 @@ import com.example.data.local.LedgerKind
 import com.example.data.local.PersonEntity
 import com.example.data.local.RecurringRuleEntity
 import com.example.data.local.ReminderEntity
+import com.example.data.local.ReminderRepeat
 import com.example.data.local.TodoEntity
 import com.example.data.local.TransactionEntity
 import com.example.data.local.TransactionType
 import com.example.data.local.XTrackDatabase
+import com.example.domain.util.DateUtils
 import kotlinx.coroutines.flow.Flow
+
+data class ReminderToggleResult(
+    val updatedReminder: ReminderEntity,
+    val createdHistoryId: Long?
+)
 
 class XTrackRepository(val db: XTrackDatabase) {
     val accounts: Flow<List<AccountEntity>> = db.accountDao().observeAll()
@@ -212,6 +219,62 @@ class XTrackRepository(val db: XTrackDatabase) {
         }
     }
     suspend fun deleteReminder(id: Long) = db.reminderDao().deleteById(id)
+
+    /**
+     * Atomically completes or reopens a reminder.
+     * When completing a repeating reminder:
+     * - If [scheduleNext] is true, stores a full completed history snapshot row AND advances the active reminder to the next anchored occurrence.
+     * - If [scheduleNext] is false, marks this reminder completed (recorded in Completed history) without creating a future occurrence.
+     */
+    suspend fun toggleReminderCompletion(
+        reminder: ReminderEntity,
+        scheduleNext: Boolean = true
+    ): ReminderToggleResult {
+        return db.withTransaction {
+            val now = System.currentTimeMillis()
+            val anchor = if (reminder.anchorDay in 1..31) {
+                reminder.anchorDay
+            } else {
+                DateUtils.epochDayToYmd(reminder.epochDay).third
+            }
+            if (!reminder.done && reminder.repeat != ReminderRepeat.NONE && scheduleNext) {
+                val historyEntry = reminder.copy(
+                    id = 0L,
+                    done = true,
+                    notifyDayBefore = false,
+                    anchorDay = anchor,
+                    completedAt = now
+                )
+                val historyId = db.reminderDao().insert(historyEntry)
+                val nextDay = DateUtils.nextReminderEpochDay(reminder.epochDay, reminder.repeat, anchor)
+                val nextActive = reminder.copy(
+                    epochDay = nextDay,
+                    done = false,
+                    anchorDay = anchor,
+                    completedAt = null
+                )
+                db.reminderDao().update(nextActive)
+                ReminderToggleResult(updatedReminder = nextActive, createdHistoryId = historyId)
+            } else if (!reminder.done) {
+                val completed = reminder.copy(done = true, anchorDay = anchor, completedAt = now)
+                db.reminderDao().update(completed)
+                ReminderToggleResult(updatedReminder = completed, createdHistoryId = null)
+            } else {
+                val reopened = reminder.copy(done = false, completedAt = null)
+                db.reminderDao().update(reopened)
+                ReminderToggleResult(updatedReminder = reopened, createdHistoryId = null)
+            }
+        }
+    }
+
+    suspend fun undoReminderToggle(originalReminder: ReminderEntity, createdHistoryId: Long?) {
+        db.withTransaction {
+            if (createdHistoryId != null) {
+                db.reminderDao().deleteById(createdHistoryId)
+            }
+            db.reminderDao().update(originalReminder)
+        }
+    }
 
     suspend fun saveRecurringRule(rule: RecurringRuleEntity): Long {
         return if (rule.id == 0L) db.recurringRuleDao().insert(rule) else {

@@ -308,20 +308,33 @@ class ExcelExporter(
             )
         }
 
-        // 8. Reminders
+        // 8. Reminders (Active schedule + Completed history)
         val remCols = listOf(
             ColumnSpec("Title", ColAlign.LEFT, minWidth = 24, maxWidth = 36),
             ColumnSpec("Date", ColAlign.CENTER, minWidth = 14, maxWidth = 16),
             ColumnSpec("Time", ColAlign.CENTER, minWidth = 12, maxWidth = 15),
-            ColumnSpec("Repeat", ColAlign.CENTER, minWidth = 12, maxWidth = 15),
+            ColumnSpec("Repeat", ColAlign.CENTER, minWidth = 14, maxWidth = 18),
             ColumnSpec("Status", ColAlign.CENTER, minWidth = 12, maxWidth = 15),
+            ColumnSpec("Completed At", ColAlign.CENTER, minWidth = 18, maxWidth = 22),
             ColumnSpec("Note", ColAlign.LEFT, minWidth = 20, maxWidth = 42)
         )
-        val remRows = reminders.map { r ->
+        val sortedReminders = reminders.sortedWith(
+            compareBy<com.example.data.local.ReminderEntity> { it.done }
+                .thenBy { if (!it.done) it.epochDay else -(it.completedAt ?: it.createdAt) }
+        )
+        val remRows = sortedReminders.map { r ->
+            val anchor = if (r.anchorDay in 1..31) r.anchorDay else DateUtils.epochDayToYmd(r.epochDay).third
             val repeatLabel = when (r.repeat) {
-                ReminderRepeat.MONTHLY -> "Monthly"
+                ReminderRepeat.DAILY -> "Daily"
+                ReminderRepeat.WEEKLY -> "Weekly (${DateUtils.dayOfWeekShortName(r.epochDay)})"
+                ReminderRepeat.MONTHLY -> "Monthly (${DateUtils.formatOrdinalDay(anchor)})"
                 ReminderRepeat.YEARLY -> "Yearly"
                 else -> "Once"
+            }
+            val completedLabel = if (r.done) {
+                DateUtils.formatDateTimeMillis(r.completedAt ?: r.createdAt)
+            } else {
+                "—"
             }
             listOf(
                 Cell.Text(r.title),
@@ -333,6 +346,7 @@ class ExcelExporter(
                     ColAlign.CENTER,
                     if (r.done) Tone.POSITIVE else Tone.NEUTRAL
                 ),
+                Cell.Text(completedLabel, ColAlign.CENTER),
                 Cell.Text(r.note.orEmpty())
             )
         }

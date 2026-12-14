@@ -14,6 +14,7 @@ import com.example.ai.RuleParser
 import com.example.ai.UserHabits
 import com.example.data.local.AccountEntity
 import com.example.data.local.BudgetEntity
+import com.example.data.local.BuyDueType
 import com.example.data.local.BuyItemEntity
 import com.example.data.local.CategoryEntity
 import com.example.data.local.CategoryKind
@@ -30,6 +31,7 @@ import com.example.data.local.ReminderRepeat
 import com.example.data.local.TodoEntity
 import com.example.data.local.TransactionEntity
 import com.example.data.local.TransactionType
+import com.example.data.prefs.AppTimeZoneMode
 import com.example.data.prefs.LockTimeout
 import com.example.data.prefs.UserPrefs
 import com.example.domain.ExecutionUndoBatch
@@ -105,7 +107,9 @@ data class XTrackUiState(
     val activeAddRequest: AddSheetRequest? = null,
     val showExportSheet: Boolean = false,
     val selectedPersonId: Long? = null,
-    val moneyFilterAccountId: Long? = null
+    val moneyFilterAccountId: Long? = null,
+    val pendingCompleteReminder: ReminderEntity? = null,
+    val importGeneration: Int = 0
 ) {
     val activeAccounts: List<AccountEntity> get() = accounts.filter { !it.archived }
     val pendingInboxCount: Int
@@ -136,9 +140,12 @@ class XTrackViewModel(application: Application) : AndroidViewModel(application) 
     val events: SharedFlow<UiEvent> = _events.asSharedFlow()
 
     private var lastUndoBatch: ExecutionUndoBatch? = null
+    private var lastTodayNotifSignature: String? = null
 
     init {
         viewModelScope.launch {
+            val initialPrefs = prefsRepo.getCurrent()
+            DateUtils.setTimeZoneId(initialPrefs.timeZoneMode.zoneId)
             repo.ensureDefaultsSeeded()
             pipeline.processDueRecurringRules()
             scheduler.rescheduleAll(container.db)
@@ -158,6 +165,7 @@ class XTrackViewModel(application: Application) : AndroidViewModel(application) 
         // Observe preferences
         viewModelScope.launch {
             prefsRepo.prefsFlow.collect { prefs ->
+                DateUtils.setTimeZoneId(prefs.timeZoneMode.zoneId)
                 _uiState.update { it.copy(prefs = prefs) }
             }
         }
@@ -206,6 +214,26 @@ class XTrackViewModel(application: Application) : AndroidViewModel(application) 
                             inboxItems = c.second,
                             accountBalances = accBalances,
                             personBalances = pplBalances
+                        )
+                    }
+                    val today = DateUtils.todayEpochDay()
+                    val sig = buildString {
+                        append(today).append('#')
+                        b.reminders.filter { !it.done && it.epochDay <= today }
+                            .forEach { append("r:${it.id}:${it.epochDay}:${it.timeOfDay}:${it.title}|") }
+                        b.todos.filter { !it.done && it.dueEpochDay != null && it.dueEpochDay <= today }
+                            .forEach { append("t:${it.id}:${it.dueEpochDay}:${it.title}|") }
+                        b.buyItems.filter { !it.done && (it.dueType == BuyDueType.TODAY || (it.dueEpochDay != null && it.dueEpochDay <= today)) }
+                            .forEach { append("b:${it.id}:${it.name}|") }
+                    }
+                    if (sig != lastTodayNotifSignature) {
+                        lastTodayNotifSignature = sig
+                        container.notifications.updateTodayTasksNotification(
+                            reminders = b.reminders,
+                            todos = b.todos,
+                            buyItems = b.buyItems,
+                            alertUser = false,
+                            repeatEnabled = _uiState.value.prefs.repeatPendingAlertsEnabled
                         )
                     }
                 }
@@ -684,26 +712,40 @@ class XTrackViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun toggleReminder(reminder: ReminderEntity) {
+        if (!reminder.done && reminder.repeat != ReminderRepeat.NONE) {
+            _uiState.update { it.copy(pendingCompleteReminder = reminder) }
+            return
+        }
+        executeToggleReminder(reminder = reminder, scheduleNext = false)
+    }
+
+    fun confirmCompleteRecurringReminder(scheduleNext: Boolean) {
+        val reminder = _uiState.value.pendingCompleteReminder ?: return
+        _uiState.update { it.copy(pendingCompleteReminder = null) }
+        executeToggleReminder(reminder = reminder, scheduleNext = scheduleNext)
+    }
+
+    fun dismissCompleteRecurringReminder() {
+        _uiState.update { it.copy(pendingCompleteReminder = null) }
+    }
+
+    private fun executeToggleReminder(reminder: ReminderEntity, scheduleNext: Boolean) {
         viewModelScope.launch {
-            val updated = if (!reminder.done && reminder.repeat != ReminderRepeat.NONE) {
-                val nextDay = when (reminder.repeat) {
-                    ReminderRepeat.MONTHLY -> DateUtils.addMonths(reminder.epochDay, 1)
-                    ReminderRepeat.YEARLY -> DateUtils.addYears(reminder.epochDay, 1)
-                    else -> reminder.epochDay
-                }
-                reminder.copy(epochDay = nextDay, done = false)
-            } else {
-                reminder.copy(done = !reminder.done)
-            }
-            repo.saveReminder(updated)
+            val result = repo.toggleReminderCompletion(reminder, scheduleNext = scheduleNext)
+            val updated = result.updatedReminder
+            container.notifications.cancelReminderNotifications(reminder.id)
             if (updated.done) scheduler.cancel(updated.id) else scheduler.schedule(updated)
-            emitToast(
-                if (reminder.repeat != ReminderRepeat.NONE && !reminder.done) "Moved to next occurrence"
-                else if (updated.done) "Completed \"${reminder.title}\"" else "Reopened reminder",
-                actionLabel = "Undo"
-            ) {
+            val toastText = when {
+                result.createdHistoryId != null ->
+                    "Saved to history · Next on ${DateUtils.formatShortDate(updated.epochDay)}"
+                updated.done && reminder.repeat != ReminderRepeat.NONE ->
+                    "Completed \"${reminder.title}\" (no next repeat)"
+                updated.done -> "Completed \"${reminder.title}\""
+                else -> "Reopened reminder"
+            }
+            emitToast(toastText, actionLabel = "Undo") {
                 viewModelScope.launch {
-                    repo.saveReminder(reminder)
+                    repo.undoReminderToggle(reminder, result.createdHistoryId)
                     if (reminder.done) scheduler.cancel(reminder.id) else scheduler.schedule(reminder)
                 }
             }
@@ -714,6 +756,7 @@ class XTrackViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             repo.deleteReminder(reminder.id)
             scheduler.cancel(reminder.id)
+            container.notifications.cancelReminderNotifications(reminder.id)
             emitToast("Deleted reminder", actionLabel = "Undo") {
                 viewModelScope.launch {
                     val newId = repo.saveReminder(reminder.copy(id = 0L))
@@ -793,6 +836,28 @@ class XTrackViewModel(application: Application) : AndroidViewModel(application) 
     fun setDefaultReminderTime(time: String) = viewModelScope.launch { prefsRepo.setDefaultReminderTime(time) }
     fun setDefaultNotifyDayBefore(enabled: Boolean) = viewModelScope.launch { prefsRepo.setDefaultNotifyDayBefore(enabled) }
     fun setBudgetAlertsEnabled(enabled: Boolean) = viewModelScope.launch { prefsRepo.setBudgetAlertsEnabled(enabled) }
+    fun setTimeZoneMode(mode: AppTimeZoneMode) = viewModelScope.launch {
+        DateUtils.setTimeZoneId(mode.zoneId)
+        prefsRepo.setTimeZoneMode(mode)
+        lastTodayNotifSignature = null
+        scheduler.rescheduleAll(container.db)
+        emitToast("Time zone set to ${DateUtils.appTimeZoneShortLabel()}")
+    }
+    fun setRepeatPendingAlertsEnabled(enabled: Boolean) = viewModelScope.launch {
+        prefsRepo.setRepeatPendingAlertsEnabled(enabled)
+        lastTodayNotifSignature = null
+        if (!enabled) {
+            scheduler.cancelPendingTasksRepeatAlarm()
+        }
+        val state = _uiState.value
+        container.notifications.updateTodayTasksNotification(
+            reminders = state.reminders,
+            todos = state.todos,
+            buyItems = state.buyItems,
+            alertUser = false,
+            repeatEnabled = enabled
+        )
+    }
     fun setCustomGeminiApiKey(apiKey: String) = viewModelScope.launch {
         val clean = apiKey.trim()
         prefsRepo.setCustomGeminiApiKey(clean)
@@ -856,9 +921,20 @@ class XTrackViewModel(application: Application) : AndroidViewModel(application) 
                     container.jsonBackupManager.importFromJson(rawJson, replaceAll)
                 }
                 repo.ensureDefaultsSeeded()
+                val restoredPrefs = prefsRepo.getCurrent()
+                DateUtils.setTimeZoneId(restoredPrefs.timeZoneMode.zoneId)
+                lastTodayNotifSignature = null
+                _uiState.update {
+                    it.copy(
+                        selectedPersonId = null,
+                        moneyFilterAccountId = null,
+                        pendingCompleteReminder = null,
+                        importGeneration = it.importGeneration + 1
+                    )
+                }
                 scheduler.rescheduleAll(container.db)
                 val msg = when {
-                    replaceAll -> "Restored ${result.importedCount} records"
+                    replaceAll -> "Restored ${result.importedCount} records from backup"
                     result.skippedDuplicates > 0 ->
                         "Imported ${result.importedCount} new · ${result.skippedDuplicates} duplicates skipped"
                     else -> "Imported ${result.importedCount} records"

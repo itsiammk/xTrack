@@ -77,7 +77,7 @@ fun PlanScreen(
     onDeleteReminder: (ReminderEntity) -> Unit
 ) {
     val colors = XTheme.colors
-    val today = remember { DateUtils.todayEpochDay() }
+    val today = remember(state.prefs.timeZoneMode) { DateUtils.todayEpochDay() }
     val endWeek = remember(today) { DateUtils.endOfWeek(today) }
     val endMonth = remember(today) { DateUtils.endOfMonth(today) }
 
@@ -223,7 +223,9 @@ fun PlanScreen(
 
             2 -> { // Reminders
                 val active = state.reminders.filter { !it.done }
-                val done = state.reminders.filter { it.done }
+                val done = state.reminders
+                    .filter { it.done }
+                    .sortedByDescending { it.completedAt ?: it.createdAt }
                 if (state.reminders.isEmpty()) {
                     item {
                         XEmptyState(
@@ -245,17 +247,26 @@ fun PlanScreen(
                     groups.forEach { (label, list) ->
                         item(key = "rem_hdr_$label") { PlanGroupHeader(label) }
                         items(list, key = { "rem_${it.id}" }) { rem ->
+                            val time12 = DateUtils.formatTime12h(rem.timeOfDay)
                             val badge = when {
-                                rem.epochDay < today -> "Overdue" to XBadgeVariant.Destructive
-                                rem.epochDay == today -> "Today · ${rem.timeOfDay}" to XBadgeVariant.Warning
-                                else -> "${DateUtils.formatRelativeDay(rem.epochDay)} · ${rem.timeOfDay}" to XBadgeVariant.Secondary
+                                rem.epochDay < today -> "Overdue · ${DateUtils.formatRelativeDay(rem.epochDay)}" to XBadgeVariant.Destructive
+                                rem.epochDay == today -> "Today · $time12" to XBadgeVariant.Warning
+                                else -> "${DateUtils.formatRelativeDay(rem.epochDay)} · $time12" to XBadgeVariant.Secondary
+                            }
+                            val anchor = if (rem.anchorDay in 1..31) rem.anchorDay else DateUtils.epochDayToYmd(rem.epochDay).third
+                            val repLabel = when (rem.repeat) {
+                                ReminderRepeat.DAILY -> "Every day"
+                                ReminderRepeat.WEEKLY -> "Every ${DateUtils.dayOfWeekShortName(rem.epochDay)}"
+                                ReminderRepeat.MONTHLY -> "Monthly · ${DateUtils.formatOrdinalDay(anchor)}"
+                                ReminderRepeat.YEARLY -> "Yearly"
+                                else -> null
                             }
                             PlanSwipeRow(
                                 title = rem.title,
                                 subtitle = rem.note,
                                 checked = rem.done,
                                 badge = badge,
-                                repeatBadge = rem.repeat.takeIf { it != ReminderRepeat.NONE }?.lowercase()?.replaceFirstChar { it.uppercase() },
+                                repeatBadge = repLabel,
                                 onToggle = { onToggleReminder(rem) },
                                 onClick = { onOpenAdd(AddSheetRequest(RuleParser.ManualTab.REMINDER, editReminder = rem)) },
                                 onDelete = { onDeleteReminder(rem) }
@@ -264,13 +275,37 @@ fun PlanScreen(
                     }
 
                     if (done.isNotEmpty()) {
-                        item { DoneToggleHeader(done.size, doneExpanded) { doneExpanded = !doneExpanded } }
+                        item {
+                            DoneToggleHeader(
+                                count = done.size,
+                                expanded = doneExpanded,
+                                title = "Completed history",
+                                onToggle = { doneExpanded = !doneExpanded }
+                            )
+                        }
                         if (doneExpanded) {
                             items(done, key = { "rem_done_${it.id}" }) { rem ->
+                                val time12 = DateUtils.formatTime12h(rem.timeOfDay)
+                                val anchor = if (rem.anchorDay in 1..31) rem.anchorDay else DateUtils.epochDayToYmd(rem.epochDay).third
+                                val repLabel = when (rem.repeat) {
+                                    ReminderRepeat.DAILY -> "Every day"
+                                    ReminderRepeat.WEEKLY -> "Every ${DateUtils.dayOfWeekShortName(rem.epochDay)}"
+                                    ReminderRepeat.MONTHLY -> "Monthly · ${DateUtils.formatOrdinalDay(anchor)}"
+                                    ReminderRepeat.YEARLY -> "Yearly"
+                                    else -> null
+                                }
+                                val doneTimeLabel = "Completed ${DateUtils.formatDateTimeMillis(rem.completedAt ?: rem.createdAt)}"
+                                val historySubtitle = if (!rem.note.isNullOrBlank()) {
+                                    "${rem.note} · $doneTimeLabel"
+                                } else {
+                                    doneTimeLabel
+                                }
                                 PlanSwipeRow(
                                     title = rem.title,
+                                    subtitle = historySubtitle,
                                     checked = true,
-                                    badge = null,
+                                    badge = "${DateUtils.formatShortDate(rem.epochDay)} · $time12" to XBadgeVariant.Outline,
+                                    repeatBadge = repLabel,
                                     onToggle = { onToggleReminder(rem) },
                                     onClick = { onOpenAdd(AddSheetRequest(RuleParser.ManualTab.REMINDER, editReminder = rem)) },
                                     onDelete = { onDeleteReminder(rem) }
@@ -295,7 +330,12 @@ private fun PlanGroupHeader(title: String) {
 }
 
 @Composable
-private fun DoneToggleHeader(count: Int, expanded: Boolean, onToggle: () -> Unit) {
+private fun DoneToggleHeader(
+    count: Int,
+    expanded: Boolean,
+    title: String = "Done",
+    onToggle: () -> Unit
+) {
     val colors = XTheme.colors
     Row(
         modifier = Modifier
@@ -305,7 +345,7 @@ private fun DoneToggleHeader(count: Int, expanded: Boolean, onToggle: () -> Unit
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
-        Text("Done ($count)", style = MaterialTheme.typography.labelLarge, color = colors.mutedForeground)
+        Text("$title ($count)", style = MaterialTheme.typography.labelLarge, color = colors.mutedForeground)
         Icon(
             imageVector = if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
             contentDescription = "Toggle completed items",
@@ -344,7 +384,7 @@ private fun PlanSwipeRow(
         backgroundContent = {
             val swipingToDelete = dismissState.dismissDirection == SwipeToDismissBoxValue.EndToStart ||
                 dismissState.targetValue == SwipeToDismissBoxValue.EndToStart
-            val shape = RoundedCornerShape(if (colors.isGlass) 16.dp else 12.dp)
+            val shape = RoundedCornerShape(if (colors.isGlass) 20.dp else 12.dp)
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -391,7 +431,7 @@ private fun PlanSwipeRow(
                             text = subtitle,
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.mutedForeground,
-                            maxLines = 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
                     }

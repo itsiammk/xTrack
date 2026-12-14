@@ -1,12 +1,12 @@
 package com.example.platform
 
 import android.Manifest
+import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
-import android.app.Notification
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.core.app.NotificationCompat
@@ -14,21 +14,37 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.example.MainActivity
 import com.example.R
+import com.example.data.local.BuyDueType
+import com.example.data.local.BuyItemEntity
+import com.example.data.local.ReminderEntity
+import com.example.data.local.TodoEntity
+import com.example.data.local.XTrackDatabase
+import com.example.domain.util.DateUtils
 
 object NotificationConstants {
     const val CHANNEL_REMINDERS = "xtrack_reminders"
+    const val CHANNEL_TODAY_TASKS = "xtrack_today_tasks"
+    const val CHANNEL_TODAY_TASKS_ALERT = "xtrack_today_tasks_alert"
     const val CHANNEL_BUDGETS = "xtrack_budgets"
     const val CHANNEL_INBOX = "xtrack_inbox"
 
     const val EXTRA_OPEN_REMINDER_ID = "extra_open_reminder_id"
     const val EXTRA_OPEN_INBOX = "extra_open_inbox"
+    const val EXTRA_OPEN_PLAN = "extra_open_plan"
 
     const val ACTION_REMINDER_DONE = "com.example.ACTION_REMINDER_DONE"
     const val ACTION_REMINDER_SNOOZE = "com.example.ACTION_REMINDER_SNOOZE"
+    const val ACTION_CLEAR_TODAY_TASKS = "com.example.ACTION_CLEAR_TODAY_TASKS"
+    const val ACTION_REFRESH_TODAY_TASKS = "com.example.ACTION_REFRESH_TODAY_TASKS"
+    const val ACTION_RENOTIFY_TODAY_TASKS = "com.example.ACTION_RENOTIFY_TODAY_TASKS"
+    const val ACTION_TODAY_TASKS_DISMISSED = "com.example.ACTION_TODAY_TASKS_DISMISSED"
+
     const val EXTRA_REMINDER_ID = "extra_reminder_id"
     const val EXTRA_REMINDER_TITLE = "extra_reminder_title"
     const val EXTRA_REMINDER_NOTE = "extra_reminder_note"
     const val EXTRA_IS_DAY_BEFORE = "extra_is_day_before"
+
+    const val ID_TODAY_TASKS = 50_001
 }
 
 class NotificationHelper(private val context: Context) {
@@ -43,6 +59,26 @@ class NotificationHelper(private val context: Context) {
                     NotificationManager.IMPORTANCE_HIGH
                 ).apply {
                     description = "Scheduled reminders and 1-day advance notices"
+                    enableVibration(true)
+                    enableLights(true)
+                    lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                },
+                NotificationChannel(
+                    NotificationConstants.CHANNEL_TODAY_TASKS,
+                    "Today's pending tasks (silent updates)",
+                    NotificationManager.IMPORTANCE_DEFAULT
+                ).apply {
+                    description = "Ongoing checklist of items due today until all are completed"
+                    setSound(null, null)
+                    enableVibration(false)
+                    lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                },
+                NotificationChannel(
+                    NotificationConstants.CHANNEL_TODAY_TASKS_ALERT,
+                    "Repeated pending task alerts",
+                    NotificationManager.IMPORTANCE_HIGH
+                ).apply {
+                    description = "Re-alerts you periodically until all pending tasks due today are completed"
                     enableVibration(true)
                     enableLights(true)
                     lockscreenVisibility = Notification.VISIBILITY_PUBLIC
@@ -71,6 +107,176 @@ class NotificationHelper(private val context: Context) {
         } else {
             NotificationManagerCompat.from(context).areNotificationsEnabled()
         }
+    }
+
+    suspend fun syncTodayTasksNotification(
+        db: XTrackDatabase,
+        alertUser: Boolean = false,
+        repeatEnabled: Boolean = true
+    ): Int {
+        val reminders = db.reminderDao().getActive()
+        val todos = db.todoDao().getAll()
+        val buyItems = db.buyItemDao().getAll()
+        return updateTodayTasksNotification(
+            reminders = reminders,
+            todos = todos,
+            buyItems = buyItems,
+            alertUser = alertUser,
+            repeatEnabled = repeatEnabled
+        )
+    }
+
+    /**
+     * Shows a persistent notification listing everything due today (or overdue)
+     * across Reminders, To-dos, and Buy items.
+     * - Automatically dismisses and cancels repeat alarms once all items are completed.
+     * - When [alertUser] is true, posts a fresh high-priority alert with sound/vibration so uncompleted
+     *   tasks repeatedly remind the user until finished.
+     */
+    fun updateTodayTasksNotification(
+        reminders: List<ReminderEntity>,
+        todos: List<TodoEntity>,
+        buyItems: List<BuyItemEntity>,
+        alertUser: Boolean = false,
+        repeatEnabled: Boolean = true
+    ): Int {
+        val today = DateUtils.todayEpochDay()
+        val pendingLines = mutableListOf<String>()
+
+        reminders
+            .filter { !it.done && it.epochDay <= today }
+            .sortedWith(compareBy({ it.epochDay }, { it.timeOfDay }))
+            .forEach { r ->
+                val suffix = if (r.epochDay < today) "Overdue" else DateUtils.formatTime12h(r.timeOfDay)
+                pendingLines.add("${r.title} · $suffix")
+            }
+
+        todos
+            .filter { !it.done && it.dueEpochDay != null && it.dueEpochDay <= today }
+            .sortedBy { it.dueEpochDay }
+            .forEach { t ->
+                val suffix = if ((t.dueEpochDay ?: today) < today) " · Overdue" else ""
+                pendingLines.add("To-do: ${t.title}$suffix")
+            }
+
+        buyItems
+            .filter { !it.done && (it.dueType == BuyDueType.TODAY || (it.dueEpochDay != null && it.dueEpochDay <= today)) }
+            .forEach { b ->
+                pendingLines.add("Buy: ${b.name}")
+            }
+
+        val nm = NotificationManagerCompat.from(context)
+        val scheduler = ReminderScheduler(context)
+        if (pendingLines.isEmpty()) {
+            runCatching { nm.cancel(NotificationConstants.ID_TODAY_TASKS) }
+            scheduler.cancelPendingTasksRepeatAlarm()
+            return 0
+        }
+
+        if (repeatEnabled) {
+            scheduler.schedulePendingTasksRepeatAlarm(
+                delayMinutes = 90L,
+                forceReschedule = alertUser
+            )
+        } else {
+            scheduler.cancelPendingTasksRepeatAlarm()
+        }
+
+        if (!hasNotificationPermission()) return pendingLines.size
+        createChannels()
+
+        val openIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(NotificationConstants.EXTRA_OPEN_PLAN, true)
+        }
+        val openPi = PendingIntent.getActivity(
+            context,
+            NotificationConstants.ID_TODAY_TASKS + 1,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val clearAllIntent = Intent(context, ReminderActionReceiver::class.java).apply {
+            action = NotificationConstants.ACTION_CLEAR_TODAY_TASKS
+        }
+        val clearAllPi = PendingIntent.getBroadcast(
+            context,
+            NotificationConstants.ID_TODAY_TASKS + 2,
+            clearAllIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val dismissedIntent = Intent(context, ReminderActionReceiver::class.java).apply {
+            action = NotificationConstants.ACTION_TODAY_TASKS_DISMISSED
+        }
+        val dismissedPi = PendingIntent.getBroadcast(
+            context,
+            NotificationConstants.ID_TODAY_TASKS + 3,
+            dismissedIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val count = pendingLines.size
+        val title = if (count == 1) "1 task pending today" else "$count tasks pending today"
+        val preview = pendingLines.take(3).joinToString(" · ")
+
+        val inboxStyle = NotificationCompat.InboxStyle()
+            .setBigContentTitle(title)
+        pendingLines.take(6).forEach { line ->
+            inboxStyle.addLine("• $line")
+        }
+        val footerText = if (repeatEnabled) {
+            "Repeats until all items are completed"
+        } else {
+            "Stays until you clear all items"
+        }
+        inboxStyle.setSummaryText(
+            if (count > 6) "+${count - 6} more · $footerText"
+            else footerText
+        )
+
+        val channelId = if (alertUser) {
+            NotificationConstants.CHANNEL_TODAY_TASKS_ALERT
+        } else {
+            NotificationConstants.CHANNEL_TODAY_TASKS
+        }
+
+        val builder = NotificationCompat.Builder(context, channelId)
+            .setSmallIcon(R.drawable.ic_notification_bell)
+            .setContentTitle(title)
+            .setContentText(preview)
+            .setStyle(inboxStyle)
+            .setCategory(NotificationCompat.CATEGORY_REMINDER)
+            .setPriority(if (alertUser) NotificationCompat.PRIORITY_HIGH else NotificationCompat.PRIORITY_DEFAULT)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setOngoing(true)
+            .setAutoCancel(false)
+            .setWhen(System.currentTimeMillis())
+            .setShowWhen(true)
+            .setNumber(count)
+            .setContentIntent(openPi)
+            .setDeleteIntent(dismissedPi)
+            .addAction(0, "Open Plan", openPi)
+            .addAction(0, "Mark all done", clearAllPi)
+
+        if (alertUser) {
+            builder
+                .setOnlyAlertOnce(false)
+                .setSilent(false)
+                .setDefaults(NotificationCompat.DEFAULT_ALL)
+        } else {
+            builder
+                .setOnlyAlertOnce(true)
+                .setSilent(true)
+        }
+
+        runCatching {
+            if (alertUser) {
+                nm.cancel(NotificationConstants.ID_TODAY_TASKS)
+            }
+            nm.notify(NotificationConstants.ID_TODAY_TASKS, builder.build())
+        }
+        return count
     }
 
     fun showReminderNotification(

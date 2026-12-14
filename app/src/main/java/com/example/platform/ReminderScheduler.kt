@@ -6,9 +6,12 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import androidx.room.withTransaction
+import com.example.data.local.BuyDueType
 import com.example.data.local.ReminderEntity
 import com.example.data.local.ReminderRepeat
 import com.example.data.local.XTrackDatabase
+import com.example.data.prefs.PreferencesRepository
 import com.example.domain.util.DateUtils
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -32,17 +35,16 @@ class ReminderScheduler(private val context: Context) {
         val now = System.currentTimeMillis()
         val normalizedTime = DateUtils.normalizeTimeTo24h(reminder.timeOfDay) ?: reminder.timeOfDay
         var targetEpochDay = reminder.epochDay
+        val anchor = if (reminder.anchorDay in 1..31) reminder.anchorDay else DateUtils.epochDayToYmd(reminder.epochDay).third
         var mainTrigger = DateUtils.toLocalTriggerMillis(targetEpochDay, normalizedTime)
 
-        // For repeating reminders (e.g., yearly birthdays), advance past occurrences so the next alert is always armed
+        // For repeating reminders, ensure the next future alert is always armed cleanly without anchor drift
         if (mainTrigger <= now && reminder.repeat != ReminderRepeat.NONE) {
             var guard = 0
-            while (mainTrigger <= now && guard < 24) {
-                targetEpochDay = when (reminder.repeat) {
-                    ReminderRepeat.YEARLY -> DateUtils.addYears(targetEpochDay, 1)
-                    ReminderRepeat.MONTHLY -> DateUtils.addMonths(targetEpochDay, 1)
-                    else -> break
-                }
+            while (mainTrigger <= now && guard < 400) {
+                val nextDay = DateUtils.nextReminderEpochDay(targetEpochDay, reminder.repeat, anchor)
+                if (nextDay == targetEpochDay) break
+                targetEpochDay = nextDay
                 mainTrigger = DateUtils.toLocalTriggerMillis(targetEpochDay, normalizedTime)
                 guard++
             }
@@ -56,7 +58,7 @@ class ReminderScheduler(private val context: Context) {
                 isDayBefore = false
             )
         }
-        if (reminder.notifyDayBefore) {
+        if (reminder.notifyDayBefore && reminder.repeat != ReminderRepeat.DAILY) {
             val dayBeforeTrigger = DateUtils.toLocalTriggerMillis(targetEpochDay - 1L, normalizedTime)
             if (dayBeforeTrigger > now) {
                 scheduleOne(
@@ -66,6 +68,90 @@ class ReminderScheduler(private val context: Context) {
                     isDayBefore = true
                 )
             }
+        }
+    }
+
+    /** Arms a lightweight daily 00:01 refresh so today's persistent task notification appears every morning. */
+    fun scheduleMidnightTodaySync() {
+        val tomorrow = DateUtils.todayEpochDay() + 1L
+        val triggerAt = DateUtils.toLocalTriggerMillis(tomorrow, "00:01")
+        val intent = Intent(context, ReminderActionReceiver::class.java).apply {
+            action = NotificationConstants.ACTION_REFRESH_TODAY_TASKS
+        }
+        val pi = PendingIntent.getBroadcast(
+            context,
+            90_001,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        runCatching {
+            alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
+        }
+    }
+
+    /**
+     * Arms a recurring re-alert for uncompleted tasks due today/overdue.
+     * Respects quiet night hours (22:00–07:59 in the app's active Local/IST timezone) by snapping to 08:00 AM.
+     */
+    fun schedulePendingTasksRepeatAlarm(
+        delayMinutes: Long = 90L,
+        forceReschedule: Boolean = true
+    ) {
+        val intent = Intent(context, ReminderActionReceiver::class.java).apply {
+            action = NotificationConstants.ACTION_RENOTIFY_TODAY_TASKS
+        }
+        if (!forceReschedule) {
+            val existing = PendingIntent.getBroadcast(
+                context,
+                90_002,
+                intent,
+                PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
+            )
+            if (existing != null) return
+        }
+
+        val rawTrigger = System.currentTimeMillis() + delayMinutes * 60_000L
+        val targetHour = DateUtils.hourOfDayMillis(rawTrigger)
+        val triggerAt = when {
+            targetHour >= 22 -> DateUtils.toLocalTriggerMillis(
+                DateUtils.epochDayFromMillis(rawTrigger) + 1L,
+                "08:00"
+            )
+            targetHour < 8 -> DateUtils.toLocalTriggerMillis(
+                DateUtils.epochDayFromMillis(rawTrigger),
+                "08:00"
+            )
+            else -> rawTrigger
+        }
+
+        val pi = PendingIntent.getBroadcast(
+            context,
+            90_002,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        runCatching {
+            if (canScheduleExact()) {
+                alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
+            } else {
+                alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
+            }
+        }
+    }
+
+    fun cancelPendingTasksRepeatAlarm() {
+        val intent = Intent(context, ReminderActionReceiver::class.java).apply {
+            action = NotificationConstants.ACTION_RENOTIFY_TODAY_TASKS
+        }
+        val pi = PendingIntent.getBroadcast(
+            context,
+            90_002,
+            intent,
+            PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
+        )
+        if (pi != null) {
+            alarmManager.cancel(pi)
+            pi.cancel()
         }
     }
 
@@ -123,8 +209,16 @@ class ReminderScheduler(private val context: Context) {
     }
 
     suspend fun rescheduleAll(db: XTrackDatabase) {
+        val prefs = PreferencesRepository(context).getCurrent()
+        DateUtils.setTimeZoneId(prefs.timeZoneMode.zoneId)
         val active = db.reminderDao().getActive()
         active.forEach { schedule(it) }
+        scheduleMidnightTodaySync()
+        NotificationHelper(context).syncTodayTasksNotification(
+            db = db,
+            alertUser = false,
+            repeatEnabled = prefs.repeatPendingAlertsEnabled
+        )
     }
 }
 
@@ -139,50 +233,138 @@ class ReminderAlarmReceiver : BroadcastReceiver() {
         val helper = NotificationHelper(context)
         helper.createChannels()
         helper.showReminderNotification(id, title, note, isDayBefore)
+
+        val pendingResult = goAsync()
+        CoroutineScope(Dispatchers.IO).launch {
+            try {
+                val prefs = PreferencesRepository(context).getCurrent()
+                DateUtils.setTimeZoneId(prefs.timeZoneMode.zoneId)
+                val db = XTrackDatabase.getInstance(context)
+                helper.syncTodayTasksNotification(
+                    db = db,
+                    alertUser = false,
+                    repeatEnabled = prefs.repeatPendingAlertsEnabled
+                )
+            } finally {
+                pendingResult.finish()
+            }
+        }
     }
 }
 
 class ReminderActionReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        val id = intent.getLongExtra(NotificationConstants.EXTRA_REMINDER_ID, -1L)
-        if (id <= 0L) return
         val action = intent.action ?: return
         val pendingResult = goAsync()
 
         CoroutineScope(Dispatchers.IO).launch {
             try {
+                val prefs = PreferencesRepository(context).getCurrent()
+                DateUtils.setTimeZoneId(prefs.timeZoneMode.zoneId)
+                val repeatEnabled = prefs.repeatPendingAlertsEnabled
                 val db = XTrackDatabase.getInstance(context)
                 val scheduler = ReminderScheduler(context)
                 val notif = NotificationHelper(context)
-                val rem = db.reminderDao().getById(id) ?: return@launch
 
                 when (action) {
                     NotificationConstants.ACTION_REMINDER_DONE -> {
-                        val updated = when (rem.repeat) {
-                            ReminderRepeat.MONTHLY -> rem.copy(
-                                epochDay = DateUtils.addMonths(rem.epochDay, 1),
-                                done = false
-                            )
-                            ReminderRepeat.YEARLY -> rem.copy(
-                                epochDay = DateUtils.addYears(rem.epochDay, 1),
-                                done = false
-                            )
-                            else -> rem.copy(done = true)
-                        }
-                        db.reminderDao().update(updated)
+                        val id = intent.getLongExtra(NotificationConstants.EXTRA_REMINDER_ID, -1L)
+                        if (id <= 0L) return@launch
+                        val rem = db.reminderDao().getById(id) ?: return@launch
+                        val updated = completeReminderWithHistory(db, rem)
                         if (updated.done) scheduler.cancel(id) else scheduler.schedule(updated)
                         notif.cancelReminderNotifications(id)
+                        notif.syncTodayTasksNotification(db, alertUser = false, repeatEnabled = repeatEnabled)
                     }
 
                     NotificationConstants.ACTION_REMINDER_SNOOZE -> {
+                        val id = intent.getLongExtra(NotificationConstants.EXTRA_REMINDER_ID, -1L)
+                        if (id <= 0L) return@launch
+                        val rem = db.reminderDao().getById(id) ?: return@launch
                         val snoozed = rem.copy(epochDay = DateUtils.todayEpochDay() + 1L, done = false)
                         db.reminderDao().update(snoozed)
                         scheduler.schedule(snoozed)
                         notif.cancelReminderNotifications(id)
+                        notif.syncTodayTasksNotification(db, alertUser = false, repeatEnabled = repeatEnabled)
+                    }
+
+                    NotificationConstants.ACTION_CLEAR_TODAY_TASKS -> {
+                        val today = DateUtils.todayEpochDay()
+                        db.reminderDao().getActive()
+                            .filter { it.epochDay <= today }
+                            .forEach { rem ->
+                                val updated = completeReminderWithHistory(db, rem)
+                                if (updated.done) scheduler.cancel(rem.id) else scheduler.schedule(updated)
+                                notif.cancelReminderNotifications(rem.id)
+                            }
+                        db.todoDao().getAll()
+                            .filter { !it.done && it.dueEpochDay != null && it.dueEpochDay <= today }
+                            .forEach { todo ->
+                                db.todoDao().update(todo.copy(done = true))
+                            }
+                        db.buyItemDao().getAll()
+                            .filter { !it.done && (it.dueType == BuyDueType.TODAY || (it.dueEpochDay != null && it.dueEpochDay <= today)) }
+                            .forEach { buy ->
+                                db.buyItemDao().update(buy.copy(done = true))
+                            }
+                        notif.syncTodayTasksNotification(db, alertUser = false, repeatEnabled = repeatEnabled)
+                    }
+
+                    NotificationConstants.ACTION_REFRESH_TODAY_TASKS -> {
+                        scheduler.scheduleMidnightTodaySync()
+                        notif.syncTodayTasksNotification(db, alertUser = false, repeatEnabled = repeatEnabled)
+                    }
+
+                    NotificationConstants.ACTION_RENOTIFY_TODAY_TASKS -> {
+                        if (repeatEnabled) {
+                            notif.syncTodayTasksNotification(db, alertUser = true, repeatEnabled = true)
+                        } else {
+                            scheduler.cancelPendingTasksRepeatAlarm()
+                        }
+                    }
+
+                    NotificationConstants.ACTION_TODAY_TASKS_DISMISSED -> {
+                        if (repeatEnabled) {
+                            val today = DateUtils.todayEpochDay()
+                            val hasPending = db.reminderDao().getActive().any { it.epochDay <= today } ||
+                                db.todoDao().getAll().any { !it.done && it.dueEpochDay != null && it.dueEpochDay <= today } ||
+                                db.buyItemDao().getAll().any { !it.done && (it.dueType == BuyDueType.TODAY || (it.dueEpochDay != null && it.dueEpochDay <= today)) }
+                            if (hasPending) {
+                                // Re-appear in 45 min if user swiped away without completing tasks
+                                scheduler.schedulePendingTasksRepeatAlarm(delayMinutes = 45L, forceReschedule = true)
+                            } else {
+                                scheduler.cancelPendingTasksRepeatAlarm()
+                            }
+                        }
                     }
                 }
             } finally {
                 pendingResult.finish()
+            }
+        }
+    }
+
+    private suspend fun completeReminderWithHistory(db: XTrackDatabase, rem: ReminderEntity): ReminderEntity {
+        val now = System.currentTimeMillis()
+        val anchor = if (rem.anchorDay in 1..31) rem.anchorDay else DateUtils.epochDayToYmd(rem.epochDay).third
+        return db.withTransaction {
+            if (rem.repeat == ReminderRepeat.NONE) {
+                val completed = rem.copy(done = true, anchorDay = anchor, completedAt = now)
+                db.reminderDao().update(completed)
+                completed
+            } else {
+                val historyEntry = rem.copy(
+                    id = 0L,
+                    done = true,
+                    notifyDayBefore = false,
+                    anchorDay = anchor,
+                    completedAt = now
+                )
+                db.reminderDao().insert(historyEntry)
+                val nextDay = DateUtils.nextReminderEpochDay(rem.epochDay, rem.repeat, anchor)
+                val nextActive = rem.copy(epochDay = nextDay, done = false, anchorDay = anchor, completedAt = null)
+                db.reminderDao().update(nextActive)
+                nextActive
             }
         }
     }
@@ -193,7 +375,8 @@ class BootReceiver : BroadcastReceiver() {
         val action = intent.action ?: return
         if (action == Intent.ACTION_BOOT_COMPLETED ||
             action == Intent.ACTION_TIME_CHANGED ||
-            action == Intent.ACTION_TIMEZONE_CHANGED
+            action == Intent.ACTION_TIMEZONE_CHANGED ||
+            action == Intent.ACTION_DATE_CHANGED
         ) {
             val pendingResult = goAsync()
             CoroutineScope(Dispatchers.IO).launch {

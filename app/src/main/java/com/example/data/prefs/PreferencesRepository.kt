@@ -23,6 +23,11 @@ enum class LockTimeout(val label: String, val millis: Long) {
     FIVE_MIN("5 minutes", 300_000L)
 }
 
+enum class AppTimeZoneMode(val label: String, val zoneId: String?) {
+    LOCAL("Device Local", null),
+    IST("India (IST)", "Asia/Kolkata")
+}
+
 data class UserPrefs(
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val appLockEnabled: Boolean = false,
@@ -33,7 +38,9 @@ data class UserPrefs(
     val budgetAlertsEnabled: Boolean = true,
     val lastBackupAtMillis: Long = 0L,
     val customGeminiApiKey: String = "",
-    val permissionsPromptShown: Boolean = false
+    val permissionsPromptShown: Boolean = false,
+    val timeZoneMode: AppTimeZoneMode = AppTimeZoneMode.LOCAL,
+    val repeatPendingAlertsEnabled: Boolean = true
 )
 
 class PreferencesRepository(private val context: Context) {
@@ -49,6 +56,8 @@ class PreferencesRepository(private val context: Context) {
         val USER_HABITS_JSON = stringPreferencesKey("ai_user_habits_json")
         val CUSTOM_GEMINI_API_KEY = stringPreferencesKey("custom_gemini_api_key")
         val PERMISSIONS_PROMPT_SHOWN = booleanPreferencesKey("permissions_prompt_shown")
+        val TIME_ZONE_MODE = stringPreferencesKey("time_zone_mode")
+        val REPEAT_PENDING_ALERTS = booleanPreferencesKey("repeat_pending_alerts")
         val BUDGET_NOTIFIED_PREFIX = "budget_notified_"
     }
 
@@ -65,7 +74,10 @@ class PreferencesRepository(private val context: Context) {
             budgetAlertsEnabled = prefs[Keys.BUDGET_ALERTS_ENABLED] ?: true,
             lastBackupAtMillis = prefs[Keys.LAST_BACKUP_MILLIS] ?: 0L,
             customGeminiApiKey = prefs[Keys.CUSTOM_GEMINI_API_KEY].orEmpty(),
-            permissionsPromptShown = prefs[Keys.PERMISSIONS_PROMPT_SHOWN] ?: false
+            permissionsPromptShown = prefs[Keys.PERMISSIONS_PROMPT_SHOWN] ?: false,
+            timeZoneMode = runCatching { AppTimeZoneMode.valueOf(prefs[Keys.TIME_ZONE_MODE] ?: "LOCAL") }
+                .getOrDefault(AppTimeZoneMode.LOCAL),
+            repeatPendingAlertsEnabled = prefs[Keys.REPEAT_PENDING_ALERTS] ?: true
         )
     }
 
@@ -101,6 +113,14 @@ class PreferencesRepository(private val context: Context) {
 
     suspend fun setLastBackupMillis(millis: Long) {
         context.xTrackDataStore.edit { it[Keys.LAST_BACKUP_MILLIS] = millis }
+    }
+
+    suspend fun setTimeZoneMode(mode: AppTimeZoneMode) {
+        context.xTrackDataStore.edit { it[Keys.TIME_ZONE_MODE] = mode.name }
+    }
+
+    suspend fun setRepeatPendingAlertsEnabled(enabled: Boolean) {
+        context.xTrackDataStore.edit { it[Keys.REPEAT_PENDING_ALERTS] = enabled }
     }
 
     /** Tracks highest budget alert threshold (0, 80, 100) notified for categoryId in YYYY-MM. */

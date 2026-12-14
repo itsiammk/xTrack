@@ -22,6 +22,7 @@ object RuleParser {
         val lendSubKind: Int = 0, // 0=LEND, 1=BORROW, 2=REPAY_RECEIVED, 3=REPAY_PAID
         val dueType: String = BuyDueType.NONE,
         val dateEpochDay: Long = DateUtils.todayEpochDay(),
+        val anchorDay: Int? = null,
         val reminderTime: String? = null,
         val reminderRepeat: String = ReminderRepeat.NONE,
         val fromAccountTypeHint: String? = null,
@@ -40,6 +41,18 @@ object RuleParser {
         RegexOption.IGNORE_CASE
     )
     private val slashDateInlineRegex = Regex("""\b(\d{1,2}[/-]\d{1,2}(?:[/-]\d{2,4})?)\b""")
+    private val ordinalDayOfMonthInlineRegex = Regex(
+        """\b(?:on\s+(?:the\s+)?)?(\d{1,2})(?:st|nd|rd|th)(?:\s+(?:of\s+)?(?:every|each)\s+month)?\b""",
+        RegexOption.IGNORE_CASE
+    )
+    private val tarikhInlineRegex = Regex(
+        """\b(\d{1,2})\s*(?:tarikh|tareekh)(?:\s*ko)?\b""",
+        RegexOption.IGNORE_CASE
+    )
+    private val everyMonthDayInlineRegex = Regex(
+        """\b(?:every\s+month|each\s+month|har\s+mahine)\s+(?:on\s+(?:the\s+)?)?(\d{1,2})(?:st|nd|rd|th)?(?:\s*ko)?\b""",
+        RegexOption.IGNORE_CASE
+    )
 
     private val clockTimeInlineRegex = Regex(
         """\b(\d{1,2}:\d{2}\s*(?:am|pm)?|\d{1,2}\s*(?:am|pm))\b""",
@@ -57,7 +70,7 @@ object RuleParser {
         RegexOption.IGNORE_CASE
     )
     private val unitAmountRegex = Regex(
-        """\b(\d[\d,]*(?:\.\d+)?\s*(?:k|lakh|lakhs|lac|lacs|cr|crore|crores|hazaar|hazar|thousand|sau))\b""",
+        """\b(\d[\d,]*(?:\.\d+)?\s*(?:k|lakh|lakhs|lac|lacs|l|cr|crore|crores|hazaar|hazar|thousand|sau))\b""",
         RegexOption.IGNORE_CASE
     )
     private val plainNumberRegex = Regex("""\b(\d[\d,]*(?:\.\d+)?)\b""")
@@ -75,9 +88,41 @@ object RuleParser {
         RegexOption.IGNORE_CASE
     )
 
+    private val reminderPrefixCleanupRegex = Regex(
+        """^(?:please\s+)?(?:remind\s+me\s+(?:to\s+)?|i\s+have\s+to\s+|have\s+to\s+|i\s+need\s+to\s+|need\s+to\s+|i\s+must\s+|must\s+|mujhe\s+)""",
+        RegexOption.IGNORE_CASE
+    )
+    private val reminderRecurrenceCleanupRegex = Regex(
+        """\b(?:every\s+month|each\s+month|monthly|har\s+mahine|every\s+week|each\s+week|weekly|har\s+hafte|every\s+day|daily|har\s+roz|rozana|every\s+year|yearly|har\s+saal|on\s+the\s+\d{1,2}(?:st|nd|rd|th)|on\s+\d{1,2}(?:st|nd|rd|th)|\d{1,2}(?:st|nd|rd|th)\s+of\s+(?:every|each)\s+month|\d{1,2}\s*(?:tarikh|tareekh)(?:\s*ko)?|bharna\s+hai|karna\s+hai|dena\s+hai)\b""",
+        RegexOption.IGNORE_CASE
+    )
+
     fun extractPrefill(rawText: String): ManualPrefill {
         val text = rawText.trim()
         val lower = text.lowercase()
+
+        val reminderRepeat = when {
+            "birthday" in lower || "bday" in lower || "anniversary" in lower || "har saal" in lower || "every year" in lower || "yearly" in lower ->
+                ReminderRepeat.YEARLY
+            "har mahine" in lower || "every month" in lower || "each month" in lower || "monthly" in lower ->
+                ReminderRepeat.MONTHLY
+            "har hafte" in lower || "every week" in lower || "each week" in lower || "weekly" in lower ->
+                ReminderRepeat.WEEKLY
+            "har roz" in lower || "rozana" in lower || "every day" in lower || "daily" in lower ->
+                ReminderRepeat.DAILY
+            else -> ReminderRepeat.NONE
+        }
+
+        val isExplicitPastPayment =
+            "paid " in lower || lower.endsWith("paid") || "bhara" in lower ||
+                "de diya" in lower || "bheja" in lower || "transferred" in lower ||
+                "settled" in lower || "spent" in lower || "debited" in lower
+
+        val isFutureOrObligation =
+            "have to " in lower || "need to " in lower || "got to " in lower || "must " in lower ||
+                "remind" in lower || "yaad" in lower || "bharna hai" in lower ||
+                "karna hai" in lower || "dena hai" in lower || "due " in lower ||
+                reminderRepeat != ReminderRepeat.NONE
 
         val isCreditCardBill =
             ("credit card" in lower || "cc bill" in lower || "card bill" in lower) &&
@@ -90,11 +135,20 @@ object RuleParser {
 
         // 1. Detect likely tab first so date resolution knows past vs future tense
         val tab = when {
+            (reminderRepeat != ReminderRepeat.NONE || "anniversary" in lower || "birthday" in lower || "bday" in lower || "wish" in lower || "remind" in lower || "yaad" in lower) && !isExplicitPastPayment ->
+                ManualTab.REMINDER
+            isCreditCardBill && isFutureOrObligation && !isExplicitPastPayment ->
+                ManualTab.REMINDER
             isCreditCardBill -> ManualTab.TRANSFER
             "transfer" in lower -> ManualTab.TRANSFER
-            "anniversary" in lower || "birthday" in lower || "bday" in lower || "wish" in lower || "remind" in lower || "yaad" in lower -> ManualTab.REMINDER
             "lena hai" in lower || "buy" in lower || "kharidna" in lower || "order karna" in lower -> ManualTab.BUY
-            "todo" in lower || "to-do" in lower || "karna hai" in lower -> ManualTab.TODO
+            "todo" in lower || "to-do" in lower || "karna hai" in lower || "bharna hai" in lower || "have to " in lower || "need to " in lower -> {
+                if (ordinalDayOfMonthInlineRegex.containsMatchIn(text) || tarikhInlineRegex.containsMatchIn(text) || "bill" in lower) {
+                    ManualTab.REMINDER
+                } else {
+                    ManualTab.TODO
+                }
+            }
             isEnglishLendBorrow -> ManualTab.LEND_BORROW
             ("wapas" in lower || "returned" in lower || "diye" in lower || "udhar" in lower || "lent" in lower || "borrowed" in lower) &&
                 ("ko " in lower || "ne " in lower || "se " in lower) -> ManualTab.LEND_BORROW
@@ -108,6 +162,7 @@ object RuleParser {
         // 2. Extract date & strip date span from text before scanning for amounts
         var textWithoutDateAndTime = text
         var dateEpoch: Long? = null
+        var anchorDay: Int? = null
 
         val dateMatch = dayMonthInlineRegex.find(text)
             ?: monthDayInlineRegex.find(text)
@@ -121,7 +176,22 @@ object RuleParser {
             )
             if (parsed != null) {
                 dateEpoch = parsed
+                anchorDay = DateUtils.epochDayToYmd(parsed).third
                 textWithoutDateAndTime = textWithoutDateAndTime.replaceRange(dateMatch.range, " ")
+            }
+        }
+
+        if (dateEpoch == null) {
+            val ordinalMatch = everyMonthDayInlineRegex.find(textWithoutDateAndTime)
+                ?: ordinalDayOfMonthInlineRegex.find(textWithoutDateAndTime)
+                ?: tarikhInlineRegex.find(textWithoutDateAndTime)
+            if (ordinalMatch != null) {
+                val dayNum = ordinalMatch.groupValues[1].toIntOrNull()
+                if (dayNum != null && dayNum in 1..31) {
+                    dateEpoch = DateUtils.nextOccurrenceOfDayOfMonth(dayNum, today)
+                    anchorDay = dayNum
+                    textWithoutDateAndTime = textWithoutDateAndTime.replaceRange(ordinalMatch.range, " ")
+                }
             }
         }
 
@@ -166,11 +236,11 @@ object RuleParser {
             }
         }
 
-        // 4. Extract amount cleanly from remaining text (never confused by "5th nov" or "7:30 pm")
+        // 4. Extract amount cleanly from remaining text (never confused by "5th nov", "on 15th", or "7:30 pm")
         val rawAmountCandidate = currencyPrefixedAmountRegex.find(textWithoutDateAndTime)?.groupValues?.getOrNull(1)
             ?: currencySuffixedAmountRegex.find(textWithoutDateAndTime)?.groupValues?.getOrNull(1)
             ?: unitAmountRegex.find(textWithoutDateAndTime)?.groupValues?.getOrNull(1)
-            ?: plainNumberRegex.find(textWithoutDateAndTime)?.groupValues?.getOrNull(1)
+            ?: if (tab != ManualTab.REMINDER) plainNumberRegex.find(textWithoutDateAndTime)?.groupValues?.getOrNull(1) else null
 
         val parsedPaise = rawAmountCandidate?.let { MoneyUtils.parseHinglishAmountToPaise(it) }
         val amountStr = parsedPaise?.let { MoneyUtils.formatRupeesPlain(it) }.orEmpty()
@@ -182,7 +252,7 @@ object RuleParser {
             else -> 0 // I gave
         }
 
-        val ignoredPersonWords = setOf("credit", "card", "bank", "cash", "upi", "bill", "me", "my", "the", "a")
+        val ignoredPersonWords = setOf("credit", "card", "bank", "cash", "upi", "bill", "me", "my", "the", "a", "pay", "month")
         val personHint = (
             hinglishPersonRegex.find(text)?.groupValues?.getOrNull(1)
                 ?: personReturnedRegex.find(text)?.groupValues?.getOrNull(1)
@@ -190,32 +260,28 @@ object RuleParser {
             )?.takeIf { it.lowercase() !in ignoredPersonWords }.orEmpty()
 
         val dueType = when {
-            dateMatch != null -> BuyDueType.DATE
+            dateMatch != null || anchorDay != null -> BuyDueType.DATE
             "aaj" in lower || "today" in lower -> BuyDueType.TODAY
             "hafta" in lower || "week" in lower -> BuyDueType.WEEK
             "mahine" in lower || "month" in lower -> BuyDueType.MONTH
             else -> BuyDueType.NONE
         }
 
-        val reminderRepeat = when {
-            "birthday" in lower || "bday" in lower || "anniversary" in lower || "har saal" in lower || "yearly" in lower ->
-                ReminderRepeat.YEARLY
-            "har mahine" in lower || "monthly" in lower ->
-                ReminderRepeat.MONTHLY
-            else -> ReminderRepeat.NONE
-        }
-
         val fromAccountHint = when {
             "gpay" in lower || "phonepe" in lower || "paytm" in lower || "upi" in lower -> AccountType.UPI
             "cash" in lower -> AccountType.CASH
-            isCreditCardBill -> AccountType.BANK
+            isCreditCardBill && tab == ManualTab.TRANSFER -> AccountType.BANK
             "bank" in lower || "debit" in lower -> AccountType.BANK
             "credit card" in lower || "card" in lower -> AccountType.CREDIT_CARD
             else -> null
         }
 
-        val toAccountHint = if (isCreditCardBill) AccountType.CREDIT_CARD else null
-        val cleanNote = if (isCreditCardBill) "Credit card bill" else text
+        val toAccountHint = if (isCreditCardBill && tab == ManualTab.TRANSFER) AccountType.CREDIT_CARD else null
+        val cleanNote = when {
+            tab == ManualTab.TRANSFER && isCreditCardBill -> "Credit card bill"
+            tab == ManualTab.REMINDER -> cleanReminderTitle(text)
+            else -> text
+        }
 
         return ManualPrefill(
             tab = tab,
@@ -225,10 +291,23 @@ object RuleParser {
             lendSubKind = lendSubKind,
             dueType = dueType,
             dateEpochDay = dateEpoch,
+            anchorDay = anchorDay,
             reminderTime = reminderTime,
             reminderRepeat = reminderRepeat,
             fromAccountTypeHint = fromAccountHint,
             toAccountTypeHint = toAccountHint
         )
+    }
+
+    private fun cleanReminderTitle(raw: String): String {
+        val stripped = raw
+            .replace(reminderPrefixCleanupRegex, "")
+            .replace(reminderRecurrenceCleanupRegex, " ")
+            .replace(Regex("""\b(?:on|at|ko|of)\s*$""", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+            .trim(',', '.', '-', ':')
+        val candidate = stripped.ifBlank { raw.trim() }
+        return candidate.replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
     }
 }

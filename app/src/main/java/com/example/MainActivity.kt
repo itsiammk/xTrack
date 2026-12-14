@@ -29,6 +29,7 @@ class MainActivity : FragmentActivity() {
     private var lockError by mutableStateOf<String?>(null)
     private var lastBackgroundedAt by mutableStateOf(0L)
     private var pendingDeepLinkInbox by mutableStateOf(false)
+    private var pendingDeepLinkPlan by mutableStateOf(false)
     private var pendingDeepLinkReminderId by mutableStateOf<Long?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -64,9 +65,11 @@ class MainActivity : FragmentActivity() {
                 lockError = lockError,
                 onRequestUnlock = { triggerBiometricPrompt() },
                 pendingDeepLinkInbox = pendingDeepLinkInbox,
+                pendingDeepLinkPlan = pendingDeepLinkPlan,
                 pendingDeepLinkReminderId = pendingDeepLinkReminderId,
                 onDeepLinksConsumed = {
                     pendingDeepLinkInbox = false
+                    pendingDeepLinkPlan = false
                     pendingDeepLinkReminderId = null
                 }
             )
@@ -98,6 +101,9 @@ class MainActivity : FragmentActivity() {
         if (intent == null) return
         if (intent.getBooleanExtra(NotificationConstants.EXTRA_OPEN_INBOX, false)) {
             pendingDeepLinkInbox = true
+        }
+        if (intent.getBooleanExtra(NotificationConstants.EXTRA_OPEN_PLAN, false)) {
+            pendingDeepLinkPlan = true
         }
         val remId = intent.getLongExtra(NotificationConstants.EXTRA_OPEN_REMINDER_ID, -1L)
         if (remId > 0L) {

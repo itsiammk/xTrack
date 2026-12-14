@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.Checklist
@@ -47,6 +48,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -64,6 +66,7 @@ import com.example.ui.components.XSeparator
 import com.example.ui.components.XToastHost
 import com.example.ui.components.XToastState
 import com.example.ui.screens.AddSheet
+import com.example.ui.screens.CompleteRecurringReminderSheet
 import com.example.ui.screens.ExportExcelSheet
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.InboxScreen
@@ -110,6 +113,7 @@ fun XTrackAppRoot(
     lockError: String?,
     onRequestUnlock: () -> Unit,
     pendingDeepLinkInbox: Boolean,
+    pendingDeepLinkPlan: Boolean = false,
     pendingDeepLinkReminderId: Long?,
     onDeepLinksConsumed: () -> Unit
 ) {
@@ -156,10 +160,17 @@ fun XTrackAppRoot(
         }
     }
 
-    LaunchedEffect(pendingDeepLinkInbox, pendingDeepLinkReminderId, isLocked) {
+    LaunchedEffect(pendingDeepLinkInbox, pendingDeepLinkPlan, pendingDeepLinkReminderId, isLocked) {
         if (!isLocked) {
             if (pendingDeepLinkInbox) {
                 navController.navigate(XRoutes.INBOX) { launchSingleTop = true }
+                onDeepLinksConsumed()
+            } else if (pendingDeepLinkPlan) {
+                planInitialTab = 2 // Open directly to Reminders / Today's plan items
+                navController.navigate(XRoutes.PLAN) {
+                    popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                    launchSingleTop = true
+                }
                 onDeepLinksConsumed()
             } else if (pendingDeepLinkReminderId != null && pendingDeepLinkReminderId > 0L) {
                 viewModel.openReminderById(pendingDeepLinkReminderId)
@@ -338,6 +349,8 @@ fun XTrackAppRoot(
                             onSetReminderTime = { viewModel.setDefaultReminderTime(it) },
                             onSetNotifyDayBefore = { viewModel.setDefaultNotifyDayBefore(it) },
                             onSetBudgetAlerts = { viewModel.setBudgetAlertsEnabled(it) },
+                            onSetTimeZoneMode = { viewModel.setTimeZoneMode(it) },
+                            onSetRepeatPendingAlerts = { viewModel.setRepeatPendingAlertsEnabled(it) },
                             onSetCustomGeminiApiKey = { viewModel.setCustomGeminiApiKey(it) },
                             onRetryWaiting = { viewModel.retryAllWaiting() },
                             onOpenExportExcel = { viewModel.openExportSheet(true) },
@@ -405,10 +418,20 @@ fun XTrackAppRoot(
                 )
             }
 
+            // Global Recurring Reminder Completion Verification Sheet
+            state.pendingCompleteReminder?.let { pendingRem ->
+                CompleteRecurringReminderSheet(
+                    reminder = pendingRem,
+                    onConfirm = { scheduleNext -> viewModel.confirmCompleteRecurringReminder(scheduleNext) },
+                    onDismiss = { viewModel.dismissCompleteRecurringReminder() }
+                )
+            }
+
             // First-launch Permissions Setup Sheet (latched so granting permissions updates badges cleanly without mid-callback disposal)
             if (showPermissionsOnboarding &&
                 state.activeReview == null &&
                 state.activeAddRequest == null &&
+                state.pendingCompleteReminder == null &&
                 !state.showExportSheet
             ) {
                 PermissionsOnboardingSheet(
@@ -428,6 +451,78 @@ private fun XBottomNavBar(
     onSelect: (String) -> Unit
 ) {
     val colors = XTheme.colors
+    if (colors.isGlass) {
+        val pillShape = RoundedCornerShape(30.dp)
+        val glassBarBrush = Brush.linearGradient(
+            colors = listOf(
+                Color(0x45FFFFFF),
+                Color(0x24FFFFFF),
+                Color(0x337DD3FC)
+            )
+        )
+        val glassBarBorder = colors.cardBorderBrush ?: Brush.linearGradient(
+            listOf(Color(0xB8FFFFFF), Color(0x33FFFFFF))
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 14.dp, vertical = 10.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(64.dp)
+                    .clip(pillShape)
+                    .background(Color(0x99081428))
+                    .background(glassBarBrush)
+                    .border(1.dp, glassBarBorder, pillShape)
+                    .padding(horizontal = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceEvenly
+            ) {
+                bottomTabs.forEach { tab ->
+                    val selected = currentRoute == tab.route
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(CircleShape)
+                            .background(if (selected) Color(0x33FFFFFF) else Color.Transparent)
+                            .then(
+                                if (selected) Modifier.border(0.75.dp, Color(0x88FFFFFF), CircleShape)
+                                else Modifier
+                            )
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                onClick = { onSelect(tab.route) }
+                            )
+                            .padding(vertical = 6.dp)
+                            .testTag("nav_${tab.route}"),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (selected) tab.filledIcon else tab.outlinedIcon,
+                            contentDescription = tab.label,
+                            tint = if (selected) colors.foreground else colors.mutedForeground,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Text(
+                            text = tab.label,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                            ),
+                            color = if (selected) colors.foreground else colors.mutedForeground,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+        }
+        return
+    }
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
