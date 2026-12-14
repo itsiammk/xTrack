@@ -16,6 +16,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -270,6 +271,7 @@ fun XThemeBackdrop(
 @Composable
 fun XTrackTheme(
     themeMode: ThemeMode = ThemeMode.SYSTEM,
+    appFont: AppFont = AppFont.MACBOOK,
     content: @Composable () -> Unit
 ) {
     val systemDark = isSystemInDarkTheme()
@@ -287,6 +289,7 @@ fun XTrackTheme(
         ThemeMode.GLASS -> XGlassMaterialScheme
         ThemeMode.GRADIENT -> XGradientMaterialScheme
     }
+    val typography = remember(appFont) { typographyFor(appFont) }
 
     val view = LocalView.current
     if (!view.isInEditMode) {
@@ -301,7 +304,7 @@ fun XTrackTheme(
     CompositionLocalProvider(LocalXColors provides xColors) {
         MaterialTheme(
             colorScheme = materialScheme,
-            typography = XTypography,
+            typography = typography,
             shapes = XShapes,
             content = content
         )

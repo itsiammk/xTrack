@@ -348,6 +348,23 @@ class RewardsViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun duplicateAccountBlueprint(sourceAccountId: Long, newName: String, keepLast4: Boolean) {
+        val clean = newName.trim()
+        if (clean.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val result = repo.duplicateAccountBlueprint(
+                sourceAccountId = sourceAccountId,
+                newAccountName = clean,
+                keepLast4 = keepLast4
+            )
+            val cardLabel = if (result.cardsCopied == 1) "1 card" else "${result.cardsCopied} cards"
+            val offerLabel = if (result.offersCopied == 1) "1 offer" else "${result.offersCopied} offers"
+            _events.tryEmit(
+                RewardToastEvent.Show("Copied $cardLabel & $offerLabel to \"$clean\"")
+            )
+        }
+    }
+
     fun createAccountQuick(name: String, onCreated: (Long) -> Unit) {
         val clean = name.trim()
         if (clean.isEmpty()) return

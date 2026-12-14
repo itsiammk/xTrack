@@ -225,7 +225,10 @@ fun XTrackAppRoot(
         }
     }
 
-    XTrackTheme(themeMode = state.prefs.themeMode) {
+    XTrackTheme(
+        themeMode = state.prefs.themeMode,
+        appFont = state.prefs.appFont
+    ) {
         if (isLocked) {
             LockScreen(errorMessage = lockError, onUnlockClick = onRequestUnlock)
             return@XTrackTheme
@@ -411,6 +414,7 @@ fun XTrackAppRoot(
                             hasNotificationPermission = viewModel.hasNotificationPermission(),
                             canScheduleExactAlarms = viewModel.canScheduleExactAlarms(),
                             onSetThemeMode = { viewModel.setThemeMode(it) },
+                            onSetAppFont = { viewModel.setAppFont(it) },
                             onSetAppLockEnabled = { viewModel.setAppLockEnabled(it) },
                             onSetLockTimeout = { viewModel.setLockTimeout(it) },
                             onSetReminderTime = { viewModel.setDefaultReminderTime(it) },

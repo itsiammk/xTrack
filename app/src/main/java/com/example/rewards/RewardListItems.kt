@@ -339,6 +339,7 @@ fun RewardAccountHeaderRow(
     onToggleCollapse: () -> Unit,
     onAddCard: () -> Unit,
     onEdit: () -> Unit,
+    onDuplicateBlueprint: () -> Unit,
     onMoveUp: () -> Unit,
     onMoveDown: () -> Unit,
     onDelete: () -> Unit
@@ -431,6 +432,11 @@ fun RewardAccountHeaderRow(
                     text = { Text("Rename account") },
                     leadingIcon = { Icon(Icons.Outlined.Edit, contentDescription = null) },
                     onClick = { menuExpanded = false; onEdit() }
+                )
+                DropdownMenuItem(
+                    text = { Text("Copy blueprint") },
+                    leadingIcon = { Icon(Icons.Outlined.ContentCopy, contentDescription = null) },
+                    onClick = { menuExpanded = false; onDuplicateBlueprint() }
                 )
                 if (canMoveUp) {
                     DropdownMenuItem(

@@ -64,6 +64,7 @@ fun LazyListScope.rewardsTabItems(
     onAddCardForAccount: (Long) -> Unit,
     onAddOfferForCard: (Long) -> Unit,
     onEditAccount: (RewardAccountEntity) -> Unit,
+    onDuplicateAccountBlueprint: (RewardAccountUi) -> Unit,
     onMoveAccount: (Long, Int) -> Unit,
     onDeleteAccount: (RewardAccountEntity) -> Unit,
     onEditCard: (RewardCardEntity) -> Unit,
@@ -233,6 +234,7 @@ fun LazyListScope.rewardsTabItems(
                         onToggleCollapse = { onToggleAccountCollapsed(accUi.account.id) },
                         onAddCard = { onAddCardForAccount(accUi.account.id) },
                         onEdit = { onEditAccount(accUi.account) },
+                        onDuplicateBlueprint = { onDuplicateAccountBlueprint(accUi) },
                         onMoveUp = { onMoveAccount(accUi.account.id, -1) },
                         onMoveDown = { onMoveAccount(accUi.account.id, +1) },
                         onDelete = { onDeleteAccount(accUi.account) }

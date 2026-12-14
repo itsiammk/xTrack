@@ -30,6 +30,7 @@ import com.example.rewards.RewardCycleBasis
 import com.example.rewards.RewardFrequency
 import com.example.rewards.RewardOfferEntity
 import com.example.rewards.RewardRedemptionEntity
+import com.example.ui.theme.AppFont
 import com.example.ui.theme.ThemeMode
 import org.json.JSONArray
 import org.json.JSONObject
@@ -133,6 +134,7 @@ class JsonBackupManager(
 
         root.put("preferences", JSONObject().apply {
             put("themeMode", currentPrefs.themeMode.name)
+            put("appFont", currentPrefs.appFont.name)
             put("defaultAccountId", currentPrefs.defaultAccountId)
             put("defaultReminderTime", currentPrefs.defaultReminderTime)
             put("defaultNotifyDayBefore", currentPrefs.defaultNotifyDayBefore)
@@ -1052,6 +1054,9 @@ class JsonBackupManager(
             }
             importedPrefsObj.optNullableString("themeMode")?.let { modeName ->
                 runCatching { ThemeMode.valueOf(modeName) }.getOrNull()?.let { prefs.setThemeMode(it) }
+            }
+            importedPrefsObj.optNullableString("appFont")?.let { fontName ->
+                runCatching { AppFont.valueOf(fontName) }.getOrNull()?.let { prefs.setAppFont(it) }
             }
         }
 

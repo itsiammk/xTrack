@@ -365,6 +365,7 @@ fun PlanScreen(
                     onAddCardForAccount = { accId -> rewardsOverlay?.openAddCard(accId) },
                     onAddOfferForCard = { cardId -> rewardsOverlay?.openAddOffer(cardId) },
                     onEditAccount = { rewardsOverlay?.openEditAccount(it) },
+                    onDuplicateAccountBlueprint = { rewardsOverlay?.duplicatingAccount = it },
                     onMoveAccount = onMoveRewardAccount,
                     onDeleteAccount = { rewardsOverlay?.confirmDeleteAccount = it },
                     onEditCard = { rewardsOverlay?.openEditCard(it) },

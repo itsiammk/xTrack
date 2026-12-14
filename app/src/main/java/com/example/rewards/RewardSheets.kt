@@ -200,6 +200,85 @@ fun AddEditRewardAccountSheet(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
+fun DuplicateAccountBlueprintSheet(
+    sourceAccountUi: RewardAccountUi,
+    onConfirm: (newName: String, keepLast4: Boolean) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val colors = XTheme.colors
+    val cardCount = sourceAccountUi.cards.size
+    val offerCount = sourceAccountUi.cards.sumOf { it.offers.size }
+    val cardWord = if (cardCount == 1) "card" else "cards"
+    val offerWord = if (offerCount == 1) "offer" else "offers"
+
+    var newName by remember(sourceAccountUi.account.id) {
+        mutableStateOf("${sourceAccountUi.account.name} (Copy)")
+    }
+    var keepLast4 by remember(sourceAccountUi.account.id) { mutableStateOf(false) }
+
+    fun submit() {
+        val clean = newName.trim()
+        if (clean.isEmpty()) return
+        onConfirm(clean, keepLast4)
+        onDismiss()
+    }
+
+    XSheet(
+        onDismiss = onDismiss,
+        title = "Copy account blueprint",
+        subtitle = "From ${sourceAccountUi.account.name} · $cardCount $cardWord, $offerCount $offerWord"
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text(
+                text = "Creates a new account with the same cards and offers, starting fresh with no redemption history, dates, or saved codes.",
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.mutedForeground
+            )
+            XInput(
+                value = newName,
+                onValueChange = { newName = it },
+                label = "New account name",
+                placeholder = "e.g. Account 2, Spouse, Business",
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { submit() }),
+                modifier = Modifier.testTag("reward_duplicate_account_name_input")
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                    Text(
+                        text = "Keep card last 4 digits",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.foreground
+                    )
+                    Text(
+                        text = "Off by default since the new account usually has different card numbers",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.mutedForeground
+                    )
+                }
+                XSwitch(
+                    checked = keepLast4,
+                    onCheckedChange = { keepLast4 = it },
+                    modifier = Modifier.testTag("reward_duplicate_keep_last4_switch")
+                )
+            }
+            XButton(
+                onClick = { submit() },
+                enabled = newName.isNotBlank(),
+                modifier = Modifier.fillMaxWidth().testTag("reward_duplicate_account_confirm_button")
+            ) {
+                Text("Create copy")
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
 fun AddEditRewardCardSheet(
     editing: RewardCardEntity?,
     accounts: List<RewardAccountEntity>,

@@ -1,7 +1,14 @@
 package com.example.rewards
 
+import androidx.room.withTransaction
 import com.example.data.local.XTrackDatabase
 import kotlinx.coroutines.flow.Flow
+
+data class BlueprintCopyResult(
+    val accountId: Long,
+    val cardsCopied: Int,
+    val offersCopied: Int
+)
 
 class RewardRepository(
     private val db: XTrackDatabase,
@@ -24,6 +31,68 @@ class RewardRepository(
             dao.updateAccount(account.copy(name = account.name.trim()))
             account.id
         }
+    }
+
+    /**
+     * Copies an account's blueprint (all its cards and their recurring offers) into a brand-new account.
+     * Intentionally omits all redemptions, redeemed dates, and encrypted coupon codes.
+     */
+    suspend fun duplicateAccountBlueprint(
+        sourceAccountId: Long,
+        newAccountName: String,
+        keepLast4: Boolean = false
+    ): BlueprintCopyResult {
+        val cleanName = newAccountName.trim()
+        val result = db.withTransaction {
+            val existing = dao.getAccounts()
+            val nextOrder = (existing.maxOfOrNull { it.sortOrder } ?: -1) + 1
+            val newAccountId = dao.insertAccount(
+                RewardAccountEntity(
+                    name = cleanName,
+                    sortOrder = nextOrder
+                )
+            )
+            val sourceCards = dao.getCardsForAccount(sourceAccountId)
+            var cardsCopied = 0
+            var offersCopied = 0
+            sourceCards.forEach { card ->
+                val newCardId = dao.insertCard(
+                    RewardCardEntity(
+                        id = 0L,
+                        accountId = newAccountId,
+                        name = card.name,
+                        type = card.type,
+                        last4 = if (keepLast4) card.last4 else null
+                    )
+                )
+                cardsCopied++
+                val sourceOffers = dao.getOffersForCard(card.id)
+                sourceOffers.forEach { offer ->
+                    dao.insertOffer(
+                        RewardOfferEntity(
+                            id = 0L,
+                            cardId = newCardId,
+                            title = offer.title,
+                            frequency = offer.frequency,
+                            customIntervalMonths = offer.customIntervalMonths,
+                            cycleBasis = offer.cycleBasis,
+                            anchorDate = offer.anchorDate,
+                            valueInr = offer.valueInr,
+                            notes = offer.notes,
+                            isActive = offer.isActive
+                        )
+                    )
+                    offersCopied++
+                }
+            }
+            BlueprintCopyResult(
+                accountId = newAccountId,
+                cardsCopied = cardsCopied,
+                offersCopied = offersCopied
+            )
+        }
+        alarmHelper.rescheduleAll(db)
+        return result
     }
 
     /** Moves an account up (delta = -1) or down (delta = +1) in sortOrder. */

@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Alarm
+import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.CloudDone
 import androidx.compose.material.icons.outlined.DeleteOutline
@@ -90,8 +91,10 @@ import com.example.ui.components.XSeparator
 import com.example.ui.components.XSheet
 import com.example.ui.components.XSwitch
 import com.example.ui.components.XTimePickerSheet
+import com.example.ui.theme.AppFont
 import com.example.ui.theme.ThemeMode
 import com.example.ui.theme.XTheme
+import com.example.ui.theme.fontFamilyFor
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -100,6 +103,7 @@ fun SettingsScreen(
     hasNotificationPermission: Boolean,
     canScheduleExactAlarms: Boolean,
     onSetThemeMode: (ThemeMode) -> Unit,
+    onSetAppFont: (AppFont) -> Unit,
     onSetAppLockEnabled: (Boolean) -> Unit,
     onSetLockTimeout: (LockTimeout) -> Unit,
     onSetReminderTime: (String) -> Unit,
@@ -195,7 +199,7 @@ fun SettingsScreen(
             Text("Settings", style = MaterialTheme.typography.titleLarge, color = colors.foreground)
         }
 
-        // Appearance
+        // Appearance (Theme & Font)
         item {
             XCard {
                 Text("Appearance", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold), color = colors.foreground)
@@ -212,6 +216,76 @@ fun SettingsScreen(
                     onSelect = { onSetThemeMode(ThemeMode.entries[it]) },
                     modifier = Modifier.fillMaxWidth().testTag("settings_theme_selector")
                 )
+
+                Spacer(Modifier.height(14.dp))
+                XSeparator()
+                Spacer(Modifier.height(12.dp))
+                Text(
+                    text = "Font style",
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = colors.foreground
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = "Active: ${state.prefs.appFont.label} · ${state.prefs.appFont.subtitle}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.mutedForeground
+                )
+                Spacer(Modifier.height(10.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    AppFont.entries.forEach { fontOption ->
+                        val selected = state.prefs.appFont == fontOption
+                        val previewFamily = remember(fontOption) { fontFamilyFor(fontOption) }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(
+                                    if (selected) colors.primary.copy(alpha = 0.14f)
+                                    else colors.secondary.copy(alpha = 0.55f)
+                                )
+                                .border(
+                                    width = 1.dp,
+                                    color = if (selected) colors.primary else colors.border,
+                                    shape = RoundedCornerShape(10.dp)
+                                )
+                                .clickable { onSetAppFont(fontOption) }
+                                .padding(horizontal = 12.dp, vertical = 10.dp)
+                                .testTag("settings_font_${fontOption.name.lowercase()}"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    text = fontOption.label,
+                                    style = MaterialTheme.typography.bodyMedium.copy(
+                                        fontFamily = previewFamily,
+                                        fontWeight = FontWeight.SemiBold
+                                    ),
+                                    color = colors.foreground
+                                )
+                                Text(
+                                    text = fontOption.sample,
+                                    style = MaterialTheme.typography.bodySmall.copy(
+                                        fontFamily = previewFamily
+                                    ),
+                                    color = colors.mutedForeground
+                                )
+                            }
+                            if (selected) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Check,
+                                    contentDescription = "Selected",
+                                    tint = colors.primary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
 

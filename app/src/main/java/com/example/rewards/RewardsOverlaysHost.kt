@@ -28,6 +28,7 @@ class RewardsOverlayController {
     var editingRedemptionCode by mutableStateOf("")
 
     var detailOfferId by mutableStateOf<Long?>(null)
+    var duplicatingAccount by mutableStateOf<RewardAccountUi?>(null)
 
     var confirmDeleteAccount by mutableStateOf<RewardAccountEntity?>(null)
     var confirmDeleteCard by mutableStateOf<RewardCardEntity?>(null)
@@ -99,6 +100,20 @@ fun RewardsOverlaysHost(
                 }
             },
             onDismiss = { controller.showAccountSheet = false }
+        )
+    }
+
+    controller.duplicatingAccount?.let { sourceAccUi ->
+        DuplicateAccountBlueprintSheet(
+            sourceAccountUi = sourceAccUi,
+            onConfirm = { newName, keepLast4 ->
+                viewModel.duplicateAccountBlueprint(
+                    sourceAccountId = sourceAccUi.account.id,
+                    newName = newName,
+                    keepLast4 = keepLast4
+                )
+            },
+            onDismiss = { controller.duplicatingAccount = null }
         )
     }
 

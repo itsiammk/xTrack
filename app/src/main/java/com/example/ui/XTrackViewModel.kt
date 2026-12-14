@@ -831,6 +831,7 @@ class XTrackViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun setThemeMode(mode: ThemeMode) = viewModelScope.launch { prefsRepo.setThemeMode(mode) }
+    fun setAppFont(font: com.example.ui.theme.AppFont) = viewModelScope.launch { prefsRepo.setAppFont(font) }
     fun setAppLockEnabled(enabled: Boolean) = viewModelScope.launch { prefsRepo.setAppLockEnabled(enabled) }
     fun setLockTimeout(timeout: LockTimeout) = viewModelScope.launch { prefsRepo.setLockTimeout(timeout) }
     fun setDefaultReminderTime(time: String) = viewModelScope.launch { prefsRepo.setDefaultReminderTime(time) }
