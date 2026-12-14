@@ -497,23 +497,35 @@ class RewardsViewModel(application: Application) : AndroidViewModel(application)
 
     suspend fun extractCouponFromText(rawText: String): Result<ExtractedRewardCoupon> =
         withContext(Dispatchers.IO) {
-            if (!container.connectivity.checkOnlineNow()) {
-                return@withContext Result.failure(Exception("You are offline. Connect to extract coupon details."))
+            try {
+                if (!container.connectivity.checkOnlineNow()) {
+                    return@withContext Result.failure(Exception("You are offline. Connect to extract coupon details."))
+                }
+                aiAssistant.extractRewardCoupon(rawText = rawText, bitmap = null)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                Result.failure(Exception(t.localizedMessage ?: "Could not extract coupon details.", t))
             }
-            aiAssistant.extractRewardCoupon(rawText = rawText, bitmap = null)
         }
 
     suspend fun extractCouponFromImage(uri: Uri): Result<ExtractedRewardCoupon> =
         withContext(Dispatchers.IO) {
-            if (!container.connectivity.checkOnlineNow()) {
-                return@withContext Result.failure(Exception("You are offline. Connect to scan coupon screenshots."))
-            }
-            val bitmap = ImageUtils.decodeScaledBitmap(getApplication(), uri)
-                ?: return@withContext Result.failure(Exception("Could not read that image."))
             try {
-                aiAssistant.extractRewardCoupon(rawText = null, bitmap = bitmap)
-            } finally {
-                if (!bitmap.isRecycled) bitmap.recycle()
+                if (!container.connectivity.checkOnlineNow()) {
+                    return@withContext Result.failure(Exception("You are offline. Connect to scan coupon screenshots."))
+                }
+                val bitmap = ImageUtils.decodeScaledBitmap(getApplication(), uri)
+                    ?: return@withContext Result.failure(Exception("Could not read that image."))
+                try {
+                    aiAssistant.extractRewardCoupon(rawText = null, bitmap = bitmap)
+                } finally {
+                    if (!bitmap.isRecycled) bitmap.recycle()
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                Result.failure(Exception(t.localizedMessage ?: "Could not scan coupon screenshot.", t))
             }
         }
 

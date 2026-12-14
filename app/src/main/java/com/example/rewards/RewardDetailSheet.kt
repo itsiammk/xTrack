@@ -714,7 +714,8 @@ fun RewardOfferDetailSheet(
                                             revealedPlaintext = null
                                         },
                                         variant = XButtonVariant.Outline,
-                                        size = XButtonSize.Sm
+                                        size = XButtonSize.Sm,
+                                        modifier = Modifier.testTag("reward_hide_code_${redemption.id}")
                                     ) {
                                         Icon(Icons.Outlined.VisibilityOff, contentDescription = null, modifier = Modifier.size(15.dp))
                                         Text("Hide (${secondsRemaining}s)")
@@ -725,7 +726,8 @@ fun RewardOfferDetailSheet(
                                             onToast("Code copied (marked sensitive)")
                                         },
                                         variant = XButtonVariant.Secondary,
-                                        size = XButtonSize.Sm
+                                        size = XButtonSize.Sm,
+                                        modifier = Modifier.testTag("reward_copy_code_${redemption.id}")
                                     ) {
                                         Icon(Icons.Outlined.ContentCopy, contentDescription = null, modifier = Modifier.size(15.dp))
                                         Text("Copy")
@@ -757,21 +759,35 @@ fun RewardOfferDetailSheet(
                                         Text("Reveal")
                                     }
                                 }
-                                Spacer(Modifier.weight(1f))
+                            }
+
+                            Spacer(Modifier.height(10.dp))
+                            XSeparator()
+                            Spacer(Modifier.height(6.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
+                                    Text(
+                                        text = "Code status",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.mutedForeground
+                                    )
                                     XBadge(
                                         text = if (redemption.isCodeUsed) "Used" else "Not used",
                                         variant = if (redemption.isCodeUsed) XBadgeVariant.Outline else XBadgeVariant.Warning
                                     )
-                                    XSwitch(
-                                        checked = redemption.isCodeUsed,
-                                        onCheckedChange = { onToggleCodeUsed(redemption, it) },
-                                        modifier = Modifier.testTag("reward_code_used_switch_${redemption.id}")
-                                    )
                                 }
+                                XSwitch(
+                                    checked = redemption.isCodeUsed,
+                                    onCheckedChange = { onToggleCodeUsed(redemption, it) },
+                                    modifier = Modifier.testTag("reward_code_used_switch_${redemption.id}")
+                                )
                             }
                         }
                     }

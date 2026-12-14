@@ -17,6 +17,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowForward
@@ -43,6 +45,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import com.example.ai.AiQueryAnswer
@@ -132,6 +135,10 @@ fun AskYourDataSheet(
                     value = query,
                     onValueChange = { query = it },
                     placeholder = "e.g. How much did I spend on food this month?",
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                    keyboardActions = KeyboardActions(
+                        onSend = { if (query.isNotBlank() && !isLoading) onAsk(query) }
+                    ),
                     modifier = Modifier
                         .weight(1f)
                         .testTag("ask_ai_input")
@@ -203,7 +210,12 @@ fun AskYourDataSheet(
 
             // Answer card
             if (answer != null && !isLoading) {
-                XCard(contentPadding = 14.dp, modifier = Modifier.testTag("ask_ai_answer_card")) {
+                XCard(
+                    contentPadding = 14.dp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("ask_ai_answer_card")
+                ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)

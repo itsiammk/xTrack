@@ -67,6 +67,7 @@ import com.example.ui.components.XButtonSize
 import com.example.ui.components.XButtonVariant
 import com.example.ui.components.XCard
 import com.example.ui.components.XCheckbox
+import com.example.ui.components.XSeparator
 import com.example.ui.components.XSwitch
 import com.example.ui.theme.XTheme
 import kotlinx.coroutines.delay
@@ -306,25 +307,37 @@ fun UnusedCodeCard(
                     Text("Reveal")
                 }
             }
+        }
 
-            Spacer(Modifier.weight(1f))
+        Spacer(Modifier.height(10.dp))
+        XSeparator()
+        Spacer(Modifier.height(6.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text(
-                    text = "Used",
-                    style = MaterialTheme.typography.labelMedium,
+                    text = "Code status",
+                    style = MaterialTheme.typography.bodySmall,
                     color = colors.mutedForeground
                 )
-                XSwitch(
-                    checked = item.redemption.isCodeUsed,
-                    onCheckedChange = { used ->
-                        if (used) revealedPlaintext = null
-                        onToggleCodeUsed(item.redemption, used)
-                    }
+                XBadge(
+                    text = if (item.redemption.isCodeUsed) "Used" else "Not used",
+                    variant = if (item.redemption.isCodeUsed) XBadgeVariant.Outline else XBadgeVariant.Warning
                 )
             }
+            XSwitch(
+                checked = item.redemption.isCodeUsed,
+                onCheckedChange = { used ->
+                    if (used) revealedPlaintext = null
+                    onToggleCodeUsed(item.redemption, used)
+                }
+            )
         }
     }
 }

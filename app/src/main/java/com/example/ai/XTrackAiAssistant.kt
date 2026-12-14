@@ -11,6 +11,7 @@ import com.google.firebase.ai.ai
 import com.google.firebase.ai.type.Content
 import com.google.firebase.ai.type.QuotaExceededException
 import com.google.firebase.ai.type.RequestTimeoutException
+import com.google.firebase.ai.type.ResponseStoppedException
 import com.google.firebase.ai.type.Schema
 import com.google.firebase.ai.type.ServerException
 import com.google.firebase.ai.type.ThinkingLevel
@@ -29,6 +30,7 @@ import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.net.HttpURLConnection
+import java.net.SocketTimeoutException
 import java.net.URL
 import java.net.UnknownHostException
 
@@ -191,7 +193,7 @@ class XTrackAiAssistant(
                 temperature = 0.1f
                 responseMimeType = "application/json"
                 responseSchema = schema
-                maxOutputTokens = 2048
+                maxOutputTokens = 4096
                 thinkingConfig = thinkingConfig { thinkingLevel = level }
             },
             systemInstruction = content { text(systemText) }
@@ -258,8 +260,8 @@ Output JSON matching the schema.
             }
         }
         return runStructuredCall(
-            primary = couponPrimary,
-            fallback = couponFallback,
+            primaryProvider = { couponPrimary },
+            fallbackProvider = { couponFallback },
             systemText = couponSystem,
             promptText = prompt,
             bitmap = bitmap,
@@ -297,8 +299,8 @@ Output JSON matching the schema.
             appendLine(question.trim())
         }
         return runStructuredCall(
-            primary = qaPrimary,
-            fallback = qaFallback,
+            primaryProvider = { qaPrimary },
+            fallbackProvider = { qaFallback },
             systemText = qaSystem,
             promptText = prompt,
             bitmap = null,
@@ -337,8 +339,8 @@ Output JSON matching the schema.
             appendLine("Generate a crisp Monthly Money & Rewards Brief for $monthKey.")
         }
         return runStructuredCall(
-            primary = briefPrimary,
-            fallback = briefFallback,
+            primaryProvider = { briefPrimary },
+            fallbackProvider = { briefFallback },
             systemText = briefSystem,
             promptText = prompt,
             bitmap = null,
@@ -377,52 +379,61 @@ Output JSON matching the schema.
 
     // --- Execution & Failover ---
 
+    private class RestHttpException(val statusCode: Int, val detail: String) : Exception(detail)
+
     private suspend fun runStructuredCall(
-        primary: GenerativeModel,
-        fallback: GenerativeModel,
+        primaryProvider: () -> GenerativeModel,
+        fallbackProvider: () -> GenerativeModel,
         systemText: String,
         promptText: String,
         bitmap: Bitmap?,
         restSchema: JSONObject
     ): Result<String> {
-        val customKey = prefs.getCustomGeminiApiKey().trim()
+        val customKey = runCatching { prefs.getCustomGeminiApiKey().trim() }.getOrDefault("")
         if (customKey.isNotEmpty()) {
             return runCustomKeyRest(customKey, systemText, promptText, bitmap, restSchema)
         }
 
-        val inputContent = content {
-            if (bitmap != null) image(bitmap)
-            text(promptText)
-        }
-
         return try {
+            val inputContent = content {
+                if (bitmap != null) image(bitmap)
+                text(promptText)
+            }
+            val primary = primaryProvider()
             val out = try {
                 withTimeout(ASSIST_PRIMARY_TIMEOUT_MS) { streamText(primary, inputContent) }
             } catch (e: TimeoutCancellationException) {
                 currentCoroutineContext().ensureActive()
                 Log.w(ASSISTANT_TAG, "Primary assistant model timed out; falling back", e)
-                withTimeout(ASSIST_FALLBACK_TIMEOUT_MS) { streamText(fallback, inputContent) }
+                withTimeout(ASSIST_FALLBACK_TIMEOUT_MS) { streamText(fallbackProvider(), inputContent) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 if (!isTransient(e)) throw e
                 currentCoroutineContext().ensureActive()
                 Log.w(ASSISTANT_TAG, "Primary assistant transient error; falling back", e)
-                withTimeout(ASSIST_FALLBACK_TIMEOUT_MS) { streamText(fallback, inputContent) }
+                withTimeout(ASSIST_FALLBACK_TIMEOUT_MS) { streamText(fallbackProvider(), inputContent) }
             }
             if (out.isBlank()) Result.failure(IllegalStateException("AI returned an empty response."))
             else Result.success(out)
         } catch (e: CancellationException) {
             throw e
         } catch (e: TimeoutCancellationException) {
+            Log.e(ASSISTANT_TAG, "Assistant request timed out", e)
             Result.failure(Exception("AI timed out. Please try again."))
-        } catch (e: Exception) {
+        } catch (t: Throwable) {
+            Log.e(ASSISTANT_TAG, "Assistant request failed", t)
+            val msgLower = t.message.orEmpty().lowercase()
             val friendly = when {
-                e is QuotaExceededException -> "AI limit reached. Please try again later."
-                e is UnknownHostException || e is IOException -> "You appear to be offline."
-                else -> e.localizedMessage ?: "Couldn't reach AI right now."
+                t is QuotaExceededException || "quota" in msgLower || "429" in msgLower ->
+                    "AI limit reached. Please try again later or add your own Gemini key in Settings."
+                t is UnknownHostException || t is IOException ->
+                    "You appear to be offline."
+                "firebaseapp is not initialized" in msgLower ->
+                    "Built-in AI is unavailable in this build. Add your own Gemini API key in Settings → AI."
+                else -> t.localizedMessage ?: "Couldn't reach AI right now."
             }
-            Result.failure(Exception(friendly, e))
+            Result.failure(Exception(friendly, t))
         }
     }
 
@@ -435,11 +446,15 @@ Output JSON matching the schema.
     }
 
     private fun isTransient(e: Exception): Boolean {
-        if (e is RequestTimeoutException || e is QuotaExceededException) return true
+        if (e is RequestTimeoutException || e is QuotaExceededException || e is ResponseStoppedException) return true
         if (e is ServerException) {
             val msg = e.message.orEmpty().lowercase()
             if ("app check" in msg || "400" in msg || "401" in msg || "403" in msg) return false
-            return "429" in msg || "503" in msg || "504" in msg || "unavailable" in msg || "overloaded" in msg || "quota" in msg
+            return "429" in msg || "503" in msg || "504" in msg ||
+                "unavailable" in msg || "overloaded" in msg || "high demand" in msg ||
+                "resource exhausted" in msg || "resource_exhausted" in msg ||
+                "quota" in msg || "rate limit" in msg || "too many requests" in msg ||
+                "deadline exceeded" in msg
         }
         return false
     }
@@ -456,7 +471,7 @@ Output JSON matching the schema.
             "gemini-3.8-flash" to "LOW",
             "gemini-3.5-flash-lite" to "MINIMAL"
         )
-        var lastError: Exception? = null
+        var lastError: Throwable? = null
         for ((idx, spec) in attempts.withIndex()) {
             val (model, level) = spec
             try {
@@ -465,14 +480,43 @@ Output JSON matching the schema.
                     callRest(apiKey, model, level, systemText, promptText, bitmap, restSchema)
                 }
                 if (text.isNotBlank()) return Result.success(text)
+            } catch (e: TimeoutCancellationException) {
+                currentCoroutineContext().ensureActive()
+                lastError = e
+                Log.w(ASSISTANT_TAG, "Custom-key model $model timed out; trying fallback")
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
+            } catch (e: RestHttpException) {
                 lastError = e
-                if (e is UnknownHostException || e is IOException) break
+                val lower = e.detail.lowercase()
+                if (e.statusCode == 401 || e.statusCode == 403 ||
+                    "api key not valid" in lower || "api_key_invalid" in lower
+                ) {
+                    return Result.failure(Exception("Invalid Gemini API key. Check or remove it in Settings."))
+                }
+                val canFallback = idx < attempts.lastIndex &&
+                    (e.statusCode == 404 || e.statusCode == 429 || e.statusCode == 503 || e.statusCode == 504)
+                if (!canFallback) break
+                Log.w(ASSISTANT_TAG, "Custom-key model $model returned HTTP ${e.statusCode}; trying fallback")
+            } catch (t: Throwable) {
+                lastError = t
+                if (t is UnknownHostException || t is IOException) break
+                if (idx == attempts.lastIndex) break
             }
         }
-        return Result.failure(Exception(lastError?.localizedMessage ?: "Couldn't reach Gemini API right now."))
+        val err = lastError
+        Log.e(ASSISTANT_TAG, "Custom-key assistant failed", err)
+        val friendly = when (err) {
+            is TimeoutCancellationException, is SocketTimeoutException -> "AI request timed out. Please try again."
+            is UnknownHostException, is IOException -> "You appear to be offline."
+            is RestHttpException -> if (err.statusCode == 429) {
+                "Your Gemini API key quota was reached. Try again later."
+            } else {
+                err.detail.ifBlank { "Gemini API error (${err.statusCode})." }
+            }
+            else -> err?.localizedMessage ?: "Couldn't reach Gemini API right now."
+        }
+        return Result.failure(Exception(friendly, err))
     }
 
     private suspend fun callRest(
@@ -517,7 +561,7 @@ Output JSON matching the schema.
                     "generationConfig",
                     JSONObject().apply {
                         put("temperature", 0.1)
-                        put("maxOutputTokens", 2048)
+                        put("maxOutputTokens", 4096)
                         put("responseMimeType", "application/json")
                         put("responseSchema", restSchema)
                         put("thinkingConfig", JSONObject().put("thinkingLevel", thinkingLevel))
@@ -533,7 +577,7 @@ Output JSON matching the schema.
                 val errMsg = runCatching {
                     JSONObject(raw).optJSONObject("error")?.optString("message").orEmpty()
                 }.getOrDefault("")
-                throw IOException(errMsg.ifBlank { "HTTP $code" })
+                throw RestHttpException(code, errMsg.ifBlank { "HTTP $code" })
             }
             val root = JSONObject(raw)
             val candidates = root.optJSONArray("candidates") ?: return@withContext ""

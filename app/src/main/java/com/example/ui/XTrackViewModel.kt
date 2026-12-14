@@ -44,7 +44,9 @@ import com.example.data.prefs.UserPrefs
 import com.example.domain.ExecutionUndoBatch
 import com.example.domain.util.DateUtils
 import com.example.ui.theme.ThemeMode
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -158,6 +160,7 @@ class XTrackViewModel(application: Application) : AndroidViewModel(application) 
     val events: SharedFlow<UiEvent> = _events.asSharedFlow()
 
     private var lastUndoBatch: ExecutionUndoBatch? = null
+    private var askDataJob: Job? = null
     private var lastTodayNotifSignature: String? = null
 
     init {
@@ -348,6 +351,11 @@ class XTrackViewModel(application: Application) : AndroidViewModel(application) 
                     }
                     emitToast(msg)
                 }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                Log.e(TAG, "Composer parse failed unexpectedly", t)
+                emitToast(t.localizedMessage ?: "Saved in Inbox. Tap Inbox to retry or file manually.")
             } finally {
                 _uiState.update { it.copy(isParsingInForeground = false) }
             }
@@ -383,6 +391,11 @@ class XTrackViewModel(application: Application) : AndroidViewModel(application) 
                     val detail = pipeline.lastParseErrorMessage?.takeIf { it.isNotBlank() }
                     emitToast(detail ?: "Couldn't extract details from that image.")
                 }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                Log.e(TAG, "Receipt image scan failed unexpectedly", t)
+                emitToast(t.localizedMessage ?: "Couldn't scan that image right now.")
             } finally {
                 _uiState.update { it.copy(isParsingInForeground = false) }
             }
@@ -1062,6 +1075,8 @@ class XTrackViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun closeAskDataSheet() {
+        askDataJob?.cancel()
+        askDataJob = null
         _uiState.update {
             it.copy(
                 showAskDataSheet = false,
@@ -1079,82 +1094,107 @@ class XTrackViewModel(application: Application) : AndroidViewModel(application) 
     fun askYourData(question: String) {
         val clean = question.trim()
         if (clean.isEmpty()) return
-        viewModelScope.launch {
-            if (!container.connectivity.checkOnlineNow()) {
-                _uiState.update {
-                    it.copy(
-                        askDataLoading = false,
-                        askDataError = "You are offline. Connect to the internet to ask AI about your data."
-                    )
-                }
-                return@launch
-            }
-            _uiState.update {
-                it.copy(
-                    askDataInitialQuery = clean,
-                    askDataLoading = true,
-                    askDataError = null
-                )
-            }
-            val result = withContext(Dispatchers.IO) {
-                val snapshot = LocalDataSnapshotBuilder.buildSnapshotJson(container.db)
-                container.aiAssistant.askYourData(clean, snapshot)
-            }
-            result.fold(
-                onSuccess = { answer ->
-                    _uiState.update {
-                        it.copy(askDataLoading = false, askDataAnswer = answer, askDataError = null)
-                    }
-                },
-                onFailure = { err ->
+        askDataJob?.cancel()
+        askDataJob = viewModelScope.launch {
+            try {
+                if (!container.connectivity.checkOnlineNow()) {
                     _uiState.update {
                         it.copy(
                             askDataLoading = false,
-                            askDataError = err.localizedMessage ?: "Couldn't answer right now."
+                            askDataError = "You are offline. Connect to the internet to ask AI about your data."
                         )
                     }
+                    return@launch
                 }
-            )
+                _uiState.update {
+                    it.copy(
+                        askDataInitialQuery = clean,
+                        askDataLoading = true,
+                        askDataError = null
+                    )
+                }
+                val result = withContext(Dispatchers.IO) {
+                    val snapshot = LocalDataSnapshotBuilder.buildSnapshotJson(container.db)
+                    container.aiAssistant.askYourData(clean, snapshot)
+                }
+                result.fold(
+                    onSuccess = { answer ->
+                        _uiState.update {
+                            it.copy(askDataLoading = false, askDataAnswer = answer, askDataError = null)
+                        }
+                    },
+                    onFailure = { err ->
+                        _uiState.update {
+                            it.copy(
+                                askDataLoading = false,
+                                askDataError = err.localizedMessage ?: "Couldn't answer right now."
+                            )
+                        }
+                    }
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                Log.e(TAG, "Ask Your Data failed unexpectedly", t)
+                _uiState.update {
+                    it.copy(
+                        askDataLoading = false,
+                        askDataError = t.localizedMessage ?: "Something went wrong while checking your data."
+                    )
+                }
+            }
         }
     }
 
     fun refreshMonthlyBrief() {
         viewModelScope.launch {
-            if (!container.connectivity.checkOnlineNow()) {
+            try {
+                if (!container.connectivity.checkOnlineNow()) {
+                    _uiState.update {
+                        it.copy(
+                            isGeneratingBrief = false,
+                            monthlyBriefError = "You are offline. Connect to refresh your brief."
+                        )
+                    }
+                    return@launch
+                }
+                _uiState.update { it.copy(isGeneratingBrief = true, monthlyBriefError = null) }
+                val monthKey = DateUtils.formatMonthKey(DateUtils.todayEpochDay())
+                val result = withContext(Dispatchers.IO) {
+                    val snapshot = LocalDataSnapshotBuilder.buildSnapshotJson(container.db)
+                    container.aiAssistant.generateMonthlyBrief(monthKey, snapshot)
+                }
+                result.fold(
+                    onSuccess = { brief ->
+                        prefsRepo.saveMonthlyBriefCacheJson(brief.toJson())
+                        _uiState.update {
+                            it.copy(
+                                isGeneratingBrief = false,
+                                monthlyBrief = brief,
+                                monthlyBriefError = null
+                            )
+                        }
+                    },
+                    onFailure = { err ->
+                        _uiState.update {
+                            it.copy(
+                                isGeneratingBrief = false,
+                                monthlyBriefError = err.localizedMessage ?: "Couldn't generate brief right now."
+                            )
+                        }
+                    }
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                Log.e(TAG, "Monthly brief generation failed unexpectedly", t)
                 _uiState.update {
                     it.copy(
                         isGeneratingBrief = false,
-                        monthlyBriefError = "You are offline. Connect to refresh your brief."
+                        monthlyBriefError = t.localizedMessage ?: "Something went wrong while generating your brief."
                     )
                 }
-                return@launch
             }
-            _uiState.update { it.copy(isGeneratingBrief = true, monthlyBriefError = null) }
-            val monthKey = DateUtils.formatMonthKey(DateUtils.todayEpochDay())
-            val result = withContext(Dispatchers.IO) {
-                val snapshot = LocalDataSnapshotBuilder.buildSnapshotJson(container.db)
-                container.aiAssistant.generateMonthlyBrief(monthKey, snapshot)
-            }
-            result.fold(
-                onSuccess = { brief ->
-                    prefsRepo.saveMonthlyBriefCacheJson(brief.toJson())
-                    _uiState.update {
-                        it.copy(
-                            isGeneratingBrief = false,
-                            monthlyBrief = brief,
-                            monthlyBriefError = null
-                        )
-                    }
-                },
-                onFailure = { err ->
-                    _uiState.update {
-                        it.copy(
-                            isGeneratingBrief = false,
-                            monthlyBriefError = err.localizedMessage ?: "Couldn't generate brief right now."
-                        )
-                    }
-                }
-            )
         }
     }
 
