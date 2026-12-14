@@ -40,12 +40,18 @@ data class UserPrefs(
     val budgetAlertsEnabled: Boolean = true,
     val lastBackupAtMillis: Long = 0L,
     val customGeminiApiKey: String = "",
+    val hasCustomGeminiApiKey: Boolean = false,
+    val customGeminiApiKeyMask: String = "",
     val permissionsPromptShown: Boolean = false,
     val timeZoneMode: AppTimeZoneMode = AppTimeZoneMode.LOCAL,
-    val repeatPendingAlertsEnabled: Boolean = true
+    val repeatPendingAlertsEnabled: Boolean = true,
+    val aiQuickSaveEnabled: Boolean = false,
+    val aiHybridLocalEnabled: Boolean = true
 )
 
 class PreferencesRepository(private val context: Context) {
+    private val aiKeyVault = com.example.ai.AiKeyVault(context)
+
     private object Keys {
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val APP_FONT = stringPreferencesKey("app_font")
@@ -57,14 +63,26 @@ class PreferencesRepository(private val context: Context) {
         val BUDGET_ALERTS_ENABLED = booleanPreferencesKey("budget_alerts_enabled")
         val LAST_BACKUP_MILLIS = longPreferencesKey("last_backup_millis")
         val USER_HABITS_JSON = stringPreferencesKey("ai_user_habits_json")
-        val CUSTOM_GEMINI_API_KEY = stringPreferencesKey("custom_gemini_api_key")
+        val CUSTOM_GEMINI_API_KEY = stringPreferencesKey("custom_gemini_api_key") // Legacy plaintext key; migrated on read
+        val CUSTOM_GEMINI_KEY_MASK = stringPreferencesKey("custom_gemini_key_mask")
         val PERMISSIONS_PROMPT_SHOWN = booleanPreferencesKey("permissions_prompt_shown")
         val TIME_ZONE_MODE = stringPreferencesKey("time_zone_mode")
         val REPEAT_PENDING_ALERTS = booleanPreferencesKey("repeat_pending_alerts")
+        val AI_QUICK_SAVE_ENABLED = booleanPreferencesKey("ai_quick_save_enabled")
+        val AI_HYBRID_LOCAL_ENABLED = booleanPreferencesKey("ai_hybrid_local_enabled")
+        val MONTHLY_BRIEF_CACHE_JSON = stringPreferencesKey("ai_monthly_brief_cache_json")
         val BUDGET_NOTIFIED_PREFIX = "budget_notified_"
     }
 
     val prefsFlow: Flow<UserPrefs> = context.xTrackDataStore.data.map { prefs ->
+        val legacyPlain = prefs[Keys.CUSTOM_GEMINI_API_KEY].orEmpty().trim()
+        val vaultHasKey = aiKeyVault.hasApiKey()
+        val hasKey = vaultHasKey || legacyPlain.isNotEmpty()
+        val mask = prefs[Keys.CUSTOM_GEMINI_KEY_MASK].orEmpty().ifBlank {
+            if (legacyPlain.isNotEmpty()) "••••${legacyPlain.takeLast(4)}"
+            else if (vaultHasKey) "••••"
+            else ""
+        }
         UserPrefs(
             themeMode = runCatching { ThemeMode.valueOf(prefs[Keys.THEME_MODE] ?: "SYSTEM") }
                 .getOrDefault(ThemeMode.SYSTEM),
@@ -78,11 +96,15 @@ class PreferencesRepository(private val context: Context) {
             defaultNotifyDayBefore = prefs[Keys.DEFAULT_NOTIFY_DAY_BEFORE] ?: true,
             budgetAlertsEnabled = prefs[Keys.BUDGET_ALERTS_ENABLED] ?: true,
             lastBackupAtMillis = prefs[Keys.LAST_BACKUP_MILLIS] ?: 0L,
-            customGeminiApiKey = prefs[Keys.CUSTOM_GEMINI_API_KEY].orEmpty(),
+            customGeminiApiKey = if (hasKey) mask else "",
+            hasCustomGeminiApiKey = hasKey,
+            customGeminiApiKeyMask = mask,
             permissionsPromptShown = prefs[Keys.PERMISSIONS_PROMPT_SHOWN] ?: false,
             timeZoneMode = runCatching { AppTimeZoneMode.valueOf(prefs[Keys.TIME_ZONE_MODE] ?: "LOCAL") }
                 .getOrDefault(AppTimeZoneMode.LOCAL),
-            repeatPendingAlertsEnabled = prefs[Keys.REPEAT_PENDING_ALERTS] ?: true
+            repeatPendingAlertsEnabled = prefs[Keys.REPEAT_PENDING_ALERTS] ?: true,
+            aiQuickSaveEnabled = prefs[Keys.AI_QUICK_SAVE_ENABLED] ?: false,
+            aiHybridLocalEnabled = prefs[Keys.AI_HYBRID_LOCAL_ENABLED] ?: true
         )
     }
 
@@ -132,6 +154,14 @@ class PreferencesRepository(private val context: Context) {
         context.xTrackDataStore.edit { it[Keys.REPEAT_PENDING_ALERTS] = enabled }
     }
 
+    suspend fun setAiQuickSaveEnabled(enabled: Boolean) {
+        context.xTrackDataStore.edit { it[Keys.AI_QUICK_SAVE_ENABLED] = enabled }
+    }
+
+    suspend fun setAiHybridLocalEnabled(enabled: Boolean) {
+        context.xTrackDataStore.edit { it[Keys.AI_HYBRID_LOCAL_ENABLED] = enabled }
+    }
+
     /** Tracks highest budget alert threshold (0, 80, 100) notified for categoryId in YYYY-MM. */
     suspend fun getBudgetNotifiedLevel(categoryId: Long, monthKey: String): Int {
         val key = intPreferencesKey("${Keys.BUDGET_NOTIFIED_PREFIX}${categoryId}_$monthKey")
@@ -152,16 +182,56 @@ class PreferencesRepository(private val context: Context) {
         context.xTrackDataStore.edit { it[Keys.USER_HABITS_JSON] = habits.toJsonString() }
     }
 
+    /**
+     * Returns the decrypted custom Gemini API key from Android Keystore.
+     * Transparently migrates any legacy plaintext key stored in DataStore into the encrypted vault.
+     */
     suspend fun getCustomGeminiApiKey(): String {
-        return context.xTrackDataStore.data.first()[Keys.CUSTOM_GEMINI_API_KEY].orEmpty().trim()
+        val vaulted = aiKeyVault.readApiKey()
+        if (vaulted.isNotEmpty()) return vaulted
+
+        val legacyPlain = context.xTrackDataStore.data.first()[Keys.CUSTOM_GEMINI_API_KEY].orEmpty().trim()
+        if (legacyPlain.isNotEmpty()) {
+            if (aiKeyVault.storeApiKey(legacyPlain)) {
+                val mask = "••••${legacyPlain.takeLast(4)}"
+                context.xTrackDataStore.edit {
+                    it.remove(Keys.CUSTOM_GEMINI_API_KEY)
+                    it[Keys.CUSTOM_GEMINI_KEY_MASK] = mask
+                }
+            }
+            return legacyPlain
+        }
+        return ""
     }
 
     suspend fun setCustomGeminiApiKey(apiKey: String) {
         val clean = apiKey.trim()
-        context.xTrackDataStore.edit {
-            if (clean.isEmpty()) it.remove(Keys.CUSTOM_GEMINI_API_KEY)
-            else it[Keys.CUSTOM_GEMINI_API_KEY] = clean
+        if (clean.isEmpty()) {
+            aiKeyVault.deleteApiKey()
+            context.xTrackDataStore.edit {
+                it.remove(Keys.CUSTOM_GEMINI_API_KEY)
+                it.remove(Keys.CUSTOM_GEMINI_KEY_MASK)
+            }
+        } else {
+            val stored = aiKeyVault.storeApiKey(clean)
+            val mask = "••••${clean.takeLast(4)}"
+            context.xTrackDataStore.edit {
+                if (stored) {
+                    it.remove(Keys.CUSTOM_GEMINI_API_KEY)
+                } else {
+                    it[Keys.CUSTOM_GEMINI_API_KEY] = clean
+                }
+                it[Keys.CUSTOM_GEMINI_KEY_MASK] = mask
+            }
         }
+    }
+
+    suspend fun getMonthlyBriefCacheJson(): String? {
+        return context.xTrackDataStore.data.first()[Keys.MONTHLY_BRIEF_CACHE_JSON]
+    }
+
+    suspend fun saveMonthlyBriefCacheJson(json: String) {
+        context.xTrackDataStore.edit { it[Keys.MONTHLY_BRIEF_CACHE_JSON] = json }
     }
 
     suspend fun setPermissionsPromptShown(shown: Boolean) {

@@ -1,5 +1,7 @@
 package com.example.ai
 
+import android.graphics.Bitmap
+
 data class ContextAccount(
     val name: String,
     val type: String
@@ -27,6 +29,14 @@ data class ContextRecentEntry(
     val date: String
 )
 
+data class ContextRewardOffer(
+    val offerId: Long,
+    val accountName: String,
+    val cardName: String,
+    val title: String,
+    val valueInr: Long?
+)
+
 data class ParseInput(
     val text: String,
     val todayIsoDate: String,
@@ -37,7 +47,8 @@ data class ParseInput(
     val categories: List<ContextCategory>,
     val people: List<ContextPerson>,
     val habits: UserHabits,
-    val last5Confirmed: List<ContextRecentEntry>
+    val last5Confirmed: List<ContextRecentEntry>,
+    val rewardOffers: List<ContextRewardOffer> = emptyList()
 )
 
 sealed interface ParseResult {
@@ -53,9 +64,16 @@ sealed interface ParseResult {
     ) : ParseResult
 }
 
+data class ApiKeyTestResult(
+    val success: Boolean,
+    val message: String
+)
+
 /**
  * Replaceable AI parser abstraction. App logic never depends on Gemini directly.
  */
 interface CommandParser {
     suspend fun parse(input: ParseInput): ParseResult
+    suspend fun parseImage(bitmap: Bitmap, input: ParseInput): ParseResult
+    suspend fun testConnection(overrideApiKey: String? = null): ApiKeyTestResult
 }

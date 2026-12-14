@@ -88,6 +88,9 @@ interface TransactionDao {
     @Query("SELECT * FROM transactions WHERE id = :id")
     suspend fun getById(id: Long): TransactionEntity?
 
+    @Query("SELECT * FROM transactions ORDER BY dateEpochDay DESC, createdAt DESC LIMIT :limit")
+    suspend fun getRecent(limit: Int): List<TransactionEntity>
+
     @Query("SELECT * FROM transactions ORDER BY createdAt DESC LIMIT 1")
     suspend fun getMostRecent(): TransactionEntity?
 
@@ -171,6 +174,9 @@ interface LedgerEntryDao {
 
     @Query("SELECT * FROM ledger_entries ORDER BY dateEpochDay DESC, createdAt DESC")
     suspend fun getAll(): List<LedgerEntryEntity>
+
+    @Query("SELECT * FROM ledger_entries ORDER BY dateEpochDay DESC, createdAt DESC LIMIT :limit")
+    suspend fun getRecent(limit: Int): List<LedgerEntryEntity>
 
     @Query("SELECT * FROM ledger_entries WHERE dateEpochDay BETWEEN :startDay AND :endDay ORDER BY dateEpochDay DESC, createdAt DESC")
     suspend fun getInRange(startDay: Long, endDay: Long): List<LedgerEntryEntity>
@@ -315,6 +321,9 @@ interface InboxDao {
 
     @Query("SELECT * FROM inbox_items WHERE status = 'UNPARSED' ORDER BY createdAt ASC")
     suspend fun getUnparsed(): List<InboxItemEntity>
+
+    @Query("UPDATE inbox_items SET status = 'UNPARSED', updatedAt = :nowMillis WHERE status = 'PARSING' AND updatedAt < :staleBeforeMillis")
+    suspend fun resetStaleParsing(staleBeforeMillis: Long, nowMillis: Long): Int
 
     @Query("SELECT * FROM inbox_items WHERE id = :id")
     suspend fun getById(id: Long): InboxItemEntity?

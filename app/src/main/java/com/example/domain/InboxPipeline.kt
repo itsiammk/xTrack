@@ -1,6 +1,7 @@
 package com.example.domain
 
 import android.content.Context
+import android.graphics.Bitmap
 import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
@@ -19,6 +20,7 @@ import com.example.ai.ContextAccount
 import com.example.ai.ContextCategory
 import com.example.ai.ContextPerson
 import com.example.ai.ContextRecentEntry
+import com.example.ai.ContextRewardOffer
 import com.example.ai.ParseInput
 import com.example.ai.ParseResult
 import com.example.ai.ProposedCommand
@@ -36,8 +38,8 @@ import com.example.platform.NotificationHelper
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
-import java.util.TimeZone
 import java.util.concurrent.TimeUnit
+import kotlin.math.abs
 
 class InboxPipeline(
     private val context: Context,
@@ -50,6 +52,7 @@ class InboxPipeline(
     @Volatile
     var lastParseErrorMessage: String? = null
         private set
+
     /**
      * INBOX FIRST: saves raw input as UNPARSED immediately before any AI call.
      */
@@ -73,30 +76,10 @@ class InboxPipeline(
     }
 
     /**
-     * Runs CommandParser on a single InboxItem, updating its state machine safely.
-     * Never throws; returns the updated InboxItemEntity.
+     * Builds a bounded, privacy-safe ParseInput (top 50 people, last 5 recent entries via SQL LIMIT,
+     * and active reward offers metadata only — NEVER any coupon codes).
      */
-    suspend fun parseItem(itemId: Long): InboxItemEntity? {
-        val current = db.inboxDao().getById(itemId) ?: return null
-        if (!connectivity.checkOnlineNow()) {
-            val offline = current.copy(
-                status = InboxStatus.UNPARSED,
-                errorCode = ParseErrorCode.OFFLINE,
-                updatedAt = System.currentTimeMillis()
-            )
-            db.inboxDao().update(offline)
-            scheduleRetryWorker(isQuotaBackoff = false)
-            return offline
-        }
-
-        val parsing = current.copy(
-            status = InboxStatus.PARSING,
-            errorCode = null,
-            updatedAt = System.currentTimeMillis()
-        )
-        db.inboxDao().update(parsing)
-
-        // Sync and build CONTEXT in the active app timezone (Device Local or IST)
+    private suspend fun buildParseInput(rawText: String): ParseInput {
         val currentPrefs = prefs.getCurrent()
         DateUtils.setTimeZoneId(currentPrefs.timeZoneMode.zoneId)
         val appTz = DateUtils.appTimeZone()
@@ -125,18 +108,20 @@ class InboxPipeline(
             }
             personBalPaise[le.personId] = (personBalPaise[le.personId] ?: 0L) + delta
         }
-        val contextPeople = allPeople.map { p ->
-            ContextPerson(
-                name = p.name,
-                aliases = p.aliases,
-                balanceRupees = (personBalPaise[p.id] ?: 0L) / 100.0
-            )
-        }
+        val contextPeople = allPeople
+            .sortedByDescending { abs(personBalPaise[it.id] ?: 0L) }
+            .take(50)
+            .map { p ->
+                ContextPerson(
+                    name = p.name,
+                    aliases = p.aliases,
+                    balanceRupees = (personBalPaise[p.id] ?: 0L) / 100.0
+                )
+            }
 
         val habits = prefs.getHabits()
 
-        // Last 5 confirmed entries across transactions and ledger
-        val recentTx = db.transactionDao().getAll().take(5).map { tx ->
+        val recentTx = db.transactionDao().getRecent(5).map { tx ->
             tx.createdAt to ContextRecentEntry(
                 type = tx.type.lowercase(),
                 amountRupees = tx.amountPaise / 100.0,
@@ -148,7 +133,7 @@ class InboxPipeline(
                 date = DateUtils.formatIsoDate(tx.dateEpochDay)
             )
         }
-        val recentLedger = allLedger.take(5).map { le ->
+        val recentLedger = db.ledgerEntryDao().getRecent(5).map { le ->
             val kindName = when (le.kind) {
                 LedgerKind.LEND -> CommandType.LEND
                 LedgerKind.BORROW -> CommandType.BORROW
@@ -171,21 +156,98 @@ class InboxPipeline(
             .take(5)
             .map { it.second }
 
-        val result = parser.parse(
-            ParseInput(
-                text = current.rawText,
-                todayIsoDate = todayIso,
-                weekday = weekday,
-                currentTime24h = currentTime24h,
-                timezone = appTz.id,
-                accounts = activeAccounts,
-                categories = contextCategories,
-                people = contextPeople,
-                habits = habits,
-                last5Confirmed = last5Confirmed
+        val rewardAccounts = db.rewardDao().getAccounts().associateBy { it.id }
+        val rewardCards = db.rewardDao().getCards().associateBy { it.id }
+        val contextRewardOffers = db.rewardDao().getActiveOffers().take(40).mapNotNull { offer ->
+            val card = rewardCards[offer.cardId] ?: return@mapNotNull null
+            val accName = rewardAccounts[card.accountId]?.name ?: "Rewards"
+            ContextRewardOffer(
+                offerId = offer.id,
+                accountName = accName,
+                cardName = card.name,
+                title = offer.title,
+                valueInr = offer.valueInr
             )
-        )
+        }
 
+        return ParseInput(
+            text = rawText,
+            todayIsoDate = todayIso,
+            weekday = weekday,
+            currentTime24h = currentTime24h,
+            timezone = appTz.id,
+            accounts = activeAccounts,
+            categories = contextCategories,
+            people = contextPeople,
+            habits = habits,
+            last5Confirmed = last5Confirmed,
+            rewardOffers = contextRewardOffers
+        )
+    }
+
+    /**
+     * Runs CommandParser on a single InboxItem, updating its state machine safely.
+     * Never throws; returns the updated InboxItemEntity.
+     */
+    suspend fun parseItem(itemId: Long): InboxItemEntity? {
+        val current = db.inboxDao().getById(itemId) ?: return null
+        if (!connectivity.checkOnlineNow()) {
+            val offline = current.copy(
+                status = InboxStatus.UNPARSED,
+                errorCode = ParseErrorCode.OFFLINE,
+                updatedAt = System.currentTimeMillis()
+            )
+            db.inboxDao().update(offline)
+            scheduleRetryWorker(isQuotaBackoff = false)
+            return offline
+        }
+
+        val parsing = current.copy(
+            status = InboxStatus.PARSING,
+            errorCode = null,
+            updatedAt = System.currentTimeMillis()
+        )
+        db.inboxDao().update(parsing)
+
+        val parseInput = buildParseInput(current.rawText)
+        val result = parser.parse(parseInput)
+        return applyParseResult(current, parsing, result)
+    }
+
+    /**
+     * Runs multimodal vision parsing on an attached receipt, bill, UPI screenshot, or voucher image.
+     */
+    suspend fun parseImageItem(itemId: Long, bitmap: Bitmap): InboxItemEntity? {
+        val current = db.inboxDao().getById(itemId) ?: return null
+        if (!connectivity.checkOnlineNow()) {
+            val offline = current.copy(
+                status = InboxStatus.FAILED,
+                errorCode = ParseErrorCode.OFFLINE,
+                updatedAt = System.currentTimeMillis()
+            )
+            db.inboxDao().update(offline)
+            lastParseErrorMessage = "You are offline. Connect to the internet to scan receipts."
+            return offline
+        }
+
+        val parsing = current.copy(
+            status = InboxStatus.PARSING,
+            errorCode = null,
+            updatedAt = System.currentTimeMillis()
+        )
+        db.inboxDao().update(parsing)
+
+        val parseInput = buildParseInput(current.rawText)
+        val result = parser.parseImage(bitmap, parseInput)
+        return applyParseResult(current, parsing, result, allowBackgroundRetry = false)
+    }
+
+    private suspend fun applyParseResult(
+        original: InboxItemEntity,
+        parsing: InboxItemEntity,
+        result: ParseResult,
+        allowBackgroundRetry: Boolean = true
+    ): InboxItemEntity {
         return when (result) {
             is ParseResult.Success -> {
                 lastParseErrorMessage = null
@@ -201,8 +263,8 @@ class InboxPipeline(
 
             is ParseResult.Failure -> {
                 lastParseErrorMessage = result.message
-                val nextAttempts = current.attempts + 1
-                val newStatus = if (nextAttempts >= 5) InboxStatus.FAILED else InboxStatus.UNPARSED
+                val nextAttempts = original.attempts + 1
+                val newStatus = if (!allowBackgroundRetry || nextAttempts >= 5) InboxStatus.FAILED else InboxStatus.UNPARSED
                 val failed = parsing.copy(
                     status = newStatus,
                     errorCode = result.code,
@@ -210,7 +272,7 @@ class InboxPipeline(
                     updatedAt = System.currentTimeMillis()
                 )
                 db.inboxDao().update(failed)
-                if (newStatus == InboxStatus.UNPARSED && result.retryable) {
+                if (allowBackgroundRetry && newStatus == InboxStatus.UNPARSED && result.retryable) {
                     scheduleRetryWorker(isQuotaBackoff = result.code == ParseErrorCode.QUOTA)
                 }
                 failed
@@ -218,8 +280,10 @@ class InboxPipeline(
         }
     }
 
-    /** Retries all UNPARSED waiting items. Returns number of items that became READY_TO_REVIEW. */
+    /** Retries all UNPARSED waiting items (first recovering any stale PARSING items). Returns ready count. */
     suspend fun retryAllWaiting(fromBackground: Boolean): Int {
+        val now = System.currentTimeMillis()
+        db.inboxDao().resetStaleParsing(staleBeforeMillis = now - 120_000L, nowMillis = now)
         if (!connectivity.checkOnlineNow()) return 0
         val waiting = db.inboxDao().getUnparsed()
         var readyCount = 0

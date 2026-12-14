@@ -147,6 +147,8 @@ fun RewardsOverlaysHost(
     controller.redeemingOffer?.let { offerUi ->
         RedeemOfferSheet(
             offerUi = offerUi,
+            onExtractFromText = { raw -> viewModel.extractCouponFromText(raw) },
+            onExtractFromImage = { uri -> viewModel.extractCouponFromImage(uri) },
             onSave = { redeemedOn, valueInr, code, used, expiry ->
                 viewModel.redeemOffer(
                     offerUi = offerUi,
@@ -168,6 +170,8 @@ fun RewardsOverlaysHost(
             offerUi = editOfferUi,
             editingRedemption = editRedemption,
             initialDecryptedCode = controller.editingRedemptionCode,
+            onExtractFromText = { raw -> viewModel.extractCouponFromText(raw) },
+            onExtractFromImage = { uri -> viewModel.extractCouponFromImage(uri) },
             onSave = { redeemedOn, valueInr, code, used, expiry ->
                 viewModel.updateRedemption(
                     redemption = editRedemption.copy(

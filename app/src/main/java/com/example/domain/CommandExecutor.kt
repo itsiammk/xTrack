@@ -25,6 +25,10 @@ import com.example.data.local.XTrackDatabase
 import com.example.data.prefs.PreferencesRepository
 import com.example.domain.util.DateUtils
 import com.example.domain.util.MoneyUtils
+import com.example.rewards.RewardCycleCalculator
+import com.example.rewards.RewardOfferEntity
+import com.example.rewards.RewardRedemptionEntity
+import com.example.rewards.RewardRepository
 
 data class ExecutionUndoBatch(
     val count: Int,
@@ -36,6 +40,8 @@ data class ExecutionUndoBatch(
     val createdReminderIds: List<Long> = emptyList(),
     val createdPersonIds: List<Long> = emptyList(),
     val createdCategoryIds: List<Long> = emptyList(),
+    val createdRewardRedemptions: List<RewardRedemptionEntity> = emptyList(),
+    val overwrittenRewardRedemptions: List<RewardRedemptionEntity> = emptyList(),
     val previousEditedTransaction: TransactionEntity? = null,
     val deletedLastTransaction: Pair<TransactionEntity, List<ExpenseItemEntity>>? = null,
     val previousInboxItem: InboxItemEntity? = null,
@@ -45,7 +51,8 @@ data class ExecutionUndoBatch(
 
 class CommandExecutor(
     private val db: XTrackDatabase,
-    private val prefs: PreferencesRepository
+    private val prefs: PreferencesRepository,
+    private val rewardRepository: RewardRepository? = null
 ) {
 
     /**
@@ -57,6 +64,8 @@ class CommandExecutor(
         val accounts = db.accountDao().getAll().filter { !it.archived }
         val categories = db.categoryDao().getAll()
         val people = db.personDao().getAll()
+        val rewardCards = db.rewardDao().getCards().associateBy { it.id }
+        val rewardOffers = db.rewardDao().getActiveOffers()
         val twoMinutesAgo = System.currentTimeMillis() - 120_000L
 
         return commands.map { rawCmd ->
@@ -259,7 +268,53 @@ class CommandExecutor(
                 false
             }
 
+            var resolvedRewardOfferId = cmd.rewardOfferId
+            var resolvedRewardOfferTitle = cmd.rewardOfferTitle
+            var resolvedRewardCardName = cmd.rewardCardName
+            var resolvedAmountPaise = cmd.amountPaise
+            if (cmd.type == CommandType.REWARD_REDEEM) {
+                val matchedOffer: RewardOfferEntity? = when {
+                    cmd.rewardOfferId != null -> rewardOffers.firstOrNull { it.id == cmd.rewardOfferId }
+                    else -> {
+                        val offerQuery = (cmd.rewardOfferTitle ?: cmd.title ?: cmd.note).orEmpty().trim().lowercase()
+                        val cardQuery = cmd.rewardCardName.orEmpty().trim().lowercase()
+                        rewardOffers.maxByOrNull { offer ->
+                            val cName = rewardCards[offer.cardId]?.name.orEmpty().lowercase()
+                            val oTitle = offer.title.lowercase()
+                            var score = 0
+                            if (offerQuery.isNotBlank()) {
+                                if (oTitle == offerQuery) score += 5
+                                else if (oTitle.contains(offerQuery) || offerQuery.contains(oTitle)) score += 3
+                            }
+                            if (cardQuery.isNotBlank()) {
+                                if (cName == cardQuery) score += 4
+                                else if (cName.contains(cardQuery) || cardQuery.contains(cName)) score += 2
+                            }
+                            score
+                        }?.takeIf { offer ->
+                            val cName = rewardCards[offer.cardId]?.name.orEmpty().lowercase()
+                            val oTitle = offer.title.lowercase()
+                            (offerQuery.isNotBlank() && (oTitle.contains(offerQuery) || offerQuery.contains(oTitle))) ||
+                                (cardQuery.isNotBlank() && (cName.contains(cardQuery) || cardQuery.contains(cName)))
+                        }
+                    }
+                }
+                if (matchedOffer != null) {
+                    resolvedRewardOfferId = matchedOffer.id
+                    resolvedRewardOfferTitle = matchedOffer.title
+                    resolvedRewardCardName = rewardCards[matchedOffer.cardId]?.name ?: cmd.rewardCardName
+                    if (resolvedAmountPaise == null && matchedOffer.valueInr != null && matchedOffer.valueInr > 0L) {
+                        resolvedAmountPaise = matchedOffer.valueInr * 100L
+                    }
+                    resolvedMissing = resolvedMissing.filterNot { it.equals("reward_offer", ignoreCase = true) }
+                }
+                if (resolvedDateEpoch == null) {
+                    resolvedDateEpoch = RewardCycleCalculator.todayEpochDay()
+                }
+            }
+
             cmd.copy(
+                amountPaise = resolvedAmountPaise,
                 accountId = resolvedAccount?.id,
                 accountName = resolvedAccount?.name ?: cmd.accountName,
                 toAccountId = resolvedToAccount?.id,
@@ -273,6 +328,9 @@ class CommandExecutor(
                 personIsNew = cmd.personIsNew || (!cmd.personName.isNullOrBlank() && uniquePerson == null),
                 dateEpochDay = resolvedDateEpoch,
                 note = resolvedNote,
+                rewardOfferId = resolvedRewardOfferId,
+                rewardOfferTitle = resolvedRewardOfferTitle,
+                rewardCardName = resolvedRewardCardName,
                 missingRequired = resolvedMissing,
                 possibleDuplicate = isDuplicate
             )
@@ -297,6 +355,9 @@ class CommandExecutor(
         val createdPersonIds = mutableListOf<Long>()
         val createdCategoryIds = mutableListOf<Long>()
         val createdReminders = mutableListOf<ReminderEntity>()
+        val createdRewardRedemptions = mutableListOf<RewardRedemptionEntity>()
+        val overwrittenRewardRedemptions = mutableListOf<RewardRedemptionEntity>()
+        val pendingRewardRedemptions = mutableListOf<Pair<RewardOfferEntity, ProposedCommand>>()
         val touchedExpenseCatIds = mutableSetOf<Long>()
         var previousEditedTx: TransactionEntity? = null
         var deletedLastTx: Pair<TransactionEntity, List<ExpenseItemEntity>>? = null
@@ -532,6 +593,13 @@ class CommandExecutor(
                         savedCount++
                     }
 
+                    CommandType.REWARD_REDEEM -> {
+                        val offerId = cmd.rewardOfferId ?: continue
+                        val offer = db.rewardDao().getOfferById(offerId) ?: continue
+                        pendingRewardRedemptions.add(offer to cmd)
+                        savedCount++
+                    }
+
                     CommandType.EDIT_LAST -> {
                         val latest = db.transactionDao().getMostRecent() ?: continue
                         if (cmd.editField.equals("delete", ignoreCase = true) ||
@@ -570,6 +638,28 @@ class CommandExecutor(
             }
         }
 
+        if (pendingRewardRedemptions.isNotEmpty() && rewardRepository != null) {
+            for ((offer, cmd) in pendingRewardRedemptions) {
+                val redeemedOn = cmd.dateEpochDay ?: RewardCycleCalculator.todayEpochDay()
+                val cycle = RewardCycleCalculator.currentCycle(offer, redeemedOn)
+                val existing = db.rewardDao().getRedemptionForCycle(offer.id, cycle.cycleKey)
+                if (existing != null) {
+                    overwrittenRewardRedemptions.add(existing)
+                }
+                val valueInr = cmd.amountPaise?.let { it / 100L } ?: offer.valueInr
+                val savedRedemption = rewardRepository.redeemOffer(
+                    offer = offer,
+                    cycleKey = cycle.cycleKey,
+                    redeemedOn = redeemedOn,
+                    valueInr = valueInr,
+                    plaintextCode = cmd.rewardCode?.takeIf { it.isNotBlank() },
+                    isCodeUsed = false,
+                    codeExpiry = cmd.rewardExpiryEpochDay
+                )
+                createdRewardRedemptions.add(savedRedemption)
+            }
+        }
+
         if (lastUsedAccountId != null) {
             prefs.setDefaultAccountId(lastUsedAccountId!!)
         }
@@ -584,6 +674,8 @@ class CommandExecutor(
             createdReminderIds = createdReminderIds,
             createdPersonIds = createdPersonIds,
             createdCategoryIds = createdCategoryIds,
+            createdRewardRedemptions = createdRewardRedemptions,
+            overwrittenRewardRedemptions = overwrittenRewardRedemptions,
             previousEditedTransaction = previousEditedTx,
             deletedLastTransaction = deletedLastTx,
             previousInboxItem = previousInbox,
@@ -615,6 +707,19 @@ class CommandExecutor(
             batch.createdCategoryIds.forEach { cid ->
                 db.categoryDao().getById(cid)?.let { db.categoryDao().delete(it) }
             }
+        }
+        if (batch.createdRewardRedemptions.isNotEmpty() || batch.overwrittenRewardRedemptions.isNotEmpty()) {
+            batch.createdRewardRedemptions.forEach { created ->
+                if (rewardRepository != null) {
+                    rewardRepository.deleteRedemption(created)
+                } else {
+                    db.rewardDao().deleteRedemptionById(created.id)
+                }
+            }
+            batch.overwrittenRewardRedemptions.forEach { old ->
+                db.rewardDao().upsertRedemption(old)
+            }
+            rewardRepository?.rescheduleAlarms()
         }
     }
 

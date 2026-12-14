@@ -5,6 +5,7 @@ import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.speech.RecognitionListener
@@ -12,6 +13,7 @@ import android.speech.RecognitionService
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
 import androidx.compose.foundation.background
@@ -39,9 +41,12 @@ import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.AddShoppingCart
 import androidx.compose.material.icons.outlined.ArrowDownward
 import androidx.compose.material.icons.outlined.ArrowUpward
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.CardGiftcard
 import androidx.compose.material.icons.outlined.CheckBox
 import androidx.compose.material.icons.outlined.CloudOff
+import androidx.compose.material.icons.outlined.ContentPaste
+import androidx.compose.material.icons.outlined.DocumentScanner
 import androidx.compose.material.icons.outlined.Inbox
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.NotificationsActive
@@ -62,6 +67,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
@@ -120,6 +126,8 @@ fun HomeScreen(
     state: XTrackUiState,
     onOpenInbox: () -> Unit,
     onSubmitComposer: (String, Boolean) -> Unit,
+    onScanReceiptImage: (Uri) -> Unit = {},
+    onOpenAskAi: () -> Unit = {},
     onOpenAdd: (AddSheetRequest) -> Unit,
     onToggleReminder: (ReminderEntity) -> Unit,
     onToggleTodo: (TodoEntity) -> Unit,
@@ -131,7 +139,16 @@ fun HomeScreen(
 ) {
     val colors = XTheme.colors
     val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
     val haptics = LocalHapticFeedback.current
+    val receiptPickerLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            onScanReceiptImage(uri)
+        }
+    }
     val today = remember(state.transactions.size, state.reminders.size, state.prefs.timeZoneMode) {
         DateUtils.todayEpochDay()
     }
@@ -481,7 +498,7 @@ fun HomeScreen(
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                         modifier = Modifier.weight(1f)
                     ) {
                         XButton(
@@ -493,14 +510,54 @@ fun HomeScreen(
                             Icon(
                                 imageVector = if (isListeningInline) Icons.Outlined.Stop else Icons.Outlined.Mic,
                                 contentDescription = if (isListeningInline) "Stop listening" else "Start voice input",
-                                modifier = Modifier.size(20.dp)
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
+                        XButton(
+                            onClick = {
+                                runCatching {
+                                    receiptPickerLauncher.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                    )
+                                }.onFailure {
+                                    onToast("Could not open photo picker on this device")
+                                }
+                            },
+                            variant = XButtonVariant.Outline,
+                            size = XButtonSize.Icon,
+                            modifier = Modifier.testTag("scan_receipt_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.DocumentScanner,
+                                contentDescription = "Scan receipt or UPI screenshot",
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
+                        XButton(
+                            onClick = {
+                                val pasted = clipboard.getText()?.text?.trim().orEmpty()
+                                if (pasted.isBlank()) {
+                                    onToast("Clipboard is empty — copy a bank/UPI SMS first")
+                                } else {
+                                    composerText = if (composerText.isBlank()) pasted else "${composerText.trim()}\n$pasted"
+                                    capturedViaVoice = false
+                                }
+                            },
+                            variant = XButtonVariant.Outline,
+                            size = XButtonSize.Icon,
+                            modifier = Modifier.testTag("paste_sms_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.ContentPaste,
+                                contentDescription = "Paste bank or UPI SMS",
+                                modifier = Modifier.size(18.dp)
                             )
                         }
                         Text(
                             text = when {
                                 isListeningInline && partialSpeech.isNotBlank() -> partialSpeech
-                                isListeningInline -> "Listening… speak now"
-                                else -> stringResource(R.string.composer_hint)
+                                isListeningInline -> "Listening…"
+                                else -> "Voice, scan, paste or ask"
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = if (isListeningInline) colors.foreground else colors.mutedForeground,
@@ -542,6 +599,12 @@ fun HomeScreen(
                     .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                XChip(
+                    label = "Ask AI",
+                    leadingIcon = Icons.Outlined.AutoAwesome,
+                    onClick = onOpenAskAi,
+                    modifier = Modifier.testTag("quick_chip_ask_ai")
+                )
                 XChip(
                     label = "Expense",
                     leadingIcon = Icons.Outlined.ArrowUpward,

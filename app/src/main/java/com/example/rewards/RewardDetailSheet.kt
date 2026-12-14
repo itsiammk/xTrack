@@ -1,6 +1,10 @@
 package com.example.rewards
 
+import android.net.Uri
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
@@ -19,15 +23,19 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.CalendarToday
 import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.DocumentScanner
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.EventRepeat
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -46,12 +54,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.example.ai.ExtractedRewardCoupon
 import com.example.domain.util.DateUtils
 import com.example.domain.util.MoneyUtils
 import com.example.ui.components.XBadge
@@ -82,10 +92,15 @@ fun RedeemOfferSheet(
     offerUi: RewardOfferUi,
     editingRedemption: RewardRedemptionEntity? = null,
     initialDecryptedCode: String = "",
+    onExtractFromText: (suspend (String) -> Result<ExtractedRewardCoupon>)? = null,
+    onExtractFromImage: (suspend (Uri) -> Result<ExtractedRewardCoupon>)? = null,
     onSave: (redeemedOn: Long, valueInr: Long?, plaintextCode: String?, isCodeUsed: Boolean, codeExpiry: Long?) -> Unit,
     onDismiss: () -> Unit
 ) {
     val today = remember { RewardCycleCalculator.todayEpochDay() }
+    val clipboard = LocalClipboardManager.current
+    val scope = rememberCoroutineScope()
+
     var redeemedOn by remember(editingRedemption) {
         mutableLongStateOf(editingRedemption?.redeemedOn ?: today)
     }
@@ -102,8 +117,54 @@ fun RedeemOfferSheet(
         mutableStateOf(editingRedemption?.codeExpiry)
     }
 
+    var isExtractingAi by remember { mutableStateOf(false) }
+    var aiExtractStatus by remember { mutableStateOf<String?>(null) }
+    var aiExtractError by remember { mutableStateOf(false) }
+
     var showRedeemedDatePicker by remember { mutableStateOf(false) }
     var showExpiryDatePicker by remember { mutableStateOf(false) }
+
+    fun applyExtracted(result: Result<ExtractedRewardCoupon>) {
+        isExtractingAi = false
+        result.fold(
+            onSuccess = { extracted ->
+                var filled = 0
+                if (!extracted.code.isNullOrBlank()) {
+                    codeText = extracted.code.trim()
+                    filled++
+                }
+                if (extracted.valueInr != null && extracted.valueInr > 0L) {
+                    valueText = extracted.valueInr.toString()
+                    filled++
+                }
+                if (extracted.expiryEpochDay != null && extracted.expiryEpochDay > 0L) {
+                    codeExpiry = extracted.expiryEpochDay
+                    filled++
+                }
+                aiExtractError = filled == 0
+                aiExtractStatus = extracted.summary.ifBlank {
+                    if (filled > 0) "Filled $filled field(s) with AI" else "No voucher details detected"
+                }
+            },
+            onFailure = { err ->
+                aiExtractError = true
+                aiExtractStatus = err.localizedMessage ?: "Couldn't extract voucher details"
+            }
+        )
+    }
+
+    val voucherPhotoPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null && onExtractFromImage != null) {
+            isExtractingAi = true
+            aiExtractError = false
+            aiExtractStatus = "Scanning screenshot with AI…"
+            scope.launch {
+                applyExtracted(onExtractFromImage(uri))
+            }
+        }
+    }
 
     val colors = XTheme.colors
 
@@ -190,7 +251,91 @@ fun RedeemOfferSheet(
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
                 )
 
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (onExtractFromText != null || onExtractFromImage != null) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (onExtractFromText != null) {
+                                XButton(
+                                    onClick = {
+                                        val clip = clipboard.getText()?.text?.trim().orEmpty()
+                                        if (clip.isBlank()) {
+                                            aiExtractError = true
+                                            aiExtractStatus = "Clipboard is empty — copy a voucher SMS first"
+                                        } else {
+                                            isExtractingAi = true
+                                            aiExtractError = false
+                                            aiExtractStatus = "Extracting voucher details…"
+                                            scope.launch {
+                                                applyExtracted(onExtractFromText(clip))
+                                            }
+                                        }
+                                    },
+                                    enabled = !isExtractingAi,
+                                    variant = XButtonVariant.Outline,
+                                    size = XButtonSize.Sm,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("reward_redeem_paste_sms_ai")
+                                ) {
+                                    if (isExtractingAi) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(14.dp),
+                                            strokeWidth = 2.dp,
+                                            color = colors.foreground
+                                        )
+                                    } else {
+                                        Icon(Icons.Outlined.ContentPaste, contentDescription = null, modifier = Modifier.size(15.dp))
+                                    }
+                                    Text("Paste SMS")
+                                }
+                            }
+                            if (onExtractFromImage != null) {
+                                XButton(
+                                    onClick = {
+                                        voucherPhotoPicker.launch(
+                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                        )
+                                    },
+                                    enabled = !isExtractingAi,
+                                    variant = XButtonVariant.Outline,
+                                    size = XButtonSize.Sm,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("reward_redeem_scan_image_ai")
+                                ) {
+                                    Icon(Icons.Outlined.DocumentScanner, contentDescription = null, modifier = Modifier.size(15.dp))
+                                    Text("Scan image")
+                                }
+                            }
+                        }
+                        if (!aiExtractStatus.isNullOrBlank()) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (aiExtractError) colors.warningMuted else colors.successMuted)
+                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.AutoAwesome,
+                                    contentDescription = null,
+                                    tint = if (aiExtractError) colors.warning else colors.success,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = aiExtractStatus.orEmpty(),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.foreground
+                                )
+                            }
+                        }
+                    }
                     XTextarea(
                         value = codeText,
                         onValueChange = { codeText = it },

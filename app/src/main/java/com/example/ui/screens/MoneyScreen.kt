@@ -23,6 +23,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AccountBalanceWallet
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.ChevronLeft
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Close
@@ -101,6 +102,8 @@ enum class MoneyRange(val label: String) {
 fun MoneyScreen(
     state: XTrackUiState,
     onOpenExport: () -> Unit,
+    onOpenAskAi: () -> Unit = {},
+    onRefreshMonthlyBrief: () -> Unit = {},
     onOpenAdd: (AddSheetRequest) -> Unit,
     onDeleteTransaction: (Long) -> Unit,
     onDuplicateTransaction: (TransactionEntity, List<ExpenseItemEntity>) -> Unit,
@@ -297,14 +300,28 @@ fun MoneyScreen(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Text("Money", style = MaterialTheme.typography.titleLarge, color = colors.foreground)
-                XButton(
-                    onClick = onOpenExport,
-                    variant = XButtonVariant.Outline,
-                    size = XButtonSize.Sm,
-                    modifier = Modifier.testTag("money_export_button")
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Text("Export")
+                    XButton(
+                        onClick = onOpenAskAi,
+                        variant = XButtonVariant.Outline,
+                        size = XButtonSize.Sm,
+                        modifier = Modifier.testTag("money_ask_ai_button")
+                    ) {
+                        Icon(Icons.Outlined.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Text("Ask AI")
+                    }
+                    XButton(
+                        onClick = onOpenExport,
+                        variant = XButtonVariant.Outline,
+                        size = XButtonSize.Sm,
+                        modifier = Modifier.testTag("money_export_button")
+                    ) {
+                        Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Text("Export")
+                    }
                 }
             }
         }
@@ -397,6 +414,16 @@ fun MoneyScreen(
                     }
                 }
             }
+        }
+
+        // On-demand Monthly AI Brief card (cached in DataStore; never auto-fetches on open)
+        item {
+            MonthlyBriefCard(
+                brief = state.monthlyBrief,
+                isLoading = state.isGeneratingBrief,
+                errorMessage = state.monthlyBriefError,
+                onRefresh = onRefreshMonthlyBrief
+            )
         }
 
         // Chart card

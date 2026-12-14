@@ -3,6 +3,7 @@ package com.example
 import android.app.Application
 import com.example.ai.CommandParser
 import com.example.ai.GeminiCommandParser
+import com.example.ai.XTrackAiAssistant
 import com.example.data.local.XTrackDatabase
 import com.example.data.prefs.PreferencesRepository
 import com.example.data.repository.XTrackRepository
@@ -28,8 +29,12 @@ class AppContainer(context: Application) {
     val connectivity: ConnectivityMonitor = ConnectivityMonitor(context)
     val notifications: NotificationHelper = NotificationHelper(context)
     val reminderScheduler: ReminderScheduler = ReminderScheduler(context)
+    val rewardCodeVault: RewardCodeVault = RewardCodeVault(context)
+    val rewardAlarmHelper: RewardAlarmHelper = RewardAlarmHelper(context)
+    val rewardRepository: RewardRepository = RewardRepository(db, rewardCodeVault, rewardAlarmHelper)
     val commandParser: CommandParser = GeminiCommandParser(prefs)
-    val commandExecutor: CommandExecutor = CommandExecutor(db, prefs)
+    val aiAssistant: XTrackAiAssistant = XTrackAiAssistant(prefs)
+    val commandExecutor: CommandExecutor = CommandExecutor(db, prefs, rewardRepository)
     val inboxPipeline: InboxPipeline = InboxPipeline(
         context = context,
         db = db,
@@ -39,10 +44,7 @@ class AppContainer(context: Application) {
         notifications = notifications
     )
     val excelExporter: ExcelExporter = ExcelExporter(context, db)
-    val rewardCodeVault: RewardCodeVault = RewardCodeVault(context)
     val jsonBackupManager: JsonBackupManager = JsonBackupManager(context, db, prefs, rewardCodeVault)
-    val rewardAlarmHelper: RewardAlarmHelper = RewardAlarmHelper(context)
-    val rewardRepository: RewardRepository = RewardRepository(db, rewardCodeVault, rewardAlarmHelper)
 }
 
 class XTrackApp : Application() {

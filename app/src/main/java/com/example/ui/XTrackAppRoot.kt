@@ -1,6 +1,7 @@
 package com.example.ui
 
 import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -75,6 +76,7 @@ import com.example.ui.components.XSeparator
 import com.example.ui.components.XToastHost
 import com.example.ui.components.XToastState
 import com.example.ui.screens.AddSheet
+import com.example.ui.screens.AskYourDataSheet
 import com.example.ui.screens.CompleteRecurringReminderSheet
 import com.example.ui.screens.ExportExcelSheet
 import com.example.ui.screens.HomeScreen
@@ -125,6 +127,8 @@ fun XTrackAppRoot(
     pendingDeepLinkPlan: Boolean = false,
     pendingDeepLinkRewards: Boolean = false,
     pendingDeepLinkReminderId: Long?,
+    pendingSharedText: String? = null,
+    pendingSharedImageUri: Uri? = null,
     onDeepLinksConsumed: () -> Unit
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -198,9 +202,23 @@ fun XTrackAppRoot(
         }
     }
 
-    LaunchedEffect(pendingDeepLinkInbox, pendingDeepLinkPlan, pendingDeepLinkRewards, pendingDeepLinkReminderId, isLocked) {
+    LaunchedEffect(
+        pendingDeepLinkInbox,
+        pendingDeepLinkPlan,
+        pendingDeepLinkRewards,
+        pendingDeepLinkReminderId,
+        pendingSharedText,
+        pendingSharedImageUri,
+        isLocked
+    ) {
         if (!isLocked) {
-            if (pendingDeepLinkInbox) {
+            if (!pendingSharedText.isNullOrBlank()) {
+                viewModel.submitComposer(pendingSharedText, isVoice = false)
+                onDeepLinksConsumed()
+            } else if (pendingSharedImageUri != null) {
+                viewModel.submitReceiptImage(pendingSharedImageUri)
+                onDeepLinksConsumed()
+            } else if (pendingDeepLinkInbox) {
                 navController.navigate(XRoutes.INBOX) { launchSingleTop = true }
                 onDeepLinksConsumed()
             } else if (pendingDeepLinkRewards) {
@@ -324,6 +342,8 @@ fun XTrackAppRoot(
                             state = state,
                             onOpenInbox = { navController.navigate(XRoutes.INBOX) { launchSingleTop = true } },
                             onSubmitComposer = { txt, isVoice -> viewModel.submitComposer(txt, isVoice) },
+                            onScanReceiptImage = { uri -> viewModel.submitReceiptImage(uri) },
+                            onOpenAskAi = { viewModel.openAskDataSheet() },
                             onOpenAdd = { viewModel.openAddSheet(it) },
                             onToggleReminder = { viewModel.toggleReminder(it) },
                             onToggleTodo = { viewModel.toggleTodo(it) },
@@ -364,6 +384,8 @@ fun XTrackAppRoot(
                         MoneyScreen(
                             state = state,
                             onOpenExport = { viewModel.openExportSheet(true) },
+                            onOpenAskAi = { viewModel.openAskDataSheet() },
+                            onRefreshMonthlyBrief = { viewModel.refreshMonthlyBrief() },
                             onOpenAdd = { viewModel.openAddSheet(it) },
                             onDeleteTransaction = { viewModel.deleteTransaction(it) },
                             onDuplicateTransaction = { tx, items -> viewModel.duplicateTransaction(tx, items) },
@@ -423,6 +445,10 @@ fun XTrackAppRoot(
                             onSetTimeZoneMode = { viewModel.setTimeZoneMode(it) },
                             onSetRepeatPendingAlerts = { viewModel.setRepeatPendingAlertsEnabled(it) },
                             onSetCustomGeminiApiKey = { viewModel.setCustomGeminiApiKey(it) },
+                            onSetAiQuickSave = { viewModel.setAiQuickSaveEnabled(it) },
+                            onSetAiHybridLocal = { viewModel.setAiHybridLocalEnabled(it) },
+                            onTestGeminiApiKey = { viewModel.testGeminiApiKey(it) },
+                            onClearApiKeyTestResult = { viewModel.clearApiKeyTestResult() },
                             onRetryWaiting = { viewModel.retryAllWaiting() },
                             onOpenExportExcel = { viewModel.openExportSheet(true) },
                             onExportJson = { includeCodes -> viewModel.exportJsonBackup(includeCodes) },
@@ -453,6 +479,8 @@ fun XTrackAppRoot(
                 ReviewSheet(
                     session = session,
                     state = state,
+                    rewardOffers = rewardsState.allOffersUi,
+                    onRefineWithAi = { viewModel.forceRefineReviewWithAi() },
                     onUpdateCommands = { viewModel.updateReviewCommands(it) },
                     onConfirm = { viewModel.confirmReview() },
                     onDiscardAll = { viewModel.discardReviewAll() },
@@ -461,6 +489,41 @@ fun XTrackAppRoot(
                     onEditAndRetry = { newText -> viewModel.retryInboxItem(session.inboxItem.id, newText) },
                     onCreateCategoryQuick = { name, kind, cb -> viewModel.createCategoryQuick(name, kind, onCreated = cb) },
                     onCreatePersonQuick = { name, cb -> viewModel.createPerson(name, onCreated = cb) }
+                )
+            }
+
+            // Global Ask Your Data AI Sheet (AI-06)
+            if (state.showAskDataSheet) {
+                AskYourDataSheet(
+                    initialQuery = state.askDataInitialQuery,
+                    fromComposer = state.askDataFromComposer,
+                    isLoading = state.askDataLoading,
+                    answer = state.askDataAnswer,
+                    errorMessage = state.askDataError,
+                    onAsk = { q -> viewModel.askYourData(q) },
+                    onNavigateRoute = { route ->
+                        viewModel.closeAskDataSheet()
+                        val target = when (route.lowercase()) {
+                            "money" -> XRoutes.MONEY
+                            "people" -> XRoutes.PEOPLE
+                            "rewards" -> {
+                                planInitialTab = 3
+                                planActiveTab = 3
+                                XRoutes.PLAN
+                            }
+                            "plan" -> {
+                                planInitialTab = 0
+                                XRoutes.PLAN
+                            }
+                            else -> XRoutes.HOME
+                        }
+                        navController.navigate(target) {
+                            popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                            launchSingleTop = true
+                        }
+                    },
+                    onLogAsEntry = { raw -> viewModel.submitQuestionAsEntry(raw) },
+                    onDismiss = { viewModel.closeAskDataSheet() }
                 )
             }
 

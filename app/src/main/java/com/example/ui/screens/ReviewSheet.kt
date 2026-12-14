@@ -22,6 +22,8 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.EditNote
 import androidx.compose.material.icons.outlined.ExpandLess
@@ -65,6 +67,7 @@ import com.example.data.local.ReminderRepeat
 import com.example.data.local.TransactionEntity
 import com.example.domain.util.DateUtils
 import com.example.domain.util.MoneyUtils
+import com.example.rewards.RewardOfferUi
 import com.example.ui.ReviewSession
 import com.example.ui.XTrackUiState
 import com.example.ui.components.SelectOption
@@ -89,6 +92,8 @@ import com.example.ui.theme.XTheme
 fun ReviewSheet(
     session: ReviewSession,
     state: XTrackUiState,
+    rewardOffers: List<RewardOfferUi> = emptyList(),
+    onRefineWithAi: () -> Unit = {},
     onUpdateCommands: (List<ProposedCommand>) -> Unit,
     onConfirm: () -> Unit,
     onDiscardAll: () -> Unit,
@@ -118,6 +123,8 @@ fun ReviewSheet(
     var pickRepeatForId by remember { mutableStateOf<Long?>(null) }
     var pickEditFieldForId by remember { mutableStateOf<Long?>(null) }
     var editTimeForId by remember { mutableStateOf<Long?>(null) }
+    var pickRewardOfferForId by remember { mutableStateOf<Long?>(null) }
+    var pickRewardExpiryForId by remember { mutableStateOf<Long?>(null) }
 
     fun updateOne(localId: Long, transform: (ProposedCommand) -> ProposedCommand) {
         onUpdateCommands(commands.map { if (it.localId == localId) transform(it) else it })
@@ -211,6 +218,46 @@ fun ReviewSheet(
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.mutedForeground
             )
+        }
+        if (commands.any { it.isLocalFastDraft }) {
+            Spacer(Modifier.height(8.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(colors.muted.copy(alpha = 0.65f))
+                    .border(1.dp, colors.border, RoundedCornerShape(8.dp))
+                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Bolt,
+                        contentDescription = null,
+                        tint = colors.success,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = "Instant offline draft",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.foreground
+                    )
+                }
+                XButton(
+                    onClick = onRefineWithAi,
+                    variant = XButtonVariant.Outline,
+                    size = XButtonSize.Sm,
+                    modifier = Modifier.testTag("review_refine_with_ai")
+                ) {
+                    Icon(Icons.Outlined.AutoAwesome, contentDescription = null, modifier = Modifier.size(14.dp))
+                    Text("Refine with AI")
+                }
+            }
         }
         Spacer(Modifier.height(12.dp))
 
@@ -314,6 +361,9 @@ fun ReviewSheet(
                         onEditValueChange = { newVal ->
                             updateOne(cmd.localId) { it.copy(editNewValue = newVal.ifBlank { null }) }
                         },
+                        onRewardCodeChange = { newCode ->
+                            updateOne(cmd.localId) { it.copy(rewardCode = newCode.ifBlank { null }) }
+                        },
                         onPickAccount = { isTo -> pickAccountForId = cmd.localId to isTo },
                         onPickCategory = {
                             val kind = if (cmd.type == CommandType.INCOME) CategoryKind.INCOME else CategoryKind.EXPENSE
@@ -326,6 +376,8 @@ fun ReviewSheet(
                         onPickRepeat = { pickRepeatForId = cmd.localId },
                         onPickTime = { editTimeForId = cmd.localId },
                         onPickEditField = { pickEditFieldForId = cmd.localId },
+                        onPickRewardOffer = { pickRewardOfferForId = cmd.localId },
+                        onPickRewardExpiry = { pickRewardExpiryForId = cmd.localId },
                         onAcceptNewCategory = {
                             val name = cmd.suggestedNewCategory ?: cmd.categoryName ?: return@ReviewCommandCard
                             val kind = if (cmd.type == CommandType.INCOME) CategoryKind.INCOME else CategoryKind.EXPENSE
@@ -634,6 +686,51 @@ fun ReviewSheet(
             onDismiss = { editTimeForId = null }
         )
     }
+
+    // Reward Offer Picker
+    pickRewardOfferForId?.let { localId ->
+        val current = commands.firstOrNull { it.localId == localId }
+        val activeOffers = rewardOffers.filter { it.offer.isActive }
+        XSelectSheet(
+            title = "Choose reward offer",
+            options = activeOffers.map { o ->
+                SelectOption(
+                    value = o.offer.id,
+                    label = "${o.offer.title} · ${o.card.name}",
+                    subtitle = o.account.name
+                )
+            },
+            selectedValue = current?.rewardOfferId,
+            searchable = true,
+            onSelect = { offerId ->
+                val chosen = activeOffers.firstOrNull { it.offer.id == offerId }
+                if (chosen != null) {
+                    updateOne(localId) {
+                        it.copy(
+                            rewardOfferId = chosen.offer.id,
+                            rewardOfferTitle = chosen.offer.title,
+                            rewardCardName = chosen.card.name,
+                            amountPaise = it.amountPaise ?: chosen.offer.valueInr?.let { v -> v * 100L }
+                        )
+                    }
+                }
+            },
+            onDismiss = { pickRewardOfferForId = null }
+        )
+    }
+
+    // Reward Code Expiry Picker
+    pickRewardExpiryForId?.let { localId ->
+        val current = commands.firstOrNull { it.localId == localId }
+        XDatePickerSheet(
+            title = "Voucher expiry date",
+            initialEpochDay = current?.rewardExpiryEpochDay ?: DateUtils.todayEpochDay(),
+            onSelect = { day ->
+                updateOne(localId) { it.copy(rewardExpiryEpochDay = day) }
+            },
+            onDismiss = { pickRewardExpiryForId = null }
+        )
+    }
 }
 
 @Composable
@@ -651,6 +748,7 @@ private fun ReviewCommandCard(
     onNoteChange: (String) -> Unit,
     onPayeeChange: (String) -> Unit,
     onEditValueChange: (String) -> Unit,
+    onRewardCodeChange: (String) -> Unit,
     onPickAccount: (Boolean) -> Unit,
     onPickCategory: () -> Unit,
     onPickPerson: () -> Unit,
@@ -660,6 +758,8 @@ private fun ReviewCommandCard(
     onPickRepeat: () -> Unit,
     onPickTime: () -> Unit,
     onPickEditField: () -> Unit,
+    onPickRewardOffer: () -> Unit,
+    onPickRewardExpiry: () -> Unit,
     onAcceptNewCategory: () -> Unit,
     onUseOtherCategory: () -> Unit
 ) {
@@ -1097,6 +1197,74 @@ private fun ReviewCommandCard(
                     onClick = onPickDate,
                     modifier = Modifier.fillMaxWidth()
                 )
+            }
+
+            CommandType.REWARD_REDEEM -> {
+                val offerDisplay = cmd.rewardOfferTitle?.takeIf { it.isNotBlank() }?.let { title ->
+                    val card = cmd.rewardCardName?.takeIf { it.isNotBlank() }
+                    if (card != null) "$title · $card" else title
+                }
+                ReviewFieldPill(
+                    label = "Reward offer",
+                    value = offerDisplay,
+                    emptyPlaceholder = "Pick offer",
+                    missing = "reward_offer" in emptyRequired,
+                    isFirstMissing = focusedField == "reward_offer",
+                    focusRequester = focusRequester,
+                    onClick = onPickRewardOffer,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    ReviewInlineAmountField(
+                        localId = cmd.localId,
+                        amountPaise = cmd.amountPaise,
+                        isCredit = true,
+                        missing = false,
+                        isFirstMissing = false,
+                        focusRequester = focusRequester,
+                        onAmountChange = onAmountChange,
+                        modifier = Modifier.weight(1.1f)
+                    )
+                    ReviewFieldPill(
+                        label = "Redeemed date",
+                        value = cmd.dateEpochDay?.let { DateUtils.formatRelativeDay(it) },
+                        missing = "date" in emptyRequired,
+                        isFirstMissing = focusedField == "date",
+                        focusRequester = focusRequester,
+                        onClick = onPickDate,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    ReviewInlineTextField(
+                        label = "Voucher code (optional)",
+                        value = cmd.rewardCode.orEmpty(),
+                        onValueChange = onRewardCodeChange,
+                        placeholder = "Encrypted on save",
+                        missing = false,
+                        isFirstMissing = false,
+                        focusRequester = focusRequester,
+                        modifier = Modifier.weight(1.3f)
+                    )
+                    ReviewFieldPill(
+                        label = "Code expiry",
+                        value = cmd.rewardExpiryEpochDay?.let { DateUtils.formatShortDate(it) },
+                        emptyPlaceholder = "Optional",
+                        missing = false,
+                        isFirstMissing = false,
+                        focusRequester = focusRequester,
+                        onClick = onPickRewardExpiry,
+                        modifier = Modifier.weight(0.9f)
+                    )
+                }
             }
 
             else -> {

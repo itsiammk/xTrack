@@ -9,19 +9,23 @@ data class UserHabits(
     val personToType: Map<String, String> = emptyMap(),
     val wordToCategory: Map<String, String> = emptyMap(),
     val merchantToCategory: Map<String, String> = emptyMap(),
-    val categoryToLastAccount: Map<String, String> = emptyMap()
+    val merchantToAccount: Map<String, String> = emptyMap(),
+    val categoryToLastAccount: Map<String, String> = emptyMap(),
+    val personAliases: Map<String, String> = emptyMap()
 ) {
     fun toJsonObject(): JSONObject = JSONObject().apply {
         put("person_to_type", JSONObject(personToType))
         put("word_to_category", JSONObject(wordToCategory))
         put("merchant_to_category", JSONObject(merchantToCategory))
+        put("merchant_to_account", JSONObject(merchantToAccount))
         put("category_to_last_account", JSONObject(categoryToLastAccount))
+        put("person_aliases", JSONObject(personAliases))
     }
 
     fun toJsonString(): String = toJsonObject().toString()
 
     companion object {
-        private const val MAX_PER_BUCKET = 30
+        private const val MAX_PER_BUCKET = 40
 
         fun fromJsonString(raw: String?): UserHabits {
             if (raw.isNullOrBlank()) return UserHabits()
@@ -31,7 +35,9 @@ data class UserHabits(
                     personToType = readStringMap(root.optJSONObject("person_to_type")),
                     wordToCategory = readStringMap(root.optJSONObject("word_to_category")),
                     merchantToCategory = readStringMap(root.optJSONObject("merchant_to_category")),
-                    categoryToLastAccount = readStringMap(root.optJSONObject("category_to_last_account"))
+                    merchantToAccount = readStringMap(root.optJSONObject("merchant_to_account")),
+                    categoryToLastAccount = readStringMap(root.optJSONObject("category_to_last_account")),
+                    personAliases = readStringMap(root.optJSONObject("person_aliases"))
                 )
             }.getOrDefault(UserHabits())
         }
@@ -80,15 +86,17 @@ data class UserHabits(
         ): UserHabits {
             var personMap = current.personToType
             var wordMap = current.wordToCategory
-            var merchantMap = current.merchantToCategory
+            var merchantCatMap = current.merchantToCategory
+            var merchantAccMap = current.merchantToAccount
             var catAccMap = current.categoryToLastAccount
+            var aliasMap = current.personAliases
 
             val origById = originalCommands.associateBy { it.localId }
 
             for (finalCmd in confirmedCommands) {
                 val orig = origById[finalCmd.localId]
 
-                // 1. Person -> usual type (especially if user switched type, or confirmed person transaction)
+                // 1. Person -> usual type & nickname alias corrections
                 val person = finalCmd.personName?.trim().orEmpty()
                 if (person.isNotBlank()) {
                     val typeChanged = orig != null && orig.type != finalCmd.type
@@ -99,13 +107,21 @@ data class UserHabits(
                     if (isRelevantType && (typeChanged || !personMap.containsKey(person))) {
                         personMap = putBounded(personMap, person, finalCmd.type)
                     }
+                    val origPerson = orig?.personName?.trim().orEmpty()
+                    if (origPerson.isNotBlank() && !origPerson.equals(person, ignoreCase = true)) {
+                        aliasMap = putBounded(aliasMap, origPerson.lowercase(), person)
+                    }
                 }
 
-                // 2. Merchant / payee -> category
+                // 2. Merchant / payee -> category AND merchant -> preferred account
                 val category = finalCmd.categoryName?.trim().orEmpty()
                 val payee = finalCmd.payee?.trim().orEmpty()
+                val account = finalCmd.accountName?.trim().orEmpty()
                 if (payee.isNotBlank() && category.isNotBlank()) {
-                    merchantMap = putBounded(merchantMap, payee.lowercase(), category)
+                    merchantCatMap = putBounded(merchantCatMap, payee.lowercase(), category)
+                }
+                if (payee.isNotBlank() && account.isNotBlank()) {
+                    merchantAccMap = putBounded(merchantAccMap, payee.lowercase(), account)
                 }
 
                 // 3. Word/phrase -> category when user corrected category or confirmed a note/title
@@ -130,7 +146,6 @@ data class UserHabits(
                 }
 
                 // 4. Last account per category
-                val account = finalCmd.accountName?.trim().orEmpty()
                 if (category.isNotBlank() && account.isNotBlank()) {
                     catAccMap = putBounded(catAccMap, category, account)
                 }
@@ -139,8 +154,10 @@ data class UserHabits(
             return UserHabits(
                 personToType = personMap,
                 wordToCategory = wordMap,
-                merchantToCategory = merchantMap,
-                categoryToLastAccount = catAccMap
+                merchantToCategory = merchantCatMap,
+                merchantToAccount = merchantAccMap,
+                categoryToLastAccount = catAccMap,
+                personAliases = aliasMap
             )
         }
     }

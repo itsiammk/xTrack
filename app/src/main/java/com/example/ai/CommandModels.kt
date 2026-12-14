@@ -21,6 +21,7 @@ object CommandType {
     const val BUY_ITEM = "buy_item"
     const val TODO = "todo"
     const val REMINDER = "reminder"
+    const val REWARD_REDEEM = "reward_redeem"
     const val EDIT_LAST = "edit_last"
     const val UNKNOWN = "unknown"
 
@@ -36,6 +37,7 @@ object CommandType {
         BUY_ITEM,
         TODO,
         REMINDER,
+        REWARD_REDEEM,
         EDIT_LAST
     )
 
@@ -51,6 +53,7 @@ object CommandType {
         BUY_ITEM -> "Buy item"
         TODO -> "To-do"
         REMINDER -> "Reminder"
+        REWARD_REDEEM -> "Reward redeem"
         EDIT_LAST -> "Edit last"
         else -> "Unknown"
     }
@@ -96,6 +99,12 @@ data class ProposedCommand(
     val editField: String? = null,
     val editNewValue: String? = null,
     val unknownText: String? = null,
+    val rewardCardName: String? = null,
+    val rewardOfferTitle: String? = null,
+    val rewardOfferId: Long? = null,
+    val rewardCode: String? = null,
+    val rewardExpiryEpochDay: Long? = null,
+    val isLocalFastDraft: Boolean = false,
     val missingRequired: List<String> = emptyList(),
     val possibleDuplicate: Boolean = false
 ) {
@@ -139,6 +148,9 @@ data class ProposedCommand(
                 if (title.isNullOrBlank()) missing.add("title")
                 if (dateEpochDay == null) missing.add("date")
             }
+            CommandType.REWARD_REDEEM -> {
+                if (rewardOfferId == null) missing.add("reward_offer")
+            }
             CommandType.EDIT_LAST -> {
                 if (!hasRecentTransaction) missing.add("edit_field")
                 if (editField.isNullOrBlank()) missing.add("edit_field")
@@ -160,6 +172,7 @@ data class ProposedCommand(
                 "date" -> dateEpochDay == null
                 "time" -> timeOfDay.isNullOrBlank()
                 "frequency" -> frequency.isNullOrBlank()
+                "reward_offer" -> rewardOfferId == null
                 else -> false
             }
             if (stillEmpty) missing.add(if (k == "from_account") "account" else if (k == "name") "title" else k)
@@ -196,7 +209,8 @@ data class ProposedCommand(
         val clearCategory = newType in setOf(
             CommandType.TRANSFER, CommandType.LEND, CommandType.BORROW,
             CommandType.REPAYMENT_RECEIVED, CommandType.REPAYMENT_PAID,
-            CommandType.BUY_ITEM, CommandType.TODO, CommandType.REMINDER, CommandType.EDIT_LAST
+            CommandType.BUY_ITEM, CommandType.TODO, CommandType.REMINDER,
+            CommandType.REWARD_REDEEM, CommandType.EDIT_LAST
         )
 
         return copy(
@@ -223,7 +237,8 @@ object CommandJsonCodec {
         CommandType.EXPENSE, CommandType.INCOME, CommandType.TRANSFER,
         CommandType.LEND, CommandType.BORROW, CommandType.REPAYMENT_RECEIVED,
         CommandType.REPAYMENT_PAID, CommandType.RECURRING, CommandType.BUY_ITEM,
-        CommandType.TODO, CommandType.REMINDER, CommandType.EDIT_LAST, CommandType.UNKNOWN
+        CommandType.TODO, CommandType.REMINDER, CommandType.REWARD_REDEEM,
+        CommandType.EDIT_LAST, CommandType.UNKNOWN
     )
 
     fun encode(commands: List<ProposedCommand>): String {
@@ -255,6 +270,12 @@ object CommandJsonCodec {
             cmd.editField?.let { o.put("edit_field", it) }
             cmd.editNewValue?.let { o.put("edit_value", it) }
             cmd.unknownText?.let { o.put("text", it) }
+            cmd.rewardCardName?.let { o.put("reward_card", it) }
+            cmd.rewardOfferTitle?.let { o.put("reward_offer", it) }
+            cmd.rewardOfferId?.let { o.put("reward_offer_id", it) }
+            cmd.rewardCode?.let { o.put("reward_code", it) }
+            cmd.rewardExpiryEpochDay?.let { o.put("reward_expiry", DateUtils.formatIsoDate(it)) }
+            if (cmd.isLocalFastDraft) o.put("is_local_draft", true)
             if (cmd.missingRequired.isNotEmpty()) {
                 o.put("missing_required", JSONArray(cmd.missingRequired))
             }
@@ -428,6 +449,12 @@ object CommandJsonCodec {
                 val title = optNullableString(o, "title") ?: optNullableString(o, "name")
                 val account = optNullableString(o, "account") ?: optNullableString(o, "from_account")
 
+                val rewardOfferId = if (o.has("reward_offer_id") && !o.isNull("reward_offer_id")) {
+                    o.optLong("reward_offer_id", -1L).takeIf { it > 0L }
+                } else null
+                val rawRewardExpiry = optNullableString(o, "reward_expiry")
+                val rewardExpiryEpoch = rawRewardExpiry?.let { DateUtils.parseFlexibleDate(it, preferPast = false) }
+
                 result.add(
                     ProposedCommand(
                         type = type,
@@ -457,6 +484,12 @@ object CommandJsonCodec {
                         editField = editField,
                         editNewValue = editValue,
                         unknownText = optNullableString(o, "text") ?: if (type == CommandType.UNKNOWN) understood else null,
+                        rewardCardName = optNullableString(o, "reward_card"),
+                        rewardOfferTitle = optNullableString(o, "reward_offer"),
+                        rewardOfferId = rewardOfferId,
+                        rewardCode = optNullableString(o, "reward_code"),
+                        rewardExpiryEpochDay = rewardExpiryEpoch,
+                        isLocalFastDraft = o.optBoolean("is_local_draft", false),
                         missingRequired = missingReq
                     )
                 )

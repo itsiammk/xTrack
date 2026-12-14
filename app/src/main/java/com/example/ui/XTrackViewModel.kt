@@ -8,7 +8,14 @@ import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.XTrackApp
+import com.example.ai.AiQueryAnswer
+import com.example.ai.ApiKeyTestResult
 import com.example.ai.CommandJsonCodec
+import com.example.ai.CommandType
+import com.example.ai.HybridLocalParser
+import com.example.ai.ImageUtils
+import com.example.ai.LocalDataSnapshotBuilder
+import com.example.ai.MonthlyBriefResult
 import com.example.ai.ProposedCommand
 import com.example.ai.RuleParser
 import com.example.ai.UserHabits
@@ -109,7 +116,18 @@ data class XTrackUiState(
     val selectedPersonId: Long? = null,
     val moneyFilterAccountId: Long? = null,
     val pendingCompleteReminder: ReminderEntity? = null,
-    val importGeneration: Int = 0
+    val importGeneration: Int = 0,
+    val showAskDataSheet: Boolean = false,
+    val askDataInitialQuery: String = "",
+    val askDataFromComposer: Boolean = false,
+    val askDataLoading: Boolean = false,
+    val askDataAnswer: AiQueryAnswer? = null,
+    val askDataError: String? = null,
+    val monthlyBrief: MonthlyBriefResult? = null,
+    val isGeneratingBrief: Boolean = false,
+    val monthlyBriefError: String? = null,
+    val isTestingApiKey: Boolean = false,
+    val apiKeyTestResult: ApiKeyTestResult? = null
 ) {
     val activeAccounts: List<AccountEntity> get() = accounts.filter { !it.archived }
     val pendingInboxCount: Int
@@ -146,6 +164,10 @@ class XTrackViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             val initialPrefs = prefsRepo.getCurrent()
             DateUtils.setTimeZoneId(initialPrefs.timeZoneMode.zoneId)
+            val cachedBrief = MonthlyBriefResult.fromJson(prefsRepo.getMonthlyBriefCacheJson())
+            if (cachedBrief != null) {
+                _uiState.update { it.copy(monthlyBrief = cachedBrief) }
+            }
             repo.ensureDefaultsSeeded()
             pipeline.processDueRecurringRules()
             scheduler.rescheduleAll(container.db)
@@ -267,15 +289,45 @@ class XTrackViewModel(application: Application) : AndroidViewModel(application) 
 
     // ---- Capture & Inbox Pipeline ----
 
-    fun submitComposer(text: String, isVoice: Boolean) {
+    fun submitComposer(text: String, isVoice: Boolean, allowQuestionAutoRoute: Boolean = true) {
         val clean = text.trim()
         if (clean.isEmpty()) return
 
+        if (allowQuestionAutoRoute && HybridLocalParser.looksLikeDataQuestion(clean)) {
+            openAskDataSheet(initialQuery = clean, fromComposer = true)
+            askYourData(clean)
+            return
+        }
+
         viewModelScope.launch {
+            val currentPrefs = _uiState.value.prefs
             val saved = pipeline.capture(
                 rawText = clean,
                 inputType = if (isVoice) InboxInputType.VOICE else InboxInputType.TEXT
             )
+
+            // Instant local fast-path for simple unambiguous single-intent inputs (works offline too!)
+            if (currentPrefs.aiHybridLocalEnabled) {
+                val habits = prefsRepo.getHabits()
+                val localDraft = HybridLocalParser.tryFastLocalParse(
+                    rawText = clean,
+                    accounts = _uiState.value.activeAccounts,
+                    categories = _uiState.value.categories,
+                    habits = habits
+                )
+                if (localDraft != null) {
+                    val readyItem = saved.copy(
+                        status = InboxStatus.READY_TO_REVIEW,
+                        errorCode = null,
+                        parsedJson = CommandJsonCodec.encode(listOf(localDraft)),
+                        updatedAt = System.currentTimeMillis()
+                    )
+                    repo.updateInboxItem(readyItem)
+                    openReviewForInbox(readyItem)
+                    return@launch
+                }
+            }
+
             if (!container.connectivity.checkOnlineNow()) {
                 emitToast("Saved offline. I'll understand it when internet is back.")
                 return@launch
@@ -285,7 +337,7 @@ class XTrackViewModel(application: Application) : AndroidViewModel(application) 
             try {
                 val parsed = pipeline.parseItem(saved.id)
                 if (parsed != null && parsed.status == InboxStatus.READY_TO_REVIEW) {
-                    openReviewForInbox(parsed)
+                    handleReadyInboxItem(parsed, allowQuickSave = currentPrefs.aiQuickSaveEnabled)
                 } else if (parsed != null) {
                     val detail = pipeline.lastParseErrorMessage?.takeIf { it.isNotBlank() }
                     val msg = when (parsed.errorCode) {
@@ -300,6 +352,78 @@ class XTrackViewModel(application: Application) : AndroidViewModel(application) 
                 _uiState.update { it.copy(isParsingInForeground = false) }
             }
         }
+    }
+
+    fun submitReceiptImage(uri: Uri, hintText: String = "") {
+        viewModelScope.launch {
+            if (!container.connectivity.checkOnlineNow()) {
+                emitToast("Connect to the internet to scan receipts or screenshots.")
+                return@launch
+            }
+            emitToast("Scanning image…", durationMs = 3000L)
+            _uiState.update { it.copy(isParsingInForeground = true) }
+            try {
+                val bitmap = withContext(Dispatchers.IO) {
+                    ImageUtils.decodeScaledBitmap(getApplication(), uri)
+                }
+                if (bitmap == null) {
+                    emitToast("Couldn't read that image. Try another photo or screenshot.")
+                    return@launch
+                }
+                val rawLabel = hintText.trim().ifBlank { "[Receipt / Screenshot scan]" }
+                val saved = pipeline.capture(rawText = rawLabel, inputType = InboxInputType.TEXT)
+                val parsed = try {
+                    pipeline.parseImageItem(saved.id, bitmap)
+                } finally {
+                    if (!bitmap.isRecycled) bitmap.recycle()
+                }
+                if (parsed != null && parsed.status == InboxStatus.READY_TO_REVIEW) {
+                    openReviewForInbox(parsed)
+                } else {
+                    val detail = pipeline.lastParseErrorMessage?.takeIf { it.isNotBlank() }
+                    emitToast(detail ?: "Couldn't extract details from that image.")
+                }
+            } finally {
+                _uiState.update { it.copy(isParsingInForeground = false) }
+            }
+        }
+    }
+
+    private suspend fun handleReadyInboxItem(item: InboxItemEntity, allowQuickSave: Boolean) {
+        val rawCmds = item.parsedJson?.let { CommandJsonCodec.decodeStrict(it) } ?: emptyList()
+        val enriched = executor.enrichForReview(rawCmds)
+        val latestTx = container.db.transactionDao().getMostRecent()
+        if (allowQuickSave && enriched.size == 1) {
+            val cmd = enriched.first()
+            val canQuickSave = cmd.confidence >= 0.95 &&
+                !cmd.possibleDuplicate &&
+                cmd.type !in setOf(CommandType.UNKNOWN, CommandType.EDIT_LAST) &&
+                cmd.computeEmptyRequiredFields(latestTx != null).isEmpty()
+            if (canQuickSave) {
+                executeAndFinalizeBatch(
+                    inboxItem = item,
+                    originalCommands = enriched,
+                    confirmedCommands = enriched,
+                    quickSave = true
+                )
+                return
+            }
+        }
+        _uiState.update {
+            it.copy(
+                activeReview = ReviewSession(
+                    inboxItem = item,
+                    originalCommands = enriched,
+                    commands = enriched,
+                    latestTransaction = latestTx
+                )
+            )
+        }
+    }
+
+    fun forceRefineReviewWithAi() {
+        val session = _uiState.value.activeReview ?: return
+        retryInboxItem(session.inboxItem.id)
     }
 
     fun openReviewForInbox(item: InboxItemEntity) {
@@ -360,51 +484,74 @@ class XTrackViewModel(application: Application) : AndroidViewModel(application) 
     fun confirmReview() {
         val session = _uiState.value.activeReview ?: return
         viewModelScope.launch {
-            try {
-                val batch = executor.executeConfirmed(
-                    inboxItemId = session.inboxItem.id,
-                    commands = session.commands
-                )
-                // Learn from user's corrections & confirmed mappings and persist habits for future AI CONTEXT
-                val currentHabits = prefsRepo.getHabits()
-                val updatedHabits = UserHabits.learnFromReview(
-                    current = currentHabits,
-                    originalCommands = session.originalCommands,
-                    confirmedCommands = session.commands,
-                    rawInputText = session.inboxItem.rawText
-                )
-                prefsRepo.saveHabits(updatedHabits)
+            executeAndFinalizeBatch(
+                inboxItem = session.inboxItem,
+                originalCommands = session.originalCommands,
+                confirmedCommands = session.commands,
+                quickSave = false
+            )
+        }
+    }
 
-                lastUndoBatch = batch
-                batch.createdReminders.forEach { scheduler.schedule(it) }
-                if (batch.touchedExpenseCategoryIds.isNotEmpty()) {
-                    pipeline.evaluateBudgets(batch.touchedExpenseCategoryIds)
-                }
-                _uiState.update { it.copy(activeReview = null) }
-                val label = when {
-                    batch.createdReminders.size == 1 && batch.count == 1 -> {
-                        val r = batch.createdReminders.first()
-                        val whenStr = "${DateUtils.formatShortDate(r.epochDay)} at ${DateUtils.formatTime12h(r.timeOfDay)}"
-                        if (!hasNotificationPermission()) {
-                            "Reminder saved ($whenStr) — enable Notifications in Settings"
-                        } else {
-                            "Reminder set for $whenStr"
-                        }
-                    }
-                    batch.createdReminders.isNotEmpty() && !hasNotificationPermission() -> {
-                        val base = if (batch.count == 1) "Saved 1 entry" else "Saved ${batch.count} entries"
-                        "$base · Enable Notifications in Settings for reminder alerts"
-                    }
-                    batch.count == 1 -> "Saved 1 entry"
-                    else -> "Saved ${batch.count} entries"
-                }
-                emitToast(label, actionLabel = "Undo", durationMs = 10_000L) {
-                    undoLastBatch()
-                }
-            } catch (e: Exception) {
-                Log.e(TAG, "Failed confirming commands", e)
-                emitToast("Could not save entries: ${e.localizedMessage ?: "unknown error"}")
+    private suspend fun executeAndFinalizeBatch(
+        inboxItem: InboxItemEntity,
+        originalCommands: List<ProposedCommand>,
+        confirmedCommands: List<ProposedCommand>,
+        quickSave: Boolean
+    ) {
+        try {
+            val batch = executor.executeConfirmed(
+                inboxItemId = inboxItem.id,
+                commands = confirmedCommands
+            )
+            // Learn from user's corrections & confirmed mappings and persist habits for future AI CONTEXT
+            val currentHabits = prefsRepo.getHabits()
+            val updatedHabits = UserHabits.learnFromReview(
+                current = currentHabits,
+                originalCommands = originalCommands,
+                confirmedCommands = confirmedCommands,
+                rawInputText = inboxItem.rawText
+            )
+            prefsRepo.saveHabits(updatedHabits)
+
+            lastUndoBatch = batch
+            batch.createdReminders.forEach { scheduler.schedule(it) }
+            if (batch.touchedExpenseCategoryIds.isNotEmpty()) {
+                pipeline.evaluateBudgets(batch.touchedExpenseCategoryIds)
             }
+            _uiState.update { it.copy(activeReview = null) }
+            val label = when {
+                quickSave && confirmedCommands.size == 1 -> {
+                    val summary = confirmedCommands.first().understood.takeIf { it.isNotBlank() }
+                        ?: "Saved 1 entry"
+                    "Quick-saved: $summary"
+                }
+                batch.createdReminders.size == 1 && batch.count == 1 -> {
+                    val r = batch.createdReminders.first()
+                    val whenStr = "${DateUtils.formatShortDate(r.epochDay)} at ${DateUtils.formatTime12h(r.timeOfDay)}"
+                    if (!hasNotificationPermission()) {
+                        "Reminder saved ($whenStr) — enable Notifications in Settings"
+                    } else {
+                        "Reminder set for $whenStr"
+                    }
+                }
+                batch.createdReminders.isNotEmpty() && !hasNotificationPermission() -> {
+                    val base = if (batch.count == 1) "Saved 1 entry" else "Saved ${batch.count} entries"
+                    "$base · Enable Notifications in Settings for reminder alerts"
+                }
+                batch.count == 1 -> "Saved 1 entry"
+                else -> "Saved ${batch.count} entries"
+            }
+            emitToast(
+                message = label,
+                actionLabel = "Undo",
+                durationMs = if (quickSave) 6_000L else 10_000L
+            ) {
+                undoLastBatch()
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed confirming commands", e)
+            emitToast("Could not save entries: ${e.localizedMessage ?: "unknown error"}")
         }
     }
 
@@ -862,11 +1009,155 @@ class XTrackViewModel(application: Application) : AndroidViewModel(application) 
     fun setCustomGeminiApiKey(apiKey: String) = viewModelScope.launch {
         val clean = apiKey.trim()
         prefsRepo.setCustomGeminiApiKey(clean)
+        _uiState.update { it.copy(apiKeyTestResult = null) }
         emitToast(
-            if (clean.isNotEmpty()) "Saved your Gemini API key"
+            if (clean.isNotEmpty()) "Saved encrypted Gemini API key"
             else "Removed custom key — using built-in AI"
         )
     }
+
+    fun setAiQuickSaveEnabled(enabled: Boolean) = viewModelScope.launch {
+        prefsRepo.setAiQuickSaveEnabled(enabled)
+    }
+
+    fun setAiHybridLocalEnabled(enabled: Boolean) = viewModelScope.launch {
+        prefsRepo.setAiHybridLocalEnabled(enabled)
+    }
+
+    fun testGeminiApiKey(draftKey: String) {
+        viewModelScope.launch {
+            if (!container.connectivity.checkOnlineNow()) {
+                _uiState.update {
+                    it.copy(
+                        isTestingApiKey = false,
+                        apiKeyTestResult = ApiKeyTestResult(false, "No internet connection.")
+                    )
+                }
+                return@launch
+            }
+            _uiState.update { it.copy(isTestingApiKey = true, apiKeyTestResult = null) }
+            val result = withContext(Dispatchers.IO) {
+                container.commandParser.testConnection(draftKey.trim().ifBlank { null })
+            }
+            _uiState.update { it.copy(isTestingApiKey = false, apiKeyTestResult = result) }
+        }
+    }
+
+    fun clearApiKeyTestResult() {
+        _uiState.update { it.copy(apiKeyTestResult = null) }
+    }
+
+    // ---- Ask Your Data (AI-06) & Monthly Brief (AI-07) ----
+
+    fun openAskDataSheet(initialQuery: String = "", fromComposer: Boolean = false) {
+        _uiState.update {
+            it.copy(
+                showAskDataSheet = true,
+                askDataInitialQuery = initialQuery,
+                askDataFromComposer = fromComposer,
+                askDataError = null,
+                askDataAnswer = if (initialQuery.isBlank()) it.askDataAnswer else null
+            )
+        }
+    }
+
+    fun closeAskDataSheet() {
+        _uiState.update {
+            it.copy(
+                showAskDataSheet = false,
+                askDataLoading = false,
+                askDataFromComposer = false
+            )
+        }
+    }
+
+    fun submitQuestionAsEntry(rawText: String) {
+        closeAskDataSheet()
+        submitComposer(rawText, isVoice = false, allowQuestionAutoRoute = false)
+    }
+
+    fun askYourData(question: String) {
+        val clean = question.trim()
+        if (clean.isEmpty()) return
+        viewModelScope.launch {
+            if (!container.connectivity.checkOnlineNow()) {
+                _uiState.update {
+                    it.copy(
+                        askDataLoading = false,
+                        askDataError = "You are offline. Connect to the internet to ask AI about your data."
+                    )
+                }
+                return@launch
+            }
+            _uiState.update {
+                it.copy(
+                    askDataInitialQuery = clean,
+                    askDataLoading = true,
+                    askDataError = null
+                )
+            }
+            val result = withContext(Dispatchers.IO) {
+                val snapshot = LocalDataSnapshotBuilder.buildSnapshotJson(container.db)
+                container.aiAssistant.askYourData(clean, snapshot)
+            }
+            result.fold(
+                onSuccess = { answer ->
+                    _uiState.update {
+                        it.copy(askDataLoading = false, askDataAnswer = answer, askDataError = null)
+                    }
+                },
+                onFailure = { err ->
+                    _uiState.update {
+                        it.copy(
+                            askDataLoading = false,
+                            askDataError = err.localizedMessage ?: "Couldn't answer right now."
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    fun refreshMonthlyBrief() {
+        viewModelScope.launch {
+            if (!container.connectivity.checkOnlineNow()) {
+                _uiState.update {
+                    it.copy(
+                        isGeneratingBrief = false,
+                        monthlyBriefError = "You are offline. Connect to refresh your brief."
+                    )
+                }
+                return@launch
+            }
+            _uiState.update { it.copy(isGeneratingBrief = true, monthlyBriefError = null) }
+            val monthKey = DateUtils.formatMonthKey(DateUtils.todayEpochDay())
+            val result = withContext(Dispatchers.IO) {
+                val snapshot = LocalDataSnapshotBuilder.buildSnapshotJson(container.db)
+                container.aiAssistant.generateMonthlyBrief(monthKey, snapshot)
+            }
+            result.fold(
+                onSuccess = { brief ->
+                    prefsRepo.saveMonthlyBriefCacheJson(brief.toJson())
+                    _uiState.update {
+                        it.copy(
+                            isGeneratingBrief = false,
+                            monthlyBrief = brief,
+                            monthlyBriefError = null
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    _uiState.update {
+                        it.copy(
+                            isGeneratingBrief = false,
+                            monthlyBriefError = err.localizedMessage ?: "Couldn't generate brief right now."
+                        )
+                    }
+                }
+            )
+        }
+    }
+
     fun markPermissionsPromptShown() = viewModelScope.launch { prefsRepo.setPermissionsPromptShown(true) }
 
     fun openExportSheet(open: Boolean) = _uiState.update { it.copy(showExportSheet = open) }
