@@ -73,6 +73,7 @@ import com.example.domain.export.BackupPreview
 import com.example.domain.export.JsonBackupManager
 import com.example.domain.util.DateUtils
 import com.example.domain.util.MoneyUtils
+import com.example.rewards.authenticateToExportCodes
 import com.example.ui.XTrackUiState
 import com.example.ui.components.XBadge
 import com.example.ui.components.XBadgeVariant
@@ -109,7 +110,7 @@ fun SettingsScreen(
     onSetCustomGeminiApiKey: (String) -> Unit,
     onRetryWaiting: () -> Unit,
     onOpenExportExcel: () -> Unit,
-    onExportJson: () -> Unit,
+    onExportJson: (Boolean) -> Unit,
     onImportJson: (String, Boolean) -> Unit,
     onSaveAccount: (AccountEntity) -> Unit,
     onArchiveOrDeleteAccount: (AccountEntity) -> Unit,
@@ -130,6 +131,7 @@ fun SettingsScreen(
     var pendingImportJson by remember { mutableStateOf<String?>(null) }
     var pendingImportPreview by remember { mutableStateOf<BackupPreview?>(null) }
     var confirmReplaceAll by remember { mutableStateOf(false) }
+    var includeRewardCodesInBackup by remember { mutableStateOf(false) }
 
     val (permStatus, refreshPermissions) = rememberLivePermissionStatus()
     var askedNotifOnce by remember { mutableStateOf(false) }
@@ -208,7 +210,6 @@ fun SettingsScreen(
                     options = ThemeMode.entries.map { it.label },
                     selectedIndex = state.prefs.themeMode.ordinal,
                     onSelect = { onSetThemeMode(ThemeMode.entries[it]) },
-                    scrollable = true,
                     modifier = Modifier.fillMaxWidth().testTag("settings_theme_selector")
                 )
             }
@@ -528,9 +529,19 @@ fun SettingsScreen(
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                         XButton(
-                            onClick = onExportJson,
+                            onClick = {
+                                if (includeRewardCodesInBackup) {
+                                    authenticateToExportCodes(
+                                        context = context,
+                                        onAuthenticated = { onExportJson(true) },
+                                        onError = onToast
+                                    )
+                                } else {
+                                    onExportJson(false)
+                                }
+                            },
                             variant = XButtonVariant.Outline,
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier.weight(1f).testTag("settings_export_json_button")
                         ) {
                             Icon(Icons.Outlined.Upload, contentDescription = null, modifier = Modifier.size(16.dp))
                             Text("Export JSON")
@@ -544,11 +555,41 @@ fun SettingsScreen(
                                 }
                             },
                             variant = XButtonVariant.Outline,
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier.weight(1f).testTag("settings_import_json_button")
                         ) {
                             Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(16.dp))
                             Text("Import JSON")
                         }
+                    }
+
+                    Spacer(Modifier.height(2.dp))
+                    XSeparator()
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                            Text(
+                                text = "Include reward codes in JSON backup",
+                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                color = colors.foreground
+                            )
+                            Text(
+                                text = if (includeRewardCodesInBackup) {
+                                    "Warning: exported JSON will contain readable voucher codes after fingerprint/PIN check. Store the file safely."
+                                } else {
+                                    "Off by default. Rewards cards & offers are backed up, while coupon codes stay excluded unless you turn this on."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (includeRewardCodesInBackup) colors.warning else colors.mutedForeground
+                            )
+                        }
+                        XSwitch(
+                            checked = includeRewardCodesInBackup,
+                            onCheckedChange = { includeRewardCodesInBackup = it },
+                            modifier = Modifier.testTag("settings_include_reward_codes_switch")
+                        )
                     }
                 }
                 Spacer(Modifier.height(10.dp))
@@ -594,6 +635,11 @@ fun SettingsScreen(
                 if (preview.budgetsCount > 0) add("${preview.budgetsCount} budgets")
                 if (preview.recurringRulesCount > 0) add("${preview.recurringRulesCount} recurring rules")
                 if (preview.inboxItemsCount > 0) add("${preview.inboxItemsCount} inbox items")
+                if (preview.rewardAccountsCount > 0) add("${preview.rewardAccountsCount} reward accounts")
+                if (preview.rewardCardsCount > 0) add("${preview.rewardCardsCount} reward cards")
+                if (preview.rewardOffersCount > 0) add("${preview.rewardOffersCount} reward offers")
+                if (preview.rewardRedemptionsCount > 0) add("${preview.rewardRedemptionsCount} redemptions")
+                if (preview.rewardCodesCount > 0) add("${preview.rewardCodesCount} reward codes (re-encrypted)")
             }
         }
         val exportedSubtitle = preview?.exportedAtMillis?.let {

@@ -13,6 +13,7 @@ import com.example.data.local.ReminderRepeat
 import com.example.data.local.XTrackDatabase
 import com.example.data.prefs.PreferencesRepository
 import com.example.domain.util.DateUtils
+import com.example.rewards.RewardAlarmHelper
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -219,11 +220,47 @@ class ReminderScheduler(private val context: Context) {
             alertUser = false,
             repeatEnabled = prefs.repeatPendingAlertsEnabled
         )
+        RewardAlarmHelper(context).rescheduleAll(db)
     }
 }
 
 class ReminderAlarmReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
+        if (intent.getBooleanExtra(RewardAlarmHelper.EXTRA_REWARD_ALERT, false)) {
+            val notifId = intent.getIntExtra(RewardAlarmHelper.EXTRA_REWARD_NOTIF_ID, 700_000)
+            val title = intent.getStringExtra(RewardAlarmHelper.EXTRA_REWARD_TITLE) ?: "Reward expiring soon"
+            val body = intent.getStringExtra(RewardAlarmHelper.EXTRA_REWARD_BODY) ?: "Open xTrack Rewards to redeem"
+            val offerId = intent.getLongExtra(RewardAlarmHelper.EXTRA_REWARD_OFFER_ID, -1L)
+            val cycleKey = intent.getStringExtra(RewardAlarmHelper.EXTRA_REWARD_CYCLE_KEY)
+            val redemptionId = intent.getLongExtra(RewardAlarmHelper.EXTRA_REWARD_REDEMPTION_ID, -1L)
+
+            val pendingResult = goAsync()
+            CoroutineScope(Dispatchers.IO).launch {
+                try {
+                    val dao = XTrackDatabase.getInstance(context).rewardDao()
+                    val shouldNotify = when {
+                        offerId > 0L && !cycleKey.isNullOrBlank() -> {
+                            val offer = dao.getOfferById(offerId)
+                            offer != null && offer.isActive && dao.getRedemptionForCycle(offerId, cycleKey) == null
+                        }
+                        redemptionId > 0L -> {
+                            val r = dao.getRedemptionById(redemptionId)
+                            r != null && !r.isCodeUsed && !r.codeEncrypted.isNullOrBlank()
+                        }
+                        else -> true
+                    }
+                    if (shouldNotify) {
+                        val helper = NotificationHelper(context)
+                        helper.createChannels()
+                        helper.showRewardNotification(notifId, title, body)
+                    }
+                } finally {
+                    pendingResult.finish()
+                }
+            }
+            return
+        }
+
         val id = intent.getLongExtra(NotificationConstants.EXTRA_REMINDER_ID, -1L)
         if (id <= 0L) return
         val title = intent.getStringExtra(NotificationConstants.EXTRA_REMINDER_TITLE) ?: "Reminder"
@@ -312,6 +349,7 @@ class ReminderActionReceiver : BroadcastReceiver() {
 
                     NotificationConstants.ACTION_REFRESH_TODAY_TASKS -> {
                         scheduler.scheduleMidnightTodaySync()
+                        RewardAlarmHelper(context).rescheduleAll(db)
                         notif.syncTodayTasksNotification(db, alertUser = false, repeatEnabled = repeatEnabled)
                     }
 

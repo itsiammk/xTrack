@@ -538,6 +538,17 @@ fun XSegmentedControl(
                 animationSpec = tween(150),
                 label = "xseg_bg"
             )
+            val horizontalPad = when {
+                scrollable -> 12.dp
+                options.size >= 5 -> 3.dp
+                options.size == 4 -> 6.dp
+                else -> 12.dp
+            }
+            val labelStyle = if (!scrollable && options.size >= 5) {
+                MaterialTheme.typography.labelSmall
+            } else {
+                MaterialTheme.typography.labelMedium
+            }
             Box(
                 modifier = (if (scrollable) Modifier else Modifier.weight(1f))
                     .defaultMinSize(minHeight = 36.dp)
@@ -547,12 +558,12 @@ fun XSegmentedControl(
                         if (selected) Modifier.border(0.75.dp, colors.border, itemShape) else Modifier
                     )
                     .clickable(role = Role.Tab) { onSelect(index) }
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                    .padding(horizontal = horizontalPad, vertical = 8.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
                     text = label,
-                    style = MaterialTheme.typography.labelMedium.copy(
+                    style = labelStyle.copy(
                         fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
                     ),
                     color = if (selected) colors.foreground else colors.mutedForeground,

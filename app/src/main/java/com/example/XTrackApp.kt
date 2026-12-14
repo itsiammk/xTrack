@@ -14,6 +14,9 @@ import com.example.domain.util.DateUtils
 import com.example.platform.ConnectivityMonitor
 import com.example.platform.NotificationHelper
 import com.example.platform.ReminderScheduler
+import com.example.rewards.RewardAlarmHelper
+import com.example.rewards.RewardCodeVault
+import com.example.rewards.RewardRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -36,7 +39,10 @@ class AppContainer(context: Application) {
         notifications = notifications
     )
     val excelExporter: ExcelExporter = ExcelExporter(context, db)
-    val jsonBackupManager: JsonBackupManager = JsonBackupManager(context, db, prefs)
+    val rewardCodeVault: RewardCodeVault = RewardCodeVault(context)
+    val jsonBackupManager: JsonBackupManager = JsonBackupManager(context, db, prefs, rewardCodeVault)
+    val rewardAlarmHelper: RewardAlarmHelper = RewardAlarmHelper(context)
+    val rewardRepository: RewardRepository = RewardRepository(db, rewardCodeVault, rewardAlarmHelper)
 }
 
 class XTrackApp : Application() {

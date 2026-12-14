@@ -39,6 +39,7 @@ import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.AddShoppingCart
 import androidx.compose.material.icons.outlined.ArrowDownward
 import androidx.compose.material.icons.outlined.ArrowUpward
+import androidx.compose.material.icons.outlined.CardGiftcard
 import androidx.compose.material.icons.outlined.CheckBox
 import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.Inbox
@@ -79,6 +80,7 @@ import com.example.data.local.TodoEntity
 import com.example.data.local.TransactionType
 import com.example.domain.util.DateUtils
 import com.example.domain.util.MoneyUtils
+import com.example.rewards.ExpiringRewardSummary
 import com.example.ui.AddSheetRequest
 import com.example.ui.XTrackUiState
 import com.example.ui.components.XBadge
@@ -123,7 +125,9 @@ fun HomeScreen(
     onToggleTodo: (TodoEntity) -> Unit,
     onToggleBuy: (BuyItemEntity) -> Unit,
     onViewAllBuy: () -> Unit,
-    onToast: (String) -> Unit
+    onToast: (String) -> Unit,
+    expiringRewards: List<ExpiringRewardSummary> = emptyList(),
+    onOpenRewards: () -> Unit = {}
 ) {
     val colors = XTheme.colors
     val context = LocalContext.current
@@ -625,8 +629,9 @@ fun HomeScreen(
             }
         }
 
-        // 5. Due soon (ONLY overdue + today + tomorrow)
+        // 5. Due soon (ONLY overdue + today + tomorrow + expiring reward offers)
         item {
+            val totalDueSoon = dueSoon.size + expiringRewards.size
             XCard {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -634,12 +639,12 @@ fun HomeScreen(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text("Due soon", style = MaterialTheme.typography.titleMedium, color = colors.foreground)
-                    if (dueSoon.isNotEmpty()) {
-                        XBadge(text = "${dueSoon.size}", variant = XBadgeVariant.Secondary)
+                    if (totalDueSoon > 0) {
+                        XBadge(text = "$totalDueSoon", variant = XBadgeVariant.Secondary)
                     }
                 }
                 Spacer(Modifier.height(8.dp))
-                if (dueSoon.isEmpty()) {
+                if (totalDueSoon == 0) {
                     Text(
                         text = "Nothing due today or tomorrow. You're clear.",
                         style = MaterialTheme.typography.bodySmall,
@@ -697,6 +702,46 @@ fun HomeScreen(
                                 modifier = Modifier.weight(1f).padding(end = 8.dp)
                             )
                             XBadge(text = badgeText, variant = badgeVariant)
+                        }
+                    }
+                    expiringRewards.forEachIndexed { idx, reward ->
+                        if (dueSoon.isNotEmpty() || idx > 0) XSeparator()
+                        val rewardBadge = when (reward.daysLeft) {
+                            0 -> "Ends today"
+                            1 -> "1d left"
+                            else -> "${reward.daysLeft}d left"
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable(onClick = onOpenRewards)
+                                .padding(vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.CardGiftcard,
+                                contentDescription = null,
+                                tint = colors.warning,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = reward.title,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = colors.foreground,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "Reward · ${reward.cardName}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.mutedForeground,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            XBadge(text = rewardBadge, variant = XBadgeVariant.Warning)
                         }
                     }
                 }

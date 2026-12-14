@@ -38,6 +38,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -55,13 +56,21 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.example.ai.RuleParser
+import com.example.rewards.RewardToastEvent
+import com.example.rewards.RewardsOverlaysHost
+import com.example.rewards.RewardsViewModel
+import com.example.rewards.rememberRewardsOverlayController
 import com.example.ui.components.XSeparator
 import com.example.ui.components.XToastHost
 import com.example.ui.components.XToastState
@@ -114,17 +123,33 @@ fun XTrackAppRoot(
     onRequestUnlock: () -> Unit,
     pendingDeepLinkInbox: Boolean,
     pendingDeepLinkPlan: Boolean = false,
+    pendingDeepLinkRewards: Boolean = false,
     pendingDeepLinkReminderId: Long?,
     onDeepLinksConsumed: () -> Unit
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val rewardsViewModel: RewardsViewModel = viewModel()
+    val rewardsState by rewardsViewModel.uiState.collectAsStateWithLifecycle()
+    val rewardsOverlay = rememberRewardsOverlayController()
     val context = LocalContext.current
     val navController = rememberNavController()
     val toastState = remember { XToastState() }
     var planInitialTab by remember { mutableIntStateOf(0) }
+    var planActiveTab by remember { mutableIntStateOf(0) }
     var showAddPersonSheet by remember { mutableStateOf(false) }
     val (permStatus, _) = rememberLivePermissionStatus()
     var showPermissionsOnboarding by rememberSaveable { mutableStateOf(false) }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, rewardsViewModel) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                rewardsViewModel.refreshToday()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     LaunchedEffect(state.isLoading, state.prefs.permissionsPromptShown, isLocked) {
         if (!isLocked && !state.isLoading && !state.prefs.permissionsPromptShown && !permStatus.allGranted) {
@@ -160,10 +185,31 @@ fun XTrackAppRoot(
         }
     }
 
-    LaunchedEffect(pendingDeepLinkInbox, pendingDeepLinkPlan, pendingDeepLinkReminderId, isLocked) {
+    LaunchedEffect(Unit) {
+        rewardsViewModel.events.collect { event ->
+            when (event) {
+                is RewardToastEvent.Show -> toastState.show(
+                    message = event.message,
+                    actionLabel = event.actionLabel,
+                    durationMs = event.durationMs,
+                    onAction = event.onAction
+                )
+            }
+        }
+    }
+
+    LaunchedEffect(pendingDeepLinkInbox, pendingDeepLinkPlan, pendingDeepLinkRewards, pendingDeepLinkReminderId, isLocked) {
         if (!isLocked) {
             if (pendingDeepLinkInbox) {
                 navController.navigate(XRoutes.INBOX) { launchSingleTop = true }
+                onDeepLinksConsumed()
+            } else if (pendingDeepLinkRewards) {
+                planInitialTab = 3
+                planActiveTab = 3
+                navController.navigate(XRoutes.PLAN) {
+                    popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                    launchSingleTop = true
+                }
                 onDeepLinksConsumed()
             } else if (pendingDeepLinkPlan) {
                 planInitialTab = 2 // Open directly to Reminders / Today's plan items
@@ -230,12 +276,16 @@ fun XTrackAppRoot(
                                         }
                                     }
                                     XRoutes.PLAN -> {
-                                        val tab = when (planInitialTab) {
-                                            1 -> RuleParser.ManualTab.TODO
-                                            2 -> RuleParser.ManualTab.REMINDER
-                                            else -> RuleParser.ManualTab.BUY
+                                        if (planActiveTab == 3) {
+                                            rewardsOverlay.showFabMenu = true
+                                        } else {
+                                            val tab = when (planActiveTab) {
+                                                1 -> RuleParser.ManualTab.TODO
+                                                2 -> RuleParser.ManualTab.REMINDER
+                                                else -> RuleParser.ManualTab.BUY
+                                            }
+                                            viewModel.openAddSheet(AddSheetRequest(initialTab = tab))
                                         }
-                                        viewModel.openAddSheet(AddSheetRequest(initialTab = tab))
                                     }
                                     else -> viewModel.openAddSheet(AddSheetRequest(RuleParser.ManualTab.EXPENSE))
                                 }
@@ -282,7 +332,16 @@ fun XTrackAppRoot(
                                     launchSingleTop = true
                                 }
                             },
-                            onToast = { viewModel.emitToast(it) }
+                            onToast = { viewModel.emitToast(it) },
+                            expiringRewards = rewardsState.homeExpiringSummaries,
+                            onOpenRewards = {
+                                planInitialTab = 3
+                                planActiveTab = 3
+                                navController.navigate(XRoutes.PLAN) {
+                                    popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                                    launchSingleTop = true
+                                }
+                            }
                         )
                     }
 
@@ -334,7 +393,15 @@ fun XTrackAppRoot(
                             onToggleTodo = { viewModel.toggleTodo(it) },
                             onDeleteTodo = { viewModel.deleteTodo(it) },
                             onToggleReminder = { viewModel.toggleReminder(it) },
-                            onDeleteReminder = { viewModel.deleteReminder(it) }
+                            onDeleteReminder = { viewModel.deleteReminder(it) },
+                            rewardsState = rewardsState,
+                            rewardsOverlay = rewardsOverlay,
+                            onSelectRewardFilter = { rewardsViewModel.setFilter(it) },
+                            onMoveRewardAccount = { id, delta -> rewardsViewModel.moveAccount(id, delta) },
+                            onDecryptRewardCode = { rewardsViewModel.decryptCode(it) },
+                            onToggleRewardCodeUsed = { r, used -> rewardsViewModel.setCodeUsed(r, used) },
+                            onRewardToast = { rewardsViewModel.emitToast(it) },
+                            onTabChanged = { planActiveTab = it }
                         )
                     }
 
@@ -354,7 +421,7 @@ fun XTrackAppRoot(
                             onSetCustomGeminiApiKey = { viewModel.setCustomGeminiApiKey(it) },
                             onRetryWaiting = { viewModel.retryAllWaiting() },
                             onOpenExportExcel = { viewModel.openExportSheet(true) },
-                            onExportJson = { viewModel.exportJsonBackup() },
+                            onExportJson = { includeCodes -> viewModel.exportJsonBackup(includeCodes) },
                             onImportJson = { raw, replace -> viewModel.importJsonBackup(raw, replace) },
                             onSaveAccount = { viewModel.saveAccount(it) },
                             onArchiveOrDeleteAccount = { viewModel.archiveOrDeleteAccount(it) },
@@ -426,6 +493,13 @@ fun XTrackAppRoot(
                     onDismiss = { viewModel.dismissCompleteRecurringReminder() }
                 )
             }
+
+            // Rewards Sheets & Confirmation Dialogs
+            RewardsOverlaysHost(
+                controller = rewardsOverlay,
+                state = rewardsState,
+                viewModel = rewardsViewModel
+            )
 
             // First-launch Permissions Setup Sheet (latched so granting permissions updates badges cleanly without mid-callback disposal)
             if (showPermissionsOnboarding &&

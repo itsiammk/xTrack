@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AddShoppingCart
@@ -31,10 +32,12 @@ import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -62,6 +65,11 @@ import com.example.ui.components.XCard
 import com.example.ui.components.XCheckbox
 import com.example.ui.components.XEmptyState
 import com.example.ui.components.XSegmentedControl
+import com.example.rewards.RewardFilter
+import com.example.rewards.RewardRedemptionEntity
+import com.example.rewards.RewardsOverlayController
+import com.example.rewards.RewardsUiState
+import com.example.rewards.rewardsTabItems
 import com.example.ui.theme.XTheme
 
 @Composable
@@ -74,7 +82,15 @@ fun PlanScreen(
     onToggleTodo: (TodoEntity) -> Unit,
     onDeleteTodo: (TodoEntity) -> Unit,
     onToggleReminder: (ReminderEntity) -> Unit,
-    onDeleteReminder: (ReminderEntity) -> Unit
+    onDeleteReminder: (ReminderEntity) -> Unit,
+    rewardsState: RewardsUiState = RewardsUiState(),
+    rewardsOverlay: RewardsOverlayController? = null,
+    onSelectRewardFilter: (RewardFilter) -> Unit = {},
+    onMoveRewardAccount: (Long, Int) -> Unit = { _, _ -> },
+    onDecryptRewardCode: suspend (RewardRedemptionEntity) -> String? = { null },
+    onToggleRewardCodeUsed: (RewardRedemptionEntity, Boolean) -> Unit = { _, _ -> },
+    onRewardToast: (String) -> Unit = {},
+    onTabChanged: (Int) -> Unit = {}
 ) {
     val colors = XTheme.colors
     val today = remember(state.prefs.timeZoneMode) { DateUtils.todayEpochDay() }
@@ -83,8 +99,17 @@ fun PlanScreen(
 
     var selectedTab by rememberSaveable(initialTab) { mutableIntStateOf(initialTab) }
     var doneExpanded by remember { mutableStateOf(false) }
+    val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+    var collapsedAccounts by remember { mutableStateOf(emptySet<Long>()) }
+    var collapsedCards by remember { mutableStateOf(emptySet<Long>()) }
+
+    LaunchedEffect(selectedTab) {
+        onTabChanged(selectedTab)
+    }
 
     LazyColumn(
+        state = listState,
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 104.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -94,7 +119,7 @@ fun PlanScreen(
         }
         item {
             XSegmentedControl(
-                options = listOf("Buy", "To-do", "Reminders"),
+                options = listOf("Buy", "To-do", "Reminders", "Rewards"),
                 selectedIndex = selectedTab,
                 onSelect = { selectedTab = it; doneExpanded = false }
             )
@@ -314,6 +339,44 @@ fun PlanScreen(
                         }
                     }
                 }
+            }
+
+            3 -> { // Rewards
+                rewardsTabItems(
+                    headerItemCount = 2,
+                    state = rewardsState,
+                    listState = listState,
+                    coroutineScope = scope,
+                    collapsedAccounts = collapsedAccounts,
+                    collapsedCards = collapsedCards,
+                    historyExpanded = doneExpanded,
+                    onToggleAccountCollapsed = { id ->
+                        collapsedAccounts = if (id in collapsedAccounts) collapsedAccounts - id else collapsedAccounts + id
+                    },
+                    onEnsureAccountExpanded = { id ->
+                        if (id in collapsedAccounts) collapsedAccounts = collapsedAccounts - id
+                    },
+                    onToggleCardCollapsed = { id ->
+                        collapsedCards = if (id in collapsedCards) collapsedCards - id else collapsedCards + id
+                    },
+                    onToggleHistoryExpanded = { doneExpanded = !doneExpanded },
+                    onSelectFilter = onSelectRewardFilter,
+                    onAddAccount = { rewardsOverlay?.openAddAccount() },
+                    onAddCardForAccount = { accId -> rewardsOverlay?.openAddCard(accId) },
+                    onAddOfferForCard = { cardId -> rewardsOverlay?.openAddOffer(cardId) },
+                    onEditAccount = { rewardsOverlay?.openEditAccount(it) },
+                    onMoveAccount = onMoveRewardAccount,
+                    onDeleteAccount = { rewardsOverlay?.confirmDeleteAccount = it },
+                    onEditCard = { rewardsOverlay?.openEditCard(it) },
+                    onDeleteCard = { rewardsOverlay?.confirmDeleteCard = it },
+                    onEditOffer = { rewardsOverlay?.openEditOffer(it) },
+                    onDeleteOffer = { rewardsOverlay?.confirmDeleteOffer = it },
+                    onRedeemOffer = { rewardsOverlay?.redeemingOffer = it },
+                    onOpenOfferDetail = { rewardsOverlay?.detailOfferId = it.offer.id },
+                    onDecryptCode = onDecryptRewardCode,
+                    onToggleCodeUsed = onToggleRewardCodeUsed,
+                    onToast = onRewardToast
+                )
             }
         }
     }

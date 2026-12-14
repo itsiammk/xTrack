@@ -31,6 +31,7 @@ object NotificationConstants {
     const val EXTRA_OPEN_REMINDER_ID = "extra_open_reminder_id"
     const val EXTRA_OPEN_INBOX = "extra_open_inbox"
     const val EXTRA_OPEN_PLAN = "extra_open_plan"
+    const val EXTRA_OPEN_REWARDS = "extra_open_rewards"
 
     const val ACTION_REMINDER_DONE = "com.example.ACTION_REMINDER_DONE"
     const val ACTION_REMINDER_SNOOZE = "com.example.ACTION_REMINDER_SNOOZE"
@@ -406,6 +407,37 @@ class NotificationHelper(private val context: Context) {
 
         runCatching {
             NotificationManagerCompat.from(context).notify(40_001, notif)
+        }
+    }
+
+    fun showRewardNotification(
+        notifId: Int,
+        title: String,
+        body: String
+    ) {
+        if (!hasNotificationPermission()) return
+        val openIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(NotificationConstants.EXTRA_OPEN_REWARDS, true)
+        }
+        val openPi = PendingIntent.getActivity(
+            context,
+            notifId,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val notif = NotificationCompat.Builder(context, NotificationConstants.CHANNEL_REMINDERS)
+            .setSmallIcon(R.drawable.ic_notification_bell)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setCategory(NotificationCompat.CATEGORY_REMINDER)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setAutoCancel(true)
+            .setContentIntent(openPi)
+            .build()
+
+        runCatching {
+            NotificationManagerCompat.from(context).notify(notifId, notif)
         }
     }
 

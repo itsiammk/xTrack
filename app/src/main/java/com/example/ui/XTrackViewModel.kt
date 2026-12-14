@@ -896,15 +896,18 @@ class XTrackViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun exportJsonBackup() {
+    fun exportJsonBackup(includeRewardCodes: Boolean = false) {
         viewModelScope.launch {
             _uiState.update { it.copy(isExporting = true) }
             try {
                 val file = withContext(Dispatchers.IO) {
-                    container.jsonBackupManager.exportToFile()
+                    container.jsonBackupManager.exportToFile(includeRewardCodes = includeRewardCodes)
                 }
                 shareFile(file = file, mimeType = "application/json", title = "Share xTrack JSON backup")
-                emitToast("Backup ready to share")
+                emitToast(
+                    if (includeRewardCodes) "Backup ready to share (includes reward codes)"
+                    else "Backup ready to share"
+                )
             } catch (e: Exception) {
                 Log.e(TAG, "JSON export failed", e)
                 emitToast("Backup failed: ${e.localizedMessage ?: "unknown error"}")

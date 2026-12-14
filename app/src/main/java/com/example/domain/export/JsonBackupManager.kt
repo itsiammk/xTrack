@@ -22,6 +22,14 @@ import com.example.data.local.XTrackDatabase
 import com.example.data.prefs.AppTimeZoneMode
 import com.example.data.prefs.PreferencesRepository
 import com.example.domain.util.DateUtils
+import com.example.rewards.RewardAccountEntity
+import com.example.rewards.RewardCardEntity
+import com.example.rewards.RewardCardType
+import com.example.rewards.RewardCodeVault
+import com.example.rewards.RewardCycleBasis
+import com.example.rewards.RewardFrequency
+import com.example.rewards.RewardOfferEntity
+import com.example.rewards.RewardRedemptionEntity
 import com.example.ui.theme.ThemeMode
 import org.json.JSONArray
 import org.json.JSONObject
@@ -40,11 +48,17 @@ data class BackupPreview(
     val buyItemsCount: Int,
     val budgetsCount: Int,
     val recurringRulesCount: Int,
-    val inboxItemsCount: Int
+    val inboxItemsCount: Int,
+    val rewardAccountsCount: Int = 0,
+    val rewardCardsCount: Int = 0,
+    val rewardOffersCount: Int = 0,
+    val rewardRedemptionsCount: Int = 0,
+    val rewardCodesCount: Int = 0
 ) {
     val totalRecords: Int
         get() = transactionsCount + ledgerEntriesCount + remindersCount + todosCount +
-            buyItemsCount + budgetsCount + recurringRulesCount + inboxItemsCount
+            buyItemsCount + budgetsCount + recurringRulesCount + inboxItemsCount +
+            rewardAccountsCount + rewardCardsCount + rewardOffersCount + rewardRedemptionsCount
 }
 
 data class ImportResult(
@@ -55,13 +69,15 @@ data class ImportResult(
 class JsonBackupManager(
     private val context: Context,
     private val db: XTrackDatabase,
-    private val prefs: PreferencesRepository
+    private val prefs: PreferencesRepository,
+    private val rewardCodeVault: RewardCodeVault = RewardCodeVault(context)
 ) {
     companion object {
         private val knownSectionKeys = listOf(
             "accounts", "categories", "people", "transactions",
             "ledgerEntries", "buyItems", "todos", "reminders",
-            "budgets", "recurringRules", "inboxItems"
+            "budgets", "recurringRules", "inboxItems",
+            "rewardAccounts", "rewardCards", "rewardOffers", "rewardRedemptions"
         )
 
         /** Parses and validates a JSON backup without mutating the database. Throws if invalid. */
@@ -71,6 +87,16 @@ class JsonBackupManager(
             val hasKnownSection = knownSectionKeys.any { root.optJSONArray(it) != null }
             if (!hasKnownSection) {
                 throw IllegalArgumentException("Not a valid xTrack backup file")
+            }
+            val redemptionsArr = root.optJSONArray("rewardRedemptions")
+            var codesCount = 0
+            if (redemptionsArr != null) {
+                for (i in 0 until redemptionsArr.length()) {
+                    val o = redemptionsArr.optJSONObject(i) ?: continue
+                    if (o.has("codePlaintext") && !o.isNull("codePlaintext") && o.optString("codePlaintext", "").isNotBlank()) {
+                        codesCount++
+                    }
+                }
             }
             return BackupPreview(
                 version = root.optInt("version", 1),
@@ -85,19 +111,25 @@ class JsonBackupManager(
                 buyItemsCount = root.optJSONArray("buyItems")?.length() ?: 0,
                 budgetsCount = root.optJSONArray("budgets")?.length() ?: 0,
                 recurringRulesCount = root.optJSONArray("recurringRules")?.length() ?: 0,
-                inboxItemsCount = root.optJSONArray("inboxItems")?.length() ?: 0
+                inboxItemsCount = root.optJSONArray("inboxItems")?.length() ?: 0,
+                rewardAccountsCount = root.optJSONArray("rewardAccounts")?.length() ?: 0,
+                rewardCardsCount = root.optJSONArray("rewardCards")?.length() ?: 0,
+                rewardOffersCount = root.optJSONArray("rewardOffers")?.length() ?: 0,
+                rewardRedemptionsCount = redemptionsArr?.length() ?: 0,
+                rewardCodesCount = codesCount
             )
         }
     }
 
-    suspend fun exportToFile(): File {
+    suspend fun exportToFile(includeRewardCodes: Boolean = false): File {
         val currentPrefs = prefs.getCurrent()
         val habits = prefs.getHabits()
 
         val root = JSONObject()
         root.put("app", "xTrack")
-        root.put("version", 3)
+        root.put("version", 4)
         root.put("exportedAt", System.currentTimeMillis())
+        root.put("includesRewardCodes", includeRewardCodes)
 
         root.put("preferences", JSONObject().apply {
             put("themeMode", currentPrefs.themeMode.name)
@@ -275,6 +307,64 @@ class JsonBackupManager(
             }
         })
 
+        // Rewards section (coupon codes are included ONLY when user explicitly opted in)
+        val rewardDao = db.rewardDao()
+        root.put("rewardAccounts", JSONArray().apply {
+            rewardDao.getAccounts().forEach { ra ->
+                put(JSONObject().apply {
+                    put("id", ra.id)
+                    put("name", ra.name)
+                    put("sortOrder", ra.sortOrder)
+                })
+            }
+        })
+        root.put("rewardCards", JSONArray().apply {
+            rewardDao.getCards().forEach { rc ->
+                put(JSONObject().apply {
+                    put("id", rc.id)
+                    put("accountId", rc.accountId)
+                    put("name", rc.name)
+                    put("type", rc.type)
+                    rc.last4?.let { put("last4", it) }
+                })
+            }
+        })
+        root.put("rewardOffers", JSONArray().apply {
+            rewardDao.getAllOffers().forEach { ro ->
+                put(JSONObject().apply {
+                    put("id", ro.id)
+                    put("cardId", ro.cardId)
+                    put("title", ro.title)
+                    put("frequency", ro.frequency)
+                    ro.customIntervalMonths?.let { put("customIntervalMonths", it) }
+                    put("cycleBasis", ro.cycleBasis)
+                    ro.anchorDate?.let { put("anchorDate", it) }
+                    ro.valueInr?.let { put("valueInr", it) }
+                    put("notes", ro.notes)
+                    put("isActive", ro.isActive)
+                })
+            }
+        })
+        root.put("rewardRedemptions", JSONArray().apply {
+            rewardDao.getAllRedemptions().forEach { rr ->
+                put(JSONObject().apply {
+                    put("id", rr.id)
+                    put("offerId", rr.offerId)
+                    put("cycleKey", rr.cycleKey)
+                    put("redeemedOn", rr.redeemedOn)
+                    rr.valueInr?.let { put("valueInr", it) }
+                    put("isCodeUsed", rr.isCodeUsed)
+                    rr.codeExpiry?.let { put("codeExpiry", it) }
+                    if (includeRewardCodes && !rr.codeEncrypted.isNullOrBlank()) {
+                        val decrypted = rewardCodeVault.decryptCode(rr.codeEncrypted)
+                        if (!decrypted.isNullOrBlank()) {
+                            put("codePlaintext", decrypted)
+                        }
+                    }
+                })
+            }
+        })
+
         val exportDir = File(context.cacheDir, "exports").apply { mkdirs() }
         val file = File(exportDir, "xTrack_backup_${DateUtils.formatIsoDate(DateUtils.todayEpochDay())}.json")
         file.writeText(root.toString(2), Charsets.UTF_8)
@@ -294,9 +384,18 @@ class JsonBackupManager(
         var importedCount = 0
         var skippedDuplicates = 0
         val accountIdMap = mutableMapOf<Long, Long>()
+        val oldVaultRefsToDelete = if (replaceAll) {
+            db.rewardDao().getAllRedemptions().mapNotNull { it.codeEncrypted }
+        } else emptyList()
+        val newlyCreatedVaultRefs = mutableListOf<String>()
 
+        try {
         db.withTransaction {
             if (replaceAll) {
+                db.rewardDao().deleteAllRedemptions()
+                db.rewardDao().deleteAllOffers()
+                db.rewardDao().deleteAllCards()
+                db.rewardDao().deleteAllAccounts()
                 db.expenseItemDao().deleteAll()
                 db.transactionDao().deleteAll()
                 db.ledgerEntryDao().deleteAll()
@@ -718,7 +817,186 @@ class JsonBackupManager(
                     }
                 }
             }
+
+            // 11c. Rewards (Accounts -> Cards -> Offers -> Redemptions; re-encrypt any exported codes immediately)
+            val rewardDao = db.rewardDao()
+            val rewardAccountIdMap = mutableMapOf<Long, Long>()
+            val existingRewardAccounts = rewardDao.getAccounts().toMutableList()
+            root.optJSONArray("rewardAccounts")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val oldId = o.optLong("id", 0L)
+                    val name = o.optNullableString("name") ?: continue
+                    val sortOrder = o.optInt("sortOrder", existingRewardAccounts.size)
+                    val existing = if (!replaceAll) {
+                        existingRewardAccounts.firstOrNull { it.name.trim().equals(name, ignoreCase = true) }
+                    } else null
+                    val newId = if (existing != null) {
+                        existing.id
+                    } else {
+                        val entity = RewardAccountEntity(
+                            id = if (replaceAll && oldId > 0L) oldId else 0L,
+                            name = name,
+                            sortOrder = sortOrder
+                        )
+                        val insertedId = rewardDao.insertAccount(entity)
+                        existingRewardAccounts.add(entity.copy(id = insertedId))
+                        importedCount++
+                        insertedId
+                    }
+                    if (oldId > 0L) rewardAccountIdMap[oldId] = newId
+                }
+            }
+
+            val rewardCardIdMap = mutableMapOf<Long, Long>()
+            val existingRewardCards = rewardDao.getCards().toMutableList()
+            root.optJSONArray("rewardCards")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val oldId = o.optLong("id", 0L)
+                    val oldAccId = o.optLong("accountId", 0L)
+                    val mappedAccId = rewardAccountIdMap[oldAccId] ?: continue
+                    val name = o.optNullableString("name") ?: continue
+                    val type = o.optNullableString("type") ?: RewardCardType.CREDIT
+                    val last4 = o.optNullableString("last4")
+                    val existing = if (!replaceAll) {
+                        existingRewardCards.firstOrNull {
+                            it.accountId == mappedAccId &&
+                                it.name.trim().equals(name, ignoreCase = true) &&
+                                it.type == type &&
+                                (it.last4.orEmpty() == last4.orEmpty())
+                        }
+                    } else null
+                    val newId = if (existing != null) {
+                        existing.id
+                    } else {
+                        val entity = RewardCardEntity(
+                            id = if (replaceAll && oldId > 0L) oldId else 0L,
+                            accountId = mappedAccId,
+                            name = name,
+                            type = type,
+                            last4 = last4
+                        )
+                        val insertedId = rewardDao.insertCard(entity)
+                        existingRewardCards.add(entity.copy(id = insertedId))
+                        importedCount++
+                        insertedId
+                    }
+                    if (oldId > 0L) rewardCardIdMap[oldId] = newId
+                }
+            }
+
+            val rewardOfferIdMap = mutableMapOf<Long, Long>()
+            val existingRewardOffers = rewardDao.getAllOffers().toMutableList()
+            root.optJSONArray("rewardOffers")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val oldId = o.optLong("id", 0L)
+                    val oldCardId = o.optLong("cardId", 0L)
+                    val mappedCardId = rewardCardIdMap[oldCardId] ?: continue
+                    val title = o.optNullableString("title") ?: continue
+                    val frequency = o.optNullableString("frequency") ?: RewardFrequency.MONTHLY
+                    val customMonths = if (o.has("customIntervalMonths") && !o.isNull("customIntervalMonths")) {
+                        o.optInt("customIntervalMonths").takeIf { it > 0 }
+                    } else null
+                    val cycleBasis = o.optNullableString("cycleBasis") ?: RewardCycleBasis.CALENDAR
+                    val anchorDate = o.optNullableLong("anchorDate")
+                    val valueInr = o.optNullableLong("valueInr")
+                    val notes = o.optString("notes", "").trim()
+                    val isActive = o.optBoolean("isActive", true)
+
+                    val existing = if (!replaceAll) {
+                        existingRewardOffers.firstOrNull {
+                            it.cardId == mappedCardId &&
+                                it.title.trim().equals(title, ignoreCase = true) &&
+                                it.frequency == frequency &&
+                                it.cycleBasis == cycleBasis
+                        }
+                    } else null
+                    val newId = if (existing != null) {
+                        existing.id
+                    } else {
+                        val entity = RewardOfferEntity(
+                            id = if (replaceAll && oldId > 0L) oldId else 0L,
+                            cardId = mappedCardId,
+                            title = title,
+                            frequency = frequency,
+                            customIntervalMonths = customMonths,
+                            cycleBasis = cycleBasis,
+                            anchorDate = anchorDate,
+                            valueInr = valueInr,
+                            notes = notes,
+                            isActive = isActive
+                        )
+                        val insertedId = rewardDao.insertOffer(entity)
+                        existingRewardOffers.add(entity.copy(id = insertedId))
+                        importedCount++
+                        insertedId
+                    }
+                    if (oldId > 0L) rewardOfferIdMap[oldId] = newId
+                }
+            }
+
+            root.optJSONArray("rewardRedemptions")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val oldOfferId = o.optLong("offerId", 0L)
+                    val mappedOfferId = rewardOfferIdMap[oldOfferId] ?: continue
+                    val cycleKey = o.optNullableString("cycleKey") ?: continue
+                    val redeemedOn = o.optLong("redeemedOn", DateUtils.todayEpochDay())
+                    val valueInr = o.optNullableLong("valueInr")
+                    val isCodeUsed = o.optBoolean("isCodeUsed", false)
+                    val codeExpiry = o.optNullableLong("codeExpiry")
+                    val plaintextCode = o.optNullableString("codePlaintext")
+
+                    val existing = if (!replaceAll) {
+                        rewardDao.getRedemptionForCycle(mappedOfferId, cycleKey)
+                    } else null
+
+                    if (existing != null) {
+                        // On merge: if existing lacks a code and backup has one, import & encrypt the code cleanly
+                        if (existing.codeEncrypted.isNullOrBlank() && !plaintextCode.isNullOrBlank()) {
+                            val ref = rewardCodeVault.storeCode(plaintextCode)
+                            if (ref != null) newlyCreatedVaultRefs.add(ref)
+                            rewardDao.updateRedemption(
+                                existing.copy(
+                                    codeEncrypted = ref,
+                                    isCodeUsed = isCodeUsed,
+                                    codeExpiry = codeExpiry ?: existing.codeExpiry
+                                )
+                            )
+                            importedCount++
+                        } else {
+                            skippedDuplicates++
+                        }
+                    } else {
+                        val encryptedRef = if (!plaintextCode.isNullOrBlank()) {
+                            rewardCodeVault.storeCode(plaintextCode)?.also { newlyCreatedVaultRefs.add(it) }
+                        } else null
+                        rewardDao.upsertRedemption(
+                            RewardRedemptionEntity(
+                                id = 0L,
+                                offerId = mappedOfferId,
+                                cycleKey = cycleKey,
+                                redeemedOn = redeemedOn,
+                                valueInr = valueInr,
+                                codeEncrypted = encryptedRef,
+                                isCodeUsed = isCodeUsed,
+                                codeExpiry = codeExpiry
+                            )
+                        )
+                        importedCount++
+                    }
+                }
+            }
         }
+        } catch (t: Throwable) {
+            // Rollback any newly written vault files if the DB transaction aborted
+            newlyCreatedVaultRefs.forEach { rewardCodeVault.deleteCode(it) }
+            throw t
+        }
+        // Transaction succeeded; safely clean up old vault files from replaced redemptions
+        oldVaultRefsToDelete.forEach { rewardCodeVault.deleteCode(it) }
 
         // 12. Restore or merge AI learned habits
         root.optJSONObject("habits")?.let { habitsObj ->
