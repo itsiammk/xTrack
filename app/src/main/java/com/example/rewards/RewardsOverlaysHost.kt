@@ -29,6 +29,7 @@ class RewardsOverlayController {
 
     var detailOfferId by mutableStateOf<Long?>(null)
     var duplicatingAccount by mutableStateOf<RewardAccountUi?>(null)
+    var duplicatingOffer by mutableStateOf<RewardOfferUi?>(null)
 
     var confirmDeleteAccount by mutableStateOf<RewardAccountEntity?>(null)
     var confirmDeleteCard by mutableStateOf<RewardCardEntity?>(null)
@@ -144,11 +145,21 @@ fun RewardsOverlaysHost(
         )
     }
 
+    controller.duplicatingOffer?.let { offerUi ->
+        DuplicateOfferToCardSheet(
+            offerUi = offerUi,
+            accounts = state.allAccountsRaw,
+            cards = state.allCardsRaw,
+            onConfirm = { targetCard ->
+                viewModel.duplicateOfferToCard(offerUi.offer, targetCard)
+            },
+            onDismiss = { controller.duplicatingOffer = null }
+        )
+    }
+
     controller.redeemingOffer?.let { offerUi ->
         RedeemOfferSheet(
             offerUi = offerUi,
-            onExtractFromText = { raw -> viewModel.extractCouponFromText(raw) },
-            onExtractFromImage = { uri -> viewModel.extractCouponFromImage(uri) },
             onSave = { redeemedOn, valueInr, code, used, expiry ->
                 viewModel.redeemOffer(
                     offerUi = offerUi,
@@ -170,8 +181,6 @@ fun RewardsOverlaysHost(
             offerUi = editOfferUi,
             editingRedemption = editRedemption,
             initialDecryptedCode = controller.editingRedemptionCode,
-            onExtractFromText = { raw -> viewModel.extractCouponFromText(raw) },
-            onExtractFromImage = { uri -> viewModel.extractCouponFromImage(uri) },
             onSave = { redeemedOn, valueInr, code, used, expiry ->
                 viewModel.updateRedemption(
                     redemption = editRedemption.copy(

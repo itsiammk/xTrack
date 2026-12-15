@@ -24,6 +24,7 @@ import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.CalendarToday
 import androidx.compose.material.icons.outlined.CheckCircleOutline
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.PeopleOutline
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -39,7 +40,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.ai.RuleParser
 import com.example.data.local.LedgerEntryEntity
@@ -57,6 +60,7 @@ import com.example.ui.components.XButtonSize
 import com.example.ui.components.XButtonVariant
 import com.example.ui.components.XCard
 import com.example.ui.components.XDatePickerSheet
+import com.example.ui.components.XDialog
 import com.example.ui.components.XEmptyState
 import com.example.ui.components.XInput
 import com.example.ui.components.XSelectSheet
@@ -75,6 +79,8 @@ fun PeopleScreen(
     onDismissAddPerson: () -> Unit,
     onSelectPerson: (Long?) -> Unit,
     onCreatePerson: (String, String) -> Unit,
+    onUpdatePerson: (PersonEntity, String, String) -> Unit = { _, _, _ -> },
+    onDeletePerson: (PersonEntity) -> Unit = {},
     onOpenAddLedger: (AddSheetRequest) -> Unit,
     onSaveLedgerEntry: (LedgerEntryEntity) -> Unit,
     onDeleteLedgerEntry: (LedgerEntryEntity) -> Unit
@@ -87,6 +93,11 @@ fun PeopleScreen(
             person = selectedPerson,
             state = state,
             onBack = { onSelectPerson(null) },
+            onUpdatePerson = { name, aliases -> onUpdatePerson(selectedPerson, name, aliases) },
+            onDeletePerson = {
+                onDeletePerson(selectedPerson)
+                onSelectPerson(null)
+            },
             onOpenAddLedger = {
                 onOpenAddLedger(
                     AddSheetRequest(
@@ -239,6 +250,8 @@ private fun PersonDetailView(
     person: PersonEntity,
     state: XTrackUiState,
     onBack: () -> Unit,
+    onUpdatePerson: (String, String) -> Unit,
+    onDeletePerson: () -> Unit,
     onOpenAddLedger: () -> Unit,
     onSaveLedgerEntry: (LedgerEntryEntity) -> Unit,
     onDeleteLedgerEntry: (LedgerEntryEntity) -> Unit
@@ -252,6 +265,8 @@ private fun PersonDetailView(
     val accountsById = remember(state.accounts) { state.accounts.associateBy { it.id } }
 
     var showSettleSheet by remember { mutableStateOf(false) }
+    var showEditPersonSheet by remember { mutableStateOf(false) }
+    var showDeletePersonDialog by remember { mutableStateOf(false) }
 
     Column(modifier = Modifier.fillMaxSize()) {
         Row(
@@ -261,7 +276,36 @@ private fun PersonDetailView(
             IconButton(onClick = onBack) {
                 Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back to People", tint = colors.foreground)
             }
-            Text(person.name, style = MaterialTheme.typography.titleLarge, color = colors.foreground, modifier = Modifier.weight(1f))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = person.name,
+                    style = MaterialTheme.typography.titleLarge,
+                    color = colors.foreground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (person.aliases.isNotBlank()) {
+                    Text(
+                        text = person.aliases,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.mutedForeground,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            IconButton(
+                onClick = { showEditPersonSheet = true },
+                modifier = Modifier.testTag("person_edit_button")
+            ) {
+                Icon(Icons.Outlined.Edit, contentDescription = "Edit ${person.name}", tint = colors.foreground)
+            }
+            IconButton(
+                onClick = { showDeletePersonDialog = true },
+                modifier = Modifier.testTag("person_delete_button")
+            ) {
+                Icon(Icons.Outlined.DeleteOutline, contentDescription = "Delete ${person.name}", tint = colors.destructive)
+            }
         }
         XSeparator()
 
@@ -445,5 +489,62 @@ private fun PersonDetailView(
         if (showDatePicker) {
             XDatePickerSheet(initialEpochDay = dateDay, onSelect = { dateDay = it }, onDismiss = { showDatePicker = false })
         }
+    }
+
+    if (showEditPersonSheet) {
+        var editName by remember(person.id, person.name) { mutableStateOf(person.name) }
+        var editAliases by remember(person.id, person.aliases) { mutableStateOf(person.aliases) }
+        var editErr by remember { mutableStateOf<String?>(null) }
+        XSheet(onDismiss = { showEditPersonSheet = false }, title = "Edit person") {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                XInput(
+                    value = editName,
+                    onValueChange = { editName = it; editErr = null },
+                    label = "Name",
+                    placeholder = "e.g. Kamlesh",
+                    errorText = editErr,
+                    modifier = Modifier.testTag("person_edit_name_input")
+                )
+                XInput(
+                    value = editAliases,
+                    onValueChange = { editAliases = it },
+                    label = "Aliases (optional)",
+                    placeholder = "Comma-separated nicknames for voice/AI matching",
+                    modifier = Modifier.testTag("person_edit_aliases_input")
+                )
+                XButton(
+                    onClick = {
+                        if (editName.isBlank()) {
+                            editErr = "Enter a name"
+                            return@XButton
+                        }
+                        onUpdatePerson(editName.trim(), editAliases.trim())
+                        showEditPersonSheet = false
+                    },
+                    modifier = Modifier.fillMaxWidth().testTag("person_edit_save_button")
+                ) { Text("Save changes") }
+            }
+        }
+    }
+
+    if (showDeletePersonDialog) {
+        val entryCount = entries.size
+        val desc = if (entryCount == 0) {
+            "Remove ${person.name} from People? They have no ledger entries."
+        } else {
+            val word = if (entryCount == 1) "1 ledger entry" else "$entryCount ledger entries"
+            "Deleting ${person.name} will also permanently delete $word. Any regular transactions will be kept without the person tag."
+        }
+        XDialog(
+            title = "Delete ${person.name}?",
+            description = desc,
+            confirmLabel = "Delete",
+            destructive = true,
+            onConfirm = {
+                showDeletePersonDialog = false
+                onDeletePerson()
+            },
+            onDismiss = { showDeletePersonDialog = false }
+        )
     }
 }

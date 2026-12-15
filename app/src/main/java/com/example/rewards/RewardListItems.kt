@@ -580,6 +580,7 @@ fun RewardOfferRow(
     onCheckboxClick: () -> Unit,
     onRowClick: () -> Unit,
     onEdit: () -> Unit,
+    onDuplicateToCard: () -> Unit = {},
     onDelete: () -> Unit
 ) {
     val colors = XTheme.colors
@@ -729,6 +730,11 @@ fun RewardOfferRow(
                     text = { Text("Edit offer") },
                     leadingIcon = { Icon(Icons.Outlined.Edit, contentDescription = null) },
                     onClick = { menuExpanded = false; onEdit() }
+                )
+                DropdownMenuItem(
+                    text = { Text("Copy to another card") },
+                    leadingIcon = { Icon(Icons.Outlined.ContentCopy, contentDescription = null) },
+                    onClick = { menuExpanded = false; onDuplicateToCard() }
                 )
                 DropdownMenuItem(
                     text = { Text("Delete offer", color = colors.destructive) },

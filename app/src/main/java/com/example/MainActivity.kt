@@ -1,8 +1,6 @@
 package com.example
 
 import android.content.Intent
-import android.net.Uri
-import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.compose.setContent
@@ -35,7 +33,6 @@ class MainActivity : FragmentActivity() {
     private var pendingDeepLinkRewards by mutableStateOf(false)
     private var pendingDeepLinkReminderId by mutableStateOf<Long?>(null)
     private var pendingSharedText by mutableStateOf<String?>(null)
-    private var pendingSharedImageUri by mutableStateOf<Uri?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -74,14 +71,12 @@ class MainActivity : FragmentActivity() {
                 pendingDeepLinkRewards = pendingDeepLinkRewards,
                 pendingDeepLinkReminderId = pendingDeepLinkReminderId,
                 pendingSharedText = pendingSharedText,
-                pendingSharedImageUri = pendingSharedImageUri,
                 onDeepLinksConsumed = {
                     pendingDeepLinkInbox = false
                     pendingDeepLinkPlan = false
                     pendingDeepLinkRewards = false
                     pendingDeepLinkReminderId = null
                     pendingSharedText = null
-                    pendingSharedImageUri = null
                 }
             )
         }
@@ -116,16 +111,6 @@ class MainActivity : FragmentActivity() {
                 val shared = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim()
                 if (!shared.isNullOrEmpty()) {
                     pendingSharedText = shared
-                }
-            } else if (mime.startsWith("image/")) {
-                val uri: Uri? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
-                } else {
-                    @Suppress("DEPRECATION")
-                    intent.getParcelableExtra(Intent.EXTRA_STREAM)
-                }
-                if (uri != null) {
-                    pendingSharedImageUri = uri
                 }
             }
             return

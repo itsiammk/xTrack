@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import androidx.room.withTransaction
+import com.example.data.local.AccountType
 import com.example.data.local.BuyDueType
 import com.example.data.local.ReminderEntity
 import com.example.data.local.ReminderRepeat
@@ -19,6 +20,14 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
 class ReminderScheduler(private val context: Context) {
+    companion object {
+        const val EXTRA_CC_DUE_ALERT = "extra_cc_due_alert"
+        const val EXTRA_CC_ACCOUNT_ID = "extra_cc_account_id"
+        const val EXTRA_CC_ACCOUNT_NAME = "extra_cc_account_name"
+        const val EXTRA_CC_DAYS_BEFORE = "extra_cc_days_before"
+        private const val CC_REQ_CODE_BASE = 850_000
+    }
+
     private val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
 
     fun canScheduleExact(): Boolean {
@@ -209,6 +218,61 @@ class ReminderScheduler(private val context: Context) {
         }
     }
 
+    suspend fun scheduleCreditCardDueAlerts(db: XTrackDatabase) {
+        val now = System.currentTimeMillis()
+        val today = DateUtils.todayEpochDay()
+        val accounts = db.accountDao().getAll()
+        accounts.forEach { acc ->
+            cancelCreditCardDueAlerts(acc.id)
+            if (acc.archived || acc.type != AccountType.CREDIT_CARD) return@forEach
+            val dueDay = acc.dueDay?.takeIf { it in 1..31 } ?: return@forEach
+            val nextDue = DateUtils.nextOccurrenceOfDayOfMonth(dueDay, today)
+            val offsets = listOf(3, 0)
+            offsets.forEachIndexed { idx, daysBefore ->
+                val triggerDay = nextDue - daysBefore.toLong()
+                val triggerMillis = DateUtils.toLocalTriggerMillis(triggerDay, "09:00")
+                if (triggerMillis > now) {
+                    val reqCode = CC_REQ_CODE_BASE + (acc.id * 4L + idx).toInt()
+                    val intent = Intent(context, ReminderAlarmReceiver::class.java).apply {
+                        putExtra(EXTRA_CC_DUE_ALERT, true)
+                        putExtra(EXTRA_CC_ACCOUNT_ID, acc.id)
+                        putExtra(EXTRA_CC_ACCOUNT_NAME, acc.name)
+                        putExtra(EXTRA_CC_DAYS_BEFORE, daysBefore)
+                    }
+                    val pi = PendingIntent.getBroadcast(
+                        context,
+                        reqCode,
+                        intent,
+                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                    )
+                    runCatching {
+                        if (canScheduleExact()) {
+                            alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerMillis, pi)
+                        } else {
+                            alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerMillis, pi)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fun cancelCreditCardDueAlerts(accountId: Long) {
+        listOf(0, 1).forEach { idx ->
+            val reqCode = CC_REQ_CODE_BASE + (accountId * 4L + idx).toInt()
+            val pi = PendingIntent.getBroadcast(
+                context,
+                reqCode,
+                Intent(context, ReminderAlarmReceiver::class.java),
+                PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
+            )
+            if (pi != null) {
+                alarmManager.cancel(pi)
+                pi.cancel()
+            }
+        }
+    }
+
     suspend fun rescheduleAll(db: XTrackDatabase) {
         val prefs = PreferencesRepository(context).getCurrent()
         DateUtils.setTimeZoneId(prefs.timeZoneMode.zoneId)
@@ -221,6 +285,7 @@ class ReminderScheduler(private val context: Context) {
             repeatEnabled = prefs.repeatPendingAlertsEnabled
         )
         RewardAlarmHelper(context).rescheduleAll(db)
+        scheduleCreditCardDueAlerts(db)
     }
 }
 
@@ -254,6 +319,31 @@ class ReminderAlarmReceiver : BroadcastReceiver() {
                         helper.createChannels()
                         helper.showRewardNotification(notifId, title, body)
                     }
+                } finally {
+                    pendingResult.finish()
+                }
+            }
+            return
+        }
+
+        if (intent.getBooleanExtra(ReminderScheduler.EXTRA_CC_DUE_ALERT, false)) {
+            val accId = intent.getLongExtra(ReminderScheduler.EXTRA_CC_ACCOUNT_ID, -1L)
+            val accName = intent.getStringExtra(ReminderScheduler.EXTRA_CC_ACCOUNT_NAME) ?: "Credit card"
+            val daysBefore = intent.getIntExtra(ReminderScheduler.EXTRA_CC_DAYS_BEFORE, 0)
+            if (accId <= 0L) return
+            val pendingResult = goAsync()
+            CoroutineScope(Dispatchers.IO).launch {
+                try {
+                    val db = XTrackDatabase.getInstance(context)
+                    val acc = db.accountDao().getById(accId)
+                    if (acc != null && !acc.archived && acc.type == AccountType.CREDIT_CARD && acc.dueDay != null) {
+                        val title = if (daysBefore == 0) "$accName bill due today" else "$accName bill due in ${daysBefore}d"
+                        val body = "Open xTrack Money to review your balance and avoid late fees."
+                        val helper = NotificationHelper(context)
+                        helper.createChannels()
+                        helper.showCreditCardDueNotification(accId, title, body)
+                    }
+                    ReminderScheduler(context).scheduleCreditCardDueAlerts(db)
                 } finally {
                     pendingResult.finish()
                 }

@@ -157,6 +157,24 @@ class RewardRepository(
         return id
     }
 
+    suspend fun duplicateOfferToCard(offer: RewardOfferEntity, targetCardId: Long): Long {
+        val copy = RewardOfferEntity(
+            id = 0L,
+            cardId = targetCardId,
+            title = offer.title.trim(),
+            frequency = offer.frequency,
+            customIntervalMonths = offer.customIntervalMonths,
+            cycleBasis = offer.cycleBasis,
+            anchorDate = offer.anchorDate,
+            valueInr = offer.valueInr,
+            notes = offer.notes.trim(),
+            isActive = offer.isActive
+        )
+        val newId = dao.insertOffer(copy)
+        alarmHelper.rescheduleAll(db)
+        return newId
+    }
+
     suspend fun deleteOffer(offer: RewardOfferEntity) {
         cleanupOfferResources(offer.id)
         dao.deleteOffer(offer)

@@ -757,6 +757,25 @@ class XTrackViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun updatePerson(person: PersonEntity, newName: String, newAliases: String) {
+        val clean = newName.trim()
+        if (clean.isEmpty()) return
+        viewModelScope.launch {
+            repo.updatePerson(person.copy(name = clean, aliases = newAliases.trim()))
+            emitToast("Updated $clean")
+        }
+    }
+
+    fun deletePerson(person: PersonEntity) {
+        viewModelScope.launch {
+            repo.deletePersonWithEntries(person)
+            _uiState.update { cur ->
+                if (cur.selectedPersonId == person.id) cur.copy(selectedPersonId = null) else cur
+            }
+            emitToast("Deleted ${person.name}")
+        }
+    }
+
     fun createCategoryQuick(name: String, kind: String, icon: String = "other", colorHex: String = "#52525B", onCreated: ((Long) -> Unit)? = null) {
         val clean = name.trim()
         if (clean.isEmpty()) return
@@ -804,6 +823,28 @@ class XTrackViewModel(application: Application) : AndroidViewModel(application) 
             repo.deleteBuyItem(item.id)
             emitToast("Deleted \"${item.name}\"", actionLabel = "Undo") {
                 viewModelScope.launch { repo.saveBuyItem(item.copy(id = 0L)) }
+            }
+        }
+    }
+
+    fun quickAddBuyItem(name: String, dueType: String = BuyDueType.TODAY) {
+        val clean = name.trim()
+        if (clean.isEmpty()) return
+        viewModelScope.launch {
+            val id = repo.saveBuyItem(BuyItemEntity(name = clean, dueType = dueType))
+            emitToast("Added \"$clean\"", actionLabel = "Undo") {
+                viewModelScope.launch { repo.deleteBuyItem(id) }
+            }
+        }
+    }
+
+    fun quickAddTodo(title: String, dueEpochDay: Long? = DateUtils.todayEpochDay()) {
+        val clean = title.trim()
+        if (clean.isEmpty()) return
+        viewModelScope.launch {
+            val id = repo.saveTodo(TodoEntity(title = clean, dueEpochDay = dueEpochDay))
+            emitToast("Added \"$clean\"", actionLabel = "Undo") {
+                viewModelScope.launch { repo.deleteTodo(id) }
             }
         }
     }
@@ -931,6 +972,7 @@ class XTrackViewModel(application: Application) : AndroidViewModel(application) 
     fun saveAccount(account: AccountEntity) {
         viewModelScope.launch {
             if (account.id == 0L) repo.insertAccount(account) else repo.updateAccount(account)
+            scheduler.scheduleCreditCardDueAlerts(container.db)
             emitToast("Account saved")
         }
     }

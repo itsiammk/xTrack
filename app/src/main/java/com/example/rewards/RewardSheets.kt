@@ -45,6 +45,8 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.example.domain.util.DateUtils
 import com.example.ui.components.SelectOption
+import com.example.ui.components.XBadge
+import com.example.ui.components.XBadgeVariant
 import com.example.ui.components.XButton
 import com.example.ui.components.XButtonSize
 import com.example.ui.components.XButtonVariant
@@ -709,5 +711,93 @@ fun AddEditRewardOfferSheet(
             onSelect = { anchorDate = it },
             onDismiss = { showDatePicker = false }
         )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun DuplicateOfferToCardSheet(
+    offerUi: RewardOfferUi,
+    accounts: List<RewardAccountEntity>,
+    cards: List<RewardCardEntity>,
+    onConfirm: (RewardCardEntity) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val colors = XTheme.colors
+    val accountNameById = remember(accounts) { accounts.associate { it.id to it.name } }
+    val orderedCards = remember(cards, offerUi.card.id) {
+        cards.sortedWith(
+            compareBy<RewardCardEntity> { it.id == offerUi.card.id }
+                .thenBy { accountNameById[it.accountId].orEmpty() }
+                .thenBy { it.name }
+        )
+    }
+
+    XSheet(
+        onDismiss = onDismiss,
+        title = "Copy offer to card",
+        subtitle = "${offerUi.offer.title} · starts fresh with no history"
+    ) {
+        Column(
+            modifier = Modifier.verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            if (orderedCards.isEmpty()) {
+                Text(
+                    text = "Add another card first to copy this offer.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.mutedForeground
+                )
+            } else {
+                orderedCards.forEach { card ->
+                    val isCurrent = card.id == offerUi.card.id
+                    val accName = accountNameById[card.accountId].orEmpty()
+                    val meta = listOfNotNull(
+                        accName.ifBlank { null },
+                        if (card.type == RewardCardType.DEBIT) "Debit" else "Credit",
+                        card.last4?.takeIf { it.isNotBlank() }?.let { "••$it" }
+                    ).joinToString(" · ")
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(colors.card)
+                            .border(1.dp, colors.border, RoundedCornerShape(12.dp))
+                            .clickable {
+                                onConfirm(card)
+                                onDismiss()
+                            }
+                            .padding(horizontal = 12.dp, vertical = 12.dp)
+                            .testTag("reward_copy_offer_target_${card.id}"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.CreditCard,
+                            contentDescription = null,
+                            tint = colors.mutedForeground,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = card.name,
+                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = colors.foreground
+                            )
+                            if (meta.isNotBlank()) {
+                                Text(
+                                    text = meta,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.mutedForeground
+                                )
+                            }
+                        }
+                        if (isCurrent) {
+                            XBadge(text = "Current", variant = XBadgeVariant.Secondary)
+                        }
+                    }
+                }
+            }
+        }
     }
 }

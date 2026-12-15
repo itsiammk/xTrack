@@ -1,7 +1,6 @@
 package com.example.ui
 
 import android.content.Intent
-import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -128,7 +127,6 @@ fun XTrackAppRoot(
     pendingDeepLinkRewards: Boolean = false,
     pendingDeepLinkReminderId: Long?,
     pendingSharedText: String? = null,
-    pendingSharedImageUri: Uri? = null,
     onDeepLinksConsumed: () -> Unit
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -208,15 +206,11 @@ fun XTrackAppRoot(
         pendingDeepLinkRewards,
         pendingDeepLinkReminderId,
         pendingSharedText,
-        pendingSharedImageUri,
         isLocked
     ) {
         if (!isLocked) {
             if (!pendingSharedText.isNullOrBlank()) {
                 viewModel.submitComposer(pendingSharedText, isVoice = false)
-                onDeepLinksConsumed()
-            } else if (pendingSharedImageUri != null) {
-                viewModel.submitReceiptImage(pendingSharedImageUri)
                 onDeepLinksConsumed()
             } else if (pendingDeepLinkInbox) {
                 navController.navigate(XRoutes.INBOX) { launchSingleTop = true }
@@ -342,7 +336,6 @@ fun XTrackAppRoot(
                             state = state,
                             onOpenInbox = { navController.navigate(XRoutes.INBOX) { launchSingleTop = true } },
                             onSubmitComposer = { txt, isVoice -> viewModel.submitComposer(txt, isVoice) },
-                            onScanReceiptImage = { uri -> viewModel.submitReceiptImage(uri) },
                             onOpenAskAi = { viewModel.openAskDataSheet() },
                             onOpenAdd = { viewModel.openAddSheet(it) },
                             onToggleReminder = { viewModel.toggleReminder(it) },
@@ -350,7 +343,22 @@ fun XTrackAppRoot(
                             onToggleBuy = { viewModel.toggleBuyItem(it) },
                             onViewAllBuy = {
                                 planInitialTab = 0
+                                planActiveTab = 0
                                 navController.navigate(XRoutes.PLAN) {
+                                    popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                                    launchSingleTop = true
+                                }
+                            },
+                            onViewAllPlan = {
+                                planInitialTab = 2
+                                planActiveTab = 2
+                                navController.navigate(XRoutes.PLAN) {
+                                    popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                                    launchSingleTop = true
+                                }
+                            },
+                            onOpenMoney = {
+                                navController.navigate(XRoutes.MONEY) {
                                     popUpTo(navController.graph.findStartDestination().id) { saveState = true }
                                     launchSingleTop = true
                                 }
@@ -402,6 +410,8 @@ fun XTrackAppRoot(
                             onDismissAddPerson = { showAddPersonSheet = false },
                             onSelectPerson = { viewModel.selectPerson(it) },
                             onCreatePerson = { name, aliases -> viewModel.createPerson(name, aliases) },
+                            onUpdatePerson = { person, name, aliases -> viewModel.updatePerson(person, name, aliases) },
+                            onDeletePerson = { person -> viewModel.deletePerson(person) },
                             onOpenAddLedger = { viewModel.openAddSheet(it) },
                             onSaveLedgerEntry = { viewModel.saveLedgerEntry(it, null) },
                             onDeleteLedgerEntry = { viewModel.deleteLedgerEntry(it) }
@@ -415,8 +425,10 @@ fun XTrackAppRoot(
                             onOpenAdd = { viewModel.openAddSheet(it) },
                             onToggleBuy = { viewModel.toggleBuyItem(it) },
                             onDeleteBuy = { viewModel.deleteBuyItem(it) },
+                            onQuickAddBuy = { name, dueType -> viewModel.quickAddBuyItem(name, dueType) },
                             onToggleTodo = { viewModel.toggleTodo(it) },
                             onDeleteTodo = { viewModel.deleteTodo(it) },
+                            onQuickAddTodo = { title, dueDay -> viewModel.quickAddTodo(title, dueDay) },
                             onToggleReminder = { viewModel.toggleReminder(it) },
                             onDeleteReminder = { viewModel.deleteReminder(it) },
                             rewardsState = rewardsState,

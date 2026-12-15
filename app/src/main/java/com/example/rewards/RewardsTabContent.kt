@@ -70,12 +70,14 @@ fun LazyListScope.rewardsTabItems(
     onEditCard: (RewardCardEntity) -> Unit,
     onDeleteCard: (RewardCardEntity) -> Unit,
     onEditOffer: (RewardOfferEntity) -> Unit,
+    onDuplicateOfferToCard: (RewardOfferUi) -> Unit = {},
     onDeleteOffer: (RewardOfferEntity) -> Unit,
     onRedeemOffer: (RewardOfferUi) -> Unit,
     onOpenOfferDetail: (RewardOfferUi) -> Unit,
     onDecryptCode: suspend (RewardRedemptionEntity) -> String?,
     onToggleCodeUsed: (RewardRedemptionEntity, Boolean) -> Unit,
-    onToast: (String) -> Unit
+    onToast: (String) -> Unit,
+    searchQuery: String = ""
 ) {
     // Cold-start empty state: no accounts yet
     if (state.accounts.isEmpty()) {
@@ -93,7 +95,20 @@ fun LazyListScope.rewardsTabItems(
 
     val hasAnyOffers = state.allOffersUi.isNotEmpty()
     val filter = state.selectedFilter
-    val isFilteredTree = filter != RewardFilter.ALL && filter != RewardFilter.UNUSED_CODES
+    val trimmedQuery = searchQuery.trim().lowercase()
+    val isSearching = trimmedQuery.isNotEmpty()
+    val isFilteredTree = isSearching || (filter != RewardFilter.ALL && filter != RewardFilter.UNUSED_CODES)
+
+    fun matchesQuery(offerUi: RewardOfferUi): Boolean {
+        if (!isSearching) return true
+        val hay = listOf(
+            offerUi.offer.title,
+            offerUi.offer.notes,
+            offerUi.card.name,
+            offerUi.account.name
+        ).joinToString(" ").lowercase()
+        return trimmedQuery in hay
+    }
 
     // Hide empty chrome (summary, strip, filters) until at least 1 offer exists
     val accountHeaderIndices = mutableMapOf<Long, Int>()
@@ -155,18 +170,23 @@ fun LazyListScope.rewardsTabItems(
 
     // Dedicated Unused Codes view when UNUSED_CODES filter is active
     if (hasAnyOffers && filter == RewardFilter.UNUSED_CODES) {
-        if (state.unusedCodes.isEmpty()) {
+        val visibleUnusedCodes = if (isSearching) {
+            state.unusedCodes.filter { matchesQuery(it.offerUi) }
+        } else {
+            state.unusedCodes
+        }
+        if (visibleUnusedCodes.isEmpty()) {
             item(key = "rewards_no_unused_codes") {
                 XEmptyState(
                     icon = Icons.Outlined.Lock,
-                    title = "No unused codes right now",
-                    description = "Saved voucher codes marked as Not used will appear here for quick reveal and copy.",
-                    actionLabel = "Show all",
-                    onAction = { onSelectFilter(RewardFilter.ALL) }
+                    title = if (isSearching) "No matching unused codes" else "No unused codes right now",
+                    description = if (isSearching) "Try a different keyword." else "Saved voucher codes marked as Not used will appear here for quick reveal and copy.",
+                    actionLabel = if (isSearching) null else "Show all",
+                    onAction = if (isSearching) null else ({ onSelectFilter(RewardFilter.ALL) })
                 )
             }
         } else {
-            items(state.unusedCodes, key = { "reward_unused_${it.redemption.id}" }) { codeUi ->
+            items(visibleUnusedCodes, key = { "reward_unused_${it.redemption.id}" }) { codeUi ->
                 UnusedCodeCard(
                     item = codeUi,
                     onDecryptCode = onDecryptCode,
@@ -177,8 +197,8 @@ fun LazyListScope.rewardsTabItems(
             }
         }
     } else {
-        // 4. Distinct horizontal Expiring soon carousel (shown on All view)
-        if (hasAnyOffers && filter == RewardFilter.ALL && state.expiringSoonOffers.isNotEmpty()) {
+        // 4. Distinct horizontal Expiring soon carousel (shown on All view when not searching)
+        if (hasAnyOffers && !isSearching && filter == RewardFilter.ALL && state.expiringSoonOffers.isNotEmpty()) {
             item(key = "rewards_expiring_carousel") {
                 ExpiringSoonCarousel(
                     offers = state.expiringSoonOffers,
@@ -192,8 +212,13 @@ fun LazyListScope.rewardsTabItems(
         // 5. Account -> Card -> Offer tree
         val visibleAccounts = if (isFilteredTree) {
             state.accounts.mapNotNull { accUi ->
+                val accountMatchesSearch = isSearching && (trimmedQuery in accUi.account.name.lowercase())
                 val filteredCards = accUi.cards.mapNotNull { cardUi ->
-                    val matching = cardUi.offers.filter { matchesRewardFilter(it, filter) }
+                    val cardMatchesSearch = isSearching && (trimmedQuery in cardUi.card.name.lowercase())
+                    val matching = cardUi.offers.filter { offerUi ->
+                        matchesRewardFilter(offerUi, filter) &&
+                            (!isSearching || accountMatchesSearch || cardMatchesSearch || matchesQuery(offerUi))
+                    }
                     if (matching.isEmpty()) null else cardUi.copy(offers = matching)
                 }
                 if (filteredCards.isEmpty()) null else accUi.copy(cards = filteredCards)
@@ -213,10 +238,10 @@ fun LazyListScope.rewardsTabItems(
             item(key = "rewards_filter_empty") {
                 XEmptyState(
                     icon = Icons.Outlined.CardGiftcard,
-                    title = "No $filterLabel offers right now",
-                    description = "Try switching back to All to see your cards and offers.",
-                    actionLabel = "Show all",
-                    onAction = { onSelectFilter(RewardFilter.ALL) }
+                    title = if (isSearching) "No matching rewards" else "No $filterLabel offers right now",
+                    description = if (isSearching) "Try another card, account, or offer keyword." else "Try switching back to All to see your cards and offers.",
+                    actionLabel = if (isSearching) null else "Show all",
+                    onAction = if (isSearching) null else ({ onSelectFilter(RewardFilter.ALL) })
                 )
             }
         } else {
@@ -300,6 +325,7 @@ fun LazyListScope.rewardsTabItems(
                                             },
                                             onRowClick = { onOpenOfferDetail(offerUi) },
                                             onEdit = { onEditOffer(offerUi.offer) },
+                                            onDuplicateToCard = { onDuplicateOfferToCard(offerUi) },
                                             onDelete = { onDeleteOffer(offerUi.offer) }
                                         )
                                     }

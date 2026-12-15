@@ -153,6 +153,9 @@ class JsonBackupManager(
                     put("type", a.type)
                     put("openingBalancePaise", a.openingBalancePaise)
                     put("archived", a.archived)
+                    if (a.creditLimitPaise != null) put("creditLimitPaise", a.creditLimitPaise)
+                    if (a.statementDay != null) put("statementDay", a.statementDay)
+                    if (a.dueDay != null) put("dueDay", a.dueDay)
                 })
             }
         })
@@ -422,6 +425,9 @@ class JsonBackupManager(
                     val type = o.optNullableString("type") ?: AccountType.BANK
                     val incomingOpening = o.optLong("openingBalancePaise", 0L)
                     val incomingArchived = o.optBoolean("archived", false)
+                    val incomingLimit = if (o.has("creditLimitPaise") && !o.isNull("creditLimitPaise")) o.optLong("creditLimitPaise").takeIf { it > 0L } else null
+                    val incomingStmt = if (o.has("statementDay") && !o.isNull("statementDay")) o.optInt("statementDay").takeIf { it in 1..31 } else null
+                    val incomingDue = if (o.has("dueDay") && !o.isNull("dueDay")) o.optInt("dueDay").takeIf { it in 1..31 } else null
                     val existing = if (!replaceAll) {
                         existingAccounts.firstOrNull {
                             it.name.trim().equals(name, ignoreCase = true) && it.type == type
@@ -431,12 +437,16 @@ class JsonBackupManager(
                     } else null
 
                     val newId = if (existing != null) {
-                        // If local seeded account is still at 0 opening balance, restore backup's opening balance
-                        if (existing.openingBalancePaise == 0L && incomingOpening != 0L) {
-                            val updatedAcc = existing.copy(openingBalancePaise = incomingOpening)
-                            db.accountDao().update(updatedAcc)
+                        val mergedAcc = existing.copy(
+                            openingBalancePaise = if (existing.openingBalancePaise == 0L && incomingOpening != 0L) incomingOpening else existing.openingBalancePaise,
+                            creditLimitPaise = existing.creditLimitPaise ?: incomingLimit,
+                            statementDay = existing.statementDay ?: incomingStmt,
+                            dueDay = existing.dueDay ?: incomingDue
+                        )
+                        if (mergedAcc != existing) {
+                            db.accountDao().update(mergedAcc)
                             val idx = existingAccounts.indexOfFirst { it.id == existing.id }
-                            if (idx >= 0) existingAccounts[idx] = updatedAcc
+                            if (idx >= 0) existingAccounts[idx] = mergedAcc
                         }
                         existing.id
                     } else {
@@ -445,7 +455,10 @@ class JsonBackupManager(
                             name = name,
                             type = type,
                             openingBalancePaise = incomingOpening,
-                            archived = incomingArchived
+                            archived = incomingArchived,
+                            creditLimitPaise = incomingLimit,
+                            statementDay = incomingStmt,
+                            dueDay = incomingDue
                         )
                         val insertedId = db.accountDao().insert(entity)
                         existingAccounts.add(entity.copy(id = insertedId))

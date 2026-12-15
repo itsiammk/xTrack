@@ -5,7 +5,6 @@ import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.speech.RecognitionListener
@@ -13,7 +12,6 @@ import android.speech.RecognitionService
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
 import androidx.compose.foundation.background
@@ -37,19 +35,23 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.outlined.Send
+import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.AddShoppingCart
 import androidx.compose.material.icons.outlined.ArrowDownward
 import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.CardGiftcard
 import androidx.compose.material.icons.outlined.CheckBox
+import androidx.compose.material.icons.outlined.CheckCircleOutline
 import androidx.compose.material.icons.outlined.CloudOff
-import androidx.compose.material.icons.outlined.ContentPaste
-import androidx.compose.material.icons.outlined.DocumentScanner
+import androidx.compose.material.icons.outlined.CreditCard
+import androidx.compose.material.icons.outlined.EventAvailable
 import androidx.compose.material.icons.outlined.Inbox
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.NotificationsActive
+import androidx.compose.material.icons.outlined.ShoppingBag
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -66,16 +68,21 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.ai.RuleParser
 import com.example.data.local.AccountType
@@ -84,6 +91,7 @@ import com.example.data.local.BuyItemEntity
 import com.example.data.local.ReminderEntity
 import com.example.data.local.TodoEntity
 import com.example.data.local.TransactionType
+import com.example.domain.util.CreditCardCycleUtils
 import com.example.domain.util.DateUtils
 import com.example.domain.util.MoneyUtils
 import com.example.rewards.ExpiringRewardSummary
@@ -126,29 +134,21 @@ fun HomeScreen(
     state: XTrackUiState,
     onOpenInbox: () -> Unit,
     onSubmitComposer: (String, Boolean) -> Unit,
-    onScanReceiptImage: (Uri) -> Unit = {},
     onOpenAskAi: () -> Unit = {},
     onOpenAdd: (AddSheetRequest) -> Unit,
     onToggleReminder: (ReminderEntity) -> Unit,
     onToggleTodo: (TodoEntity) -> Unit,
     onToggleBuy: (BuyItemEntity) -> Unit,
     onViewAllBuy: () -> Unit,
+    onViewAllPlan: () -> Unit = onViewAllBuy,
+    onOpenMoney: () -> Unit = {},
     onToast: (String) -> Unit,
     expiringRewards: List<ExpiringRewardSummary> = emptyList(),
     onOpenRewards: () -> Unit = {}
 ) {
     val colors = XTheme.colors
     val context = LocalContext.current
-    val clipboard = LocalClipboardManager.current
     val haptics = LocalHapticFeedback.current
-    val receiptPickerLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.PickVisualMedia()
-    ) { uri ->
-        if (uri != null) {
-            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-            onScanReceiptImage(uri)
-        }
-    }
     val today = remember(state.transactions.size, state.reminders.size, state.prefs.timeZoneMode) {
         DateUtils.todayEpochDay()
     }
@@ -388,8 +388,18 @@ fun HomeScreen(
         (rems + tds).sortedBy { it.dueEpochDay }
     }
 
-    // Buy preview: top 3 active items for this week/month/today
-    val buyPreview = remember(state.buyItems) {
+    // Upcoming credit card bills due within 5 days
+    val dueSoonCards = remember(state.activeAccounts, state.accountBalances, today) {
+        state.activeAccounts.mapNotNull { acc ->
+            val info = CreditCardCycleUtils.compute(acc, state.accountBalances[acc.id] ?: acc.openingBalancePaise, today)
+                ?: return@mapNotNull null
+            val days = info.daysUntilDue ?: return@mapNotNull null
+            if (days in 0..5) Triple(acc, info, days) else null
+        }.sortedBy { it.third }
+    }
+
+    // Buy preview: top 4 active items + total remaining count
+    val activeBuyItems = remember(state.buyItems) {
         state.buyItems.filter { !it.done }
             .sortedBy {
                 when (it.dueType) {
@@ -399,31 +409,101 @@ fun HomeScreen(
                     BuyDueType.DATE -> 3
                     else -> 4
                 }
-            }.take(3)
+            }
     }
+    val buyPreview = remember(activeBuyItems) { activeBuyItems.take(4) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 104.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        // 1. Header
+        // 1. Header with signature xTrack brand lockup
         item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = stringResource(R.string.app_name),
-                        style = MaterialTheme.typography.titleLarge,
-                        color = colors.foreground
-                    )
-                    Text(
-                        text = DateUtils.formatHeaderDate(today),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.mutedForeground
-                    )
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(11.dp)
+                ) {
+                    // Geometric monogram emblem
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(RoundedCornerShape(11.dp))
+                            .background(
+                                Brush.linearGradient(
+                                    colors = listOf(
+                                        colors.primary,
+                                        colors.primary.copy(alpha = 0.72f)
+                                    )
+                                )
+                            )
+                            .border(
+                                width = 1.dp,
+                                color = colors.foreground.copy(alpha = 0.16f),
+                                shape = RoundedCornerShape(11.dp)
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "x",
+                            style = MaterialTheme.typography.titleLarge.copy(
+                                fontSize = 21.sp,
+                                fontWeight = FontWeight.Black,
+                                letterSpacing = (-1).sp
+                            ),
+                            color = colors.primaryForeground
+                        )
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                        Text(
+                            text = buildAnnotatedString {
+                                withStyle(
+                                    SpanStyle(
+                                        color = colors.primary,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        letterSpacing = (-0.8).sp
+                                    )
+                                ) {
+                                    append("x")
+                                }
+                                withStyle(
+                                    SpanStyle(
+                                        color = colors.foreground,
+                                        fontWeight = FontWeight.Bold,
+                                        letterSpacing = (-0.5).sp
+                                    )
+                                ) {
+                                    append("Track")
+                                }
+                            },
+                            style = MaterialTheme.typography.titleLarge.copy(fontSize = 22.sp),
+                            modifier = Modifier.testTag("home_brand_wordmark")
+                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(if (state.isOnline) colors.success else colors.warning)
+                            )
+                            Text(
+                                text = DateUtils.formatHeaderDate(today),
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontWeight = FontWeight.Medium,
+                                    letterSpacing = 0.2.sp
+                                ),
+                                color = colors.mutedForeground
+                            )
+                        }
+                    }
                 }
                 if (!state.isOnline) {
                     XBadge(
@@ -498,7 +578,7 @@ fun HomeScreen(
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.weight(1f)
                     ) {
                         XButton(
@@ -513,51 +593,11 @@ fun HomeScreen(
                                 modifier = Modifier.size(19.dp)
                             )
                         }
-                        XButton(
-                            onClick = {
-                                runCatching {
-                                    receiptPickerLauncher.launch(
-                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                    )
-                                }.onFailure {
-                                    onToast("Could not open photo picker on this device")
-                                }
-                            },
-                            variant = XButtonVariant.Outline,
-                            size = XButtonSize.Icon,
-                            modifier = Modifier.testTag("scan_receipt_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.DocumentScanner,
-                                contentDescription = "Scan receipt or UPI screenshot",
-                                modifier = Modifier.size(19.dp)
-                            )
-                        }
-                        XButton(
-                            onClick = {
-                                val pasted = clipboard.getText()?.text?.trim().orEmpty()
-                                if (pasted.isBlank()) {
-                                    onToast("Clipboard is empty — copy a bank/UPI SMS first")
-                                } else {
-                                    composerText = if (composerText.isBlank()) pasted else "${composerText.trim()}\n$pasted"
-                                    capturedViaVoice = false
-                                }
-                            },
-                            variant = XButtonVariant.Outline,
-                            size = XButtonSize.Icon,
-                            modifier = Modifier.testTag("paste_sms_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.ContentPaste,
-                                contentDescription = "Paste bank or UPI SMS",
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
                         Text(
                             text = when {
                                 isListeningInline && partialSpeech.isNotBlank() -> partialSpeech
                                 isListeningInline -> "Listening…"
-                                else -> "Voice, scan, paste or ask"
+                                else -> "Speak, type or ask anything"
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = if (isListeningInline) colors.foreground else colors.mutedForeground,
@@ -692,186 +732,518 @@ fun HomeScreen(
             }
         }
 
-        // 5. Due soon (ONLY overdue + today + tomorrow + expiring reward offers)
+        // 5. Due soon — world-class urgency-coded timeline card
         item {
-            val totalDueSoon = dueSoon.size + expiringRewards.size
-            XCard {
+            val overdueCount = dueSoon.count { it.dueEpochDay < today }
+            val totalDueSoon = dueSoon.size + dueSoonCards.size + expiringRewards.size
+
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                // External section header for crisp editorial hierarchy
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Text("Due soon", style = MaterialTheme.typography.titleMedium, color = colors.foreground)
-                    if (totalDueSoon > 0) {
-                        XBadge(text = "$totalDueSoon", variant = XBadgeVariant.Secondary)
-                    }
-                }
-                Spacer(Modifier.height(8.dp))
-                if (totalDueSoon == 0) {
-                    Text(
-                        text = "Nothing due today or tomorrow. You're clear.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.mutedForeground,
-                        modifier = Modifier.padding(vertical = 8.dp)
-                    )
-                } else {
-                    dueSoon.forEachIndexed { idx, item ->
-                        if (idx > 0) XSeparator()
-                        val badgeText = when {
-                            item.dueEpochDay < today -> "Overdue"
-                            item.dueEpochDay == today -> "Today"
-                            else -> "Tomorrow"
-                        }
-                        val badgeVariant = when {
-                            item.dueEpochDay < today -> XBadgeVariant.Destructive
-                            item.dueEpochDay == today -> XBadgeVariant.Warning
-                            else -> XBadgeVariant.Secondary
-                        }
-                        Row(
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Box(
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    when (item) {
-                                        is DueSoonItem.Rem -> onOpenAdd(
-                                            AddSheetRequest(RuleParser.ManualTab.REMINDER, editReminder = item.entity)
-                                        )
-                                        is DueSoonItem.Td -> onOpenAdd(
-                                            AddSheetRequest(RuleParser.ManualTab.TODO, editTodo = item.entity)
-                                        )
+                                .size(28.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(
+                                    when {
+                                        overdueCount > 0 -> colors.destructiveMuted
+                                        totalDueSoon > 0 -> colors.warningMuted
+                                        else -> colors.successMuted
                                     }
-                                }
-                                .padding(vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            XCheckbox(
-                                checked = item.done,
-                                onCheckedChange = {
-                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    when (item) {
-                                        is DueSoonItem.Rem -> onToggleReminder(item.entity)
-                                        is DueSoonItem.Td -> onToggleTodo(item.entity)
-                                    }
-                                },
-                                contentDescription = "Mark ${item.title} done"
-                            )
-                            Text(
-                                text = item.title,
-                                style = MaterialTheme.typography.bodyMedium.copy(
-                                    textDecoration = if (item.done) TextDecoration.LineThrough else TextDecoration.None
                                 ),
-                                color = colors.foreground,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f).padding(end = 8.dp)
-                            )
-                            XBadge(text = badgeText, variant = badgeVariant)
-                        }
-                    }
-                    expiringRewards.forEachIndexed { idx, reward ->
-                        if (dueSoon.isNotEmpty() || idx > 0) XSeparator()
-                        val rewardBadge = when (reward.daysLeft) {
-                            0 -> "Ends today"
-                            1 -> "1d left"
-                            else -> "${reward.daysLeft}d left"
-                        }
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable(onClick = onOpenRewards)
-                                .padding(vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            contentAlignment = Alignment.Center
                         ) {
                             Icon(
-                                imageVector = Icons.Outlined.CardGiftcard,
+                                imageVector = if (totalDueSoon == 0) Icons.Outlined.EventAvailable else Icons.Outlined.NotificationsActive,
                                 contentDescription = null,
-                                tint = colors.warning,
-                                modifier = Modifier.size(18.dp)
+                                tint = when {
+                                    overdueCount > 0 -> colors.destructive
+                                    totalDueSoon > 0 -> colors.warning
+                                    else -> colors.success
+                                },
+                                modifier = Modifier.size(16.dp)
                             )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = reward.title,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = colors.foreground,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = "Reward · ${reward.cardName}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = colors.mutedForeground,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                        }
+                        Text(
+                            text = "Due soon",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.foreground
+                        )
+                        if (overdueCount > 0) {
+                            XBadge(text = "$overdueCount overdue", variant = XBadgeVariant.Destructive)
+                        } else if (totalDueSoon > 0) {
+                            XBadge(text = "$totalDueSoon due", variant = XBadgeVariant.Warning)
+                        }
+                    }
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .clickable(onClick = onViewAllPlan)
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = "Plan",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                            color = colors.mutedForeground
+                        )
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                            contentDescription = "Open Plan",
+                            tint = colors.mutedForeground,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+
+                if (totalDueSoon == 0) {
+                    XCard(contentPadding = 14.dp) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .clip(CircleShape)
+                                    .background(colors.successMuted),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.CheckCircleOutline,
+                                    contentDescription = null,
+                                    tint = colors.success,
+                                    modifier = Modifier.size(20.dp)
                                 )
                             }
-                            XBadge(text = rewardBadge, variant = XBadgeVariant.Warning)
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = "All caught up",
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = colors.foreground
+                                )
+                                Text(
+                                    text = "No tasks, bills, or reward perks due soon.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.mutedForeground
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    XCard(contentPadding = 6.dp) {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            dueSoon.forEach { item ->
+                                val accentColor = when {
+                                    item.dueEpochDay < today -> colors.destructive
+                                    item.dueEpochDay == today -> colors.warning
+                                    else -> colors.primary
+                                }
+                                val badgeText = when {
+                                    item.dueEpochDay < today -> "Overdue"
+                                    item.dueEpochDay == today -> "Today"
+                                    else -> "Tomorrow"
+                                }
+                                val badgeVariant = when {
+                                    item.dueEpochDay < today -> XBadgeVariant.Destructive
+                                    item.dueEpochDay == today -> XBadgeVariant.Warning
+                                    else -> XBadgeVariant.Secondary
+                                }
+                                val metaSubtitle = when (item) {
+                                    is DueSoonItem.Rem -> "Reminder · ${DateUtils.formatTime12h(item.entity.timeOfDay)}"
+                                    is DueSoonItem.Td -> "To-do · ${DateUtils.formatRelativeDay(item.dueEpochDay)}"
+                                }
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(colors.secondary.copy(alpha = 0.35f))
+                                        .clickable {
+                                            when (item) {
+                                                is DueSoonItem.Rem -> onOpenAdd(
+                                                    AddSheetRequest(RuleParser.ManualTab.REMINDER, editReminder = item.entity)
+                                                )
+                                                is DueSoonItem.Td -> onOpenAdd(
+                                                    AddSheetRequest(RuleParser.ManualTab.TODO, editTodo = item.entity)
+                                                )
+                                            }
+                                        }
+                                        .padding(start = 6.dp, end = 10.dp, top = 6.dp, bottom = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .width(3.dp)
+                                            .height(30.dp)
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .background(accentColor)
+                                    )
+                                    XCheckbox(
+                                        checked = item.done,
+                                        onCheckedChange = {
+                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            when (item) {
+                                                is DueSoonItem.Rem -> onToggleReminder(item.entity)
+                                                is DueSoonItem.Td -> onToggleTodo(item.entity)
+                                            }
+                                        },
+                                        contentDescription = "Mark ${item.title} done"
+                                    )
+                                    Column(
+                                        modifier = Modifier.weight(1f).padding(end = 8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(1.dp)
+                                    ) {
+                                        Text(
+                                            text = item.title,
+                                            style = MaterialTheme.typography.bodyMedium.copy(
+                                                fontWeight = FontWeight.Medium,
+                                                textDecoration = if (item.done) TextDecoration.LineThrough else TextDecoration.None
+                                            ),
+                                            color = colors.foreground,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = metaSubtitle,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = colors.mutedForeground,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    XBadge(text = badgeText, variant = badgeVariant)
+                                }
+                            }
+
+                            // Credit card due-date alerts (MON-02)
+                            dueSoonCards.forEach { (acc, info, days) ->
+                                val urgent = days <= 1
+                                val accentColor = if (urgent) colors.destructive else colors.warning
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(colors.secondary.copy(alpha = 0.35f))
+                                        .clickable(onClick = onOpenMoney)
+                                        .padding(start = 6.dp, end = 10.dp, top = 10.dp, bottom = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .width(3.dp)
+                                            .height(30.dp)
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .background(accentColor)
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .size(32.dp)
+                                            .clip(RoundedCornerShape(9.dp))
+                                            .background(if (urgent) colors.destructiveMuted else colors.warningMuted),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.CreditCard,
+                                            contentDescription = null,
+                                            tint = accentColor,
+                                            modifier = Modifier.size(17.dp)
+                                        )
+                                    }
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(1.dp)
+                                    ) {
+                                        Text(
+                                            text = "${acc.name} bill",
+                                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                            color = colors.foreground,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = if (info.outstandingPaise > 0L) {
+                                                "Card due · ${MoneyUtils.formatInr(info.outstandingPaise)} outstanding"
+                                            } else {
+                                                "Card bill due ${info.nextDueEpochDay?.let { DateUtils.formatRelativeDay(it) } ?: ""}"
+                                            },
+                                            style = MaterialTheme.typography.labelSmall.merge(TabularNumberStyle),
+                                            color = colors.mutedForeground,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    XBadge(
+                                        text = CreditCardCycleUtils.dueCountdownLabel(days),
+                                        variant = if (urgent) XBadgeVariant.Destructive else XBadgeVariant.Warning
+                                    )
+                                }
+                            }
+
+                            // Expiring reward offers
+                            expiringRewards.forEach { reward ->
+                                val rewardBadge = when (reward.daysLeft) {
+                                    0 -> "Ends today"
+                                    1 -> "1d left"
+                                    else -> "${reward.daysLeft}d left"
+                                }
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(colors.secondary.copy(alpha = 0.35f))
+                                        .clickable(onClick = onOpenRewards)
+                                        .padding(start = 6.dp, end = 10.dp, top = 10.dp, bottom = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .width(3.dp)
+                                            .height(30.dp)
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .background(colors.warning)
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .size(32.dp)
+                                            .clip(RoundedCornerShape(9.dp))
+                                            .background(colors.warningMuted),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.CardGiftcard,
+                                            contentDescription = null,
+                                            tint = colors.warning,
+                                            modifier = Modifier.size(17.dp)
+                                        )
+                                    }
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(1.dp)
+                                    ) {
+                                        Text(
+                                            text = reward.title,
+                                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                            color = colors.foreground,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = "Reward · ${reward.cardName}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = colors.mutedForeground,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    XBadge(text = rewardBadge, variant = XBadgeVariant.Warning)
+                                }
+                            }
                         }
                     }
                 }
             }
         }
 
-        // 6. Buy list preview (top 3)
+        // 6. Buy list — crisp checklist module with quick-add & overflow link
         item {
-            XCard {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Text("Buy list", style = MaterialTheme.typography.titleMedium, color = colors.foreground)
-                    Text(
-                        text = "View all",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = colors.mutedForeground,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .clickable(onClick = onViewAllBuy)
-                            .padding(horizontal = 8.dp, vertical = 6.dp)
-                    )
-                }
-                Spacer(Modifier.height(6.dp))
-                if (buyPreview.isEmpty()) {
-                    Text(
-                        text = "Nothing on your buy list yet.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.mutedForeground,
-                        modifier = Modifier.padding(vertical = 8.dp)
-                    )
-                } else {
-                    buyPreview.forEachIndexed { idx, buy ->
-                        if (idx > 0) XSeparator()
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(28.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(colors.primary.copy(alpha = 0.14f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.ShoppingBag,
+                                contentDescription = null,
+                                tint = colors.primary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                        Text(
+                            text = "Buy list",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.foreground
+                        )
+                        if (activeBuyItems.isNotEmpty()) {
+                            XBadge(text = "${activeBuyItems.size}", variant = XBadgeVariant.Secondary)
+                        }
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(RoundedCornerShape(9.dp))
+                                .background(colors.secondary)
+                                .border(1.dp, colors.border, RoundedCornerShape(9.dp))
+                                .clickable { onOpenAdd(AddSheetRequest(RuleParser.ManualTab.BUY)) }
+                                .testTag("home_buy_quick_add"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Add,
+                                contentDescription = "Add buy item",
+                                tint = colors.foreground,
+                                modifier = Modifier.size(17.dp)
+                            )
+                        }
                         Row(
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                                .clip(RoundedCornerShape(999.dp))
+                                .clickable(onClick = onViewAllBuy)
+                                .padding(horizontal = 8.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
-                            XCheckbox(
-                                checked = buy.done,
-                                onCheckedChange = {
-                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onToggleBuy(buy)
-                                },
-                                contentDescription = "Mark ${buy.name} bought"
-                            )
                             Text(
-                                text = buy.name,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = colors.foreground,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f).padding(end = 8.dp)
+                                text = "See all",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                                color = colors.mutedForeground
                             )
-                            val dueLabel = when (buy.dueType) {
-                                BuyDueType.TODAY -> "Today"
-                                BuyDueType.WEEK -> "This week"
-                                BuyDueType.MONTH -> "This month"
-                                BuyDueType.DATE -> buy.dueEpochDay?.let { DateUtils.formatRelativeDay(it) } ?: ""
-                                else -> ""
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                                contentDescription = "See all buy items",
+                                tint = colors.mutedForeground,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                }
+
+                if (buyPreview.isEmpty()) {
+                    XCard(contentPadding = 14.dp) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .clip(CircleShape)
+                                    .background(colors.muted),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.AddShoppingCart,
+                                    contentDescription = null,
+                                    tint = colors.mutedForeground,
+                                    modifier = Modifier.size(19.dp)
+                                )
                             }
-                            if (dueLabel.isNotBlank()) {
-                                XBadge(text = dueLabel, variant = XBadgeVariant.Outline)
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = "Nothing to pick up",
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = colors.foreground
+                                )
+                                Text(
+                                    text = "Jot down groceries or things to buy later.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.mutedForeground
+                                )
+                            }
+                            XButton(
+                                onClick = { onOpenAdd(AddSheetRequest(RuleParser.ManualTab.BUY)) },
+                                variant = XButtonVariant.Outline,
+                                size = XButtonSize.Sm
+                            ) {
+                                Text("Add")
+                            }
+                        }
+                    }
+                } else {
+                    XCard(contentPadding = 6.dp) {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            buyPreview.forEach { buy ->
+                                val (dueLabel, dueVariant) = when (buy.dueType) {
+                                    BuyDueType.TODAY -> "Today" to XBadgeVariant.Warning
+                                    BuyDueType.WEEK -> "This week" to XBadgeVariant.Secondary
+                                    BuyDueType.MONTH -> "This month" to XBadgeVariant.Outline
+                                    BuyDueType.DATE -> (buy.dueEpochDay?.let { DateUtils.formatRelativeDay(it) } ?: "") to XBadgeVariant.Outline
+                                    else -> "" to XBadgeVariant.Outline
+                                }
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(colors.secondary.copy(alpha = 0.35f))
+                                        .clickable {
+                                            onOpenAdd(AddSheetRequest(RuleParser.ManualTab.BUY, editBuyItem = buy))
+                                        }
+                                        .padding(start = 4.dp, end = 10.dp, top = 4.dp, bottom = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    XCheckbox(
+                                        checked = buy.done,
+                                        onCheckedChange = {
+                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            onToggleBuy(buy)
+                                        },
+                                        contentDescription = "Mark ${buy.name} bought"
+                                    )
+                                    Text(
+                                        text = buy.name,
+                                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                        color = colors.foreground,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f).padding(end = 8.dp)
+                                    )
+                                    if (dueLabel.isNotBlank()) {
+                                        XBadge(text = dueLabel, variant = dueVariant)
+                                    }
+                                }
+                            }
+                            val remaining = activeBuyItems.size - buyPreview.size
+                            if (remaining > 0) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable(onClick = onViewAllBuy)
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.Center
+                                ) {
+                                    Text(
+                                        text = "+$remaining more ${if (remaining == 1) "item" else "items"} in Buy list",
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                                        color = colors.primary
+                                    )
+                                    Spacer(Modifier.width(2.dp))
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                                        contentDescription = null,
+                                        tint = colors.primary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
                             }
                         }
                     }

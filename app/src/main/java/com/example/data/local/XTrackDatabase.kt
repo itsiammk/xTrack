@@ -31,7 +31,7 @@ import com.example.rewards.RewardRedemptionEntity
         RewardOfferEntity::class,
         RewardRedemptionEntity::class
     ],
-    version = 4,
+    version = 5,
     exportSchema = false
 )
 abstract class XTrackDatabase : RoomDatabase() {
@@ -126,6 +126,14 @@ abstract class XTrackDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE accounts ADD COLUMN creditLimitPaise INTEGER")
+                db.execSQL("ALTER TABLE accounts ADD COLUMN statementDay INTEGER")
+                db.execSQL("ALTER TABLE accounts ADD COLUMN dueDay INTEGER")
+            }
+        }
+
         @Volatile
         private var INSTANCE: XTrackDatabase? = null
 
@@ -136,7 +144,7 @@ abstract class XTrackDatabase : RoomDatabase() {
                     XTrackDatabase::class.java,
                     DB_NAME
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                     .build()
                     .also { INSTANCE = it }
             }

@@ -195,6 +195,13 @@ class XTrackRepository(val db: XTrackDatabase) {
 
     suspend fun insertPerson(person: PersonEntity): Long = db.personDao().insert(person)
     suspend fun updatePerson(person: PersonEntity) = db.personDao().update(person)
+    suspend fun deletePersonWithEntries(person: PersonEntity) {
+        db.withTransaction {
+            db.ledgerEntryDao().deleteForPerson(person.id)
+            db.transactionDao().clearPersonReferences(person.id)
+            db.personDao().delete(person)
+        }
+    }
 
     suspend fun saveLedgerEntry(entry: LedgerEntryEntity): Long = db.ledgerEntryDao().insert(entry)
     suspend fun deleteLedgerEntry(id: Long) = db.ledgerEntryDao().deleteById(id)

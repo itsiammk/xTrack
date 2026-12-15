@@ -19,6 +19,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -28,6 +32,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -214,6 +219,183 @@ fun DailyBarsChart(
                     maxLines = 1
                 )
             }
+        }
+    }
+}
+
+data class MonthlyCashflowPoint(
+    val monthKey: String,
+    val label: String,
+    val incomePaise: Long,
+    val expensePaise: Long
+)
+
+@Composable
+fun SixMonthCashflowChart(
+    points: List<MonthlyCashflowPoint>,
+    modifier: Modifier = Modifier
+) {
+    val colors = XTheme.colors
+    val maxVal = points.maxOfOrNull { maxOf(it.incomePaise, it.expensePaise) } ?: 0L
+    if (points.isEmpty() || maxVal <= 0L) {
+        Text(
+            text = "No income or expense history in the last 6 months.",
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.mutedForeground,
+            modifier = Modifier.padding(vertical = 16.dp)
+        )
+        return
+    }
+
+    var selectedIdx by remember(points) {
+        val lastActive = points.indexOfLast { it.incomePaise > 0L || it.expensePaise > 0L }
+        mutableIntStateOf(if (lastActive >= 0) lastActive else points.lastIndex)
+    }
+    val active = points.getOrNull(selectedIdx) ?: points.last()
+    val avgExpense = points.map { it.expensePaise }.average().toLong()
+    val net = active.incomePaise - active.expensePaise
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("six_month_cashflow_chart"),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        // Selected month readout banner
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .background(colors.muted.copy(alpha = 0.65f))
+                .border(1.dp, colors.border.copy(alpha = 0.7f), RoundedCornerShape(10.dp))
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column {
+                Text(
+                    text = active.label,
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = colors.foreground
+                )
+                Text(
+                    text = "Net ${MoneyUtils.formatInr(net, showPlus = net > 0L)}",
+                    style = MaterialTheme.typography.labelSmall.merge(TabularNumberStyle),
+                    color = if (net >= 0L) colors.success else colors.mutedForeground
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                Column(horizontalAlignment = Alignment.End) {
+                    Text("In", style = MaterialTheme.typography.labelSmall, color = colors.mutedForeground)
+                    Text(
+                        text = MoneyUtils.formatInr(active.incomePaise),
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold).merge(TabularNumberStyle),
+                        color = if (active.incomePaise > 0L) colors.success else colors.mutedForeground
+                    )
+                }
+                Column(horizontalAlignment = Alignment.End) {
+                    Text("Out", style = MaterialTheme.typography.labelSmall, color = colors.mutedForeground)
+                    Text(
+                        text = MoneyUtils.formatInr(active.expensePaise),
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold).merge(TabularNumberStyle),
+                        color = colors.foreground
+                    )
+                }
+            }
+        }
+
+        // Paired bars for each month
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(142.dp)
+                .padding(top = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.Bottom
+        ) {
+            points.forEachIndexed { idx, pt ->
+                val isSelected = idx == selectedIdx
+                val incRatio = if (pt.incomePaise > 0L) (pt.incomePaise.toFloat() / maxVal.toFloat()).coerceIn(0.06f, 1f) else 0f
+                val expRatio = if (pt.expensePaise > 0L) (pt.expensePaise.toFloat() / maxVal.toFloat()).coerceIn(0.06f, 1f) else 0f
+                val barAlpha = if (isSelected) 1f else 0.55f
+
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (isSelected) colors.muted.copy(alpha = 0.55f) else Color.Transparent)
+                        .clickable { selectedIdx = idx }
+                        .padding(vertical = 4.dp, horizontal = 2.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Bottom
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(104.dp),
+                        horizontalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterHorizontally),
+                        verticalAlignment = Alignment.Bottom
+                    ) {
+                        // Income bar
+                        Box(
+                            modifier = Modifier
+                                .width(10.dp)
+                                .height(if (incRatio > 0f) (98f * incRatio).dp else 2.dp)
+                                .clip(RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp))
+                                .background(
+                                    if (incRatio > 0f) colors.success.copy(alpha = barAlpha)
+                                    else colors.border.copy(alpha = 0.45f)
+                                )
+                        )
+                        // Expense bar
+                        Box(
+                            modifier = Modifier
+                                .width(10.dp)
+                                .height(if (expRatio > 0f) (98f * expRatio).dp else 2.dp)
+                                .clip(RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp))
+                                .background(
+                                    if (expRatio > 0f) colors.primary.copy(alpha = barAlpha)
+                                    else colors.border.copy(alpha = 0.45f)
+                                )
+                        )
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = pt.label,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal
+                        ),
+                        color = if (isSelected) colors.foreground else colors.mutedForeground,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+
+        // Legend + 6-mo average spend
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Box(Modifier.size(8.dp).clip(CircleShape).background(colors.success))
+                    Text("Income", style = MaterialTheme.typography.labelSmall, color = colors.mutedForeground)
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Box(Modifier.size(8.dp).clip(CircleShape).background(colors.primary))
+                    Text("Expense", style = MaterialTheme.typography.labelSmall, color = colors.mutedForeground)
+                }
+            }
+            Text(
+                text = "Avg out ${MoneyUtils.formatInr(avgExpense)}/mo",
+                style = MaterialTheme.typography.labelSmall.merge(TabularNumberStyle),
+                color = colors.mutedForeground
+            )
         }
     }
 }

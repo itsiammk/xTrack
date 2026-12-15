@@ -112,6 +112,9 @@ interface TransactionDao {
     @Update
     suspend fun update(tx: TransactionEntity)
 
+    @Query("UPDATE transactions SET personId = NULL WHERE personId = :personId")
+    suspend fun clearPersonReferences(personId: Long)
+
     @Query("DELETE FROM transactions WHERE id = :id")
     suspend fun deleteById(id: Long)
 
@@ -186,6 +189,9 @@ interface LedgerEntryDao {
 
     @Update
     suspend fun update(entry: LedgerEntryEntity)
+
+    @Query("DELETE FROM ledger_entries WHERE personId = :personId")
+    suspend fun deleteForPerson(personId: Long)
 
     @Query("DELETE FROM ledger_entries WHERE id = :id")
     suspend fun deleteById(id: Long)

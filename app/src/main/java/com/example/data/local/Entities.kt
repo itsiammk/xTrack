@@ -81,7 +81,10 @@ data class AccountEntity(
     val name: String,
     val type: String, // BANK | CASH | UPI | CREDIT_CARD
     val openingBalancePaise: Long = 0L,
-    val archived: Boolean = false
+    val archived: Boolean = false,
+    val creditLimitPaise: Long? = null,
+    val statementDay: Int? = null, // 1..31
+    val dueDay: Int? = null // 1..31
 )
 
 @Entity(tableName = "categories")

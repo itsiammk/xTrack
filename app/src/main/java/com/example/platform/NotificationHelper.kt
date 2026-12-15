@@ -441,6 +441,37 @@ class NotificationHelper(private val context: Context) {
         }
     }
 
+    fun showCreditCardDueNotification(
+        accountId: Long,
+        title: String,
+        body: String
+    ) {
+        if (!hasNotificationPermission()) return
+        val notifId = (60_000 + accountId).toInt()
+        val openIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val openPi = PendingIntent.getActivity(
+            context,
+            notifId,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val notif = NotificationCompat.Builder(context, NotificationConstants.CHANNEL_REMINDERS)
+            .setSmallIcon(R.drawable.ic_notification_bell)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setCategory(NotificationCompat.CATEGORY_REMINDER)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setAutoCancel(true)
+            .setContentIntent(openPi)
+            .build()
+
+        runCatching {
+            NotificationManagerCompat.from(context).notify(notifId, notif)
+        }
+    }
+
     fun cancelReminderNotifications(reminderId: Long) {
         val nm = NotificationManagerCompat.from(context)
         nm.cancel(20_000 + reminderId.toInt() * 2)

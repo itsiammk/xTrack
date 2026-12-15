@@ -65,6 +65,7 @@ import com.example.data.local.ExpenseItemEntity
 import com.example.data.local.LedgerKind
 import com.example.data.local.TransactionEntity
 import com.example.data.local.TransactionType
+import com.example.domain.util.CreditCardCycleUtils
 import com.example.domain.util.DateUtils
 import com.example.domain.util.MoneyUtils
 import com.example.ui.AddSheetRequest
@@ -74,6 +75,8 @@ import com.example.ui.components.CategoryIcons
 import com.example.ui.components.CategorySlice
 import com.example.ui.components.DailyBarsChart
 import com.example.ui.components.DayBarPoint
+import com.example.ui.components.MonthlyCashflowPoint
+import com.example.ui.components.SixMonthCashflowChart
 import com.example.ui.components.TrendSparkline
 import com.example.ui.components.XBadge
 import com.example.ui.components.XBadgeVariant
@@ -137,6 +140,7 @@ fun MoneyScreen(
     var deleteConfirmTx by remember { mutableStateOf<TransactionEntity?>(null) }
     var budgetCategory by remember { mutableStateOf<CategoryEntity?>(null) }
     var showAddAccountSheet by remember { mutableStateOf(false) }
+    var editingAccount by remember { mutableStateOf<AccountEntity?>(null) }
 
     LaunchedEffect(state.moneyFilterAccountId) {
         if (state.moneyFilterAccountId != null) {
@@ -254,6 +258,33 @@ fun MoneyScreen(
                 val (_, _, d) = DateUtils.epochDayToYmd(day)
                 DayBarPoint(epochDay = day, label = d.toString(), amountPaise = list.sumOf { it.amountPaise })
             }
+    }
+
+    // 6-month cashflow trend ending at anchorDay's month (MON-01)
+    val sixMonthPoints = remember(state.transactions, anchorDay) {
+        val monthShort = arrayOf("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+        (-5..0).map { offset ->
+            val mDay = DateUtils.addMonths(anchorDay, offset)
+            val mStart = DateUtils.startOfMonth(mDay)
+            val mEnd = DateUtils.endOfMonth(mDay)
+            val (_, monthNum, _) = DateUtils.epochDayToYmd(mDay)
+            var inc = 0L
+            var exp = 0L
+            state.transactions.forEach { tx ->
+                if (tx.dateEpochDay in mStart..mEnd) {
+                    when (tx.type) {
+                        TransactionType.INCOME -> inc += tx.amountPaise
+                        TransactionType.EXPENSE -> exp += tx.amountPaise
+                    }
+                }
+            }
+            MonthlyCashflowPoint(
+                monthKey = DateUtils.formatMonthKey(mDay),
+                label = monthShort[(monthNum - 1).coerceIn(0, 11)],
+                incomePaise = inc,
+                expensePaise = exp
+            )
+        }
     }
 
     // Filtered transactions
@@ -429,32 +460,32 @@ fun MoneyScreen(
         // Chart card
         item {
             XCard(contentPadding = 14.dp) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text("Breakdown", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold), color = colors.foreground)
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Breakdown",
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.foreground
+                    )
                     XSegmentedControl(
-                        options = listOf("By category", "By day"),
-                        selectedIndex = chartMode,
+                        options = listOf("By category", "By day", "6-mo trend"),
+                        selectedIndex = chartMode.coerceIn(0, 2),
                         onSelect = { chartMode = it },
-                        modifier = Modifier.fillMaxWidth(0.62f)
+                        modifier = Modifier.fillMaxWidth()
                     )
                 }
                 Spacer(Modifier.height(12.dp))
-                if (chartMode == 0) {
-                    CategoryDonutChart(
+                when (chartMode) {
+                    0 -> CategoryDonutChart(
                         slices = categorySlices,
                         selectedCategoryId = filterCategoryId,
                         onSelectCategory = { filterCategoryId = it; subTab = 0 }
                     )
-                } else {
-                    DailyBarsChart(
+                    1 -> DailyBarsChart(
                         points = dailyPoints,
                         selectedEpochDay = filterDay,
                         onSelectDay = { filterDay = it; subTab = 0 }
                     )
+                    else -> SixMonthCashflowChart(points = sixMonthPoints)
                 }
             }
         }
@@ -693,12 +724,15 @@ fun MoneyScreen(
                 }
             }
 
-            2 -> { // Accounts
+            2 -> { // Accounts (with MON-02 credit card billing cycle & utilization)
                 items(state.activeAccounts, key = { it.id }) { acc ->
                     val bal = state.accountBalances[acc.id] ?: acc.openingBalancePaise
                     val isCard = acc.type == AccountType.CREDIT_CARD
+                    val ccInfo = remember(acc, bal, today) {
+                        CreditCardCycleUtils.compute(acc, bal, today)
+                    }
                     val displayBal = if (isCard) {
-                        val outstanding = (-bal).coerceAtLeast(0L)
+                        val outstanding = ccInfo?.outstandingPaise ?: (-bal).coerceAtLeast(0L)
                         "Outstanding ${MoneyUtils.formatInr(outstanding)}"
                     } else {
                         MoneyUtils.formatInr(bal)
@@ -713,7 +747,7 @@ fun MoneyScreen(
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             Box(
                                 modifier = Modifier.size(38.dp).clip(CircleShape).background(colors.muted),
@@ -722,22 +756,116 @@ fun MoneyScreen(
                                 Icon(CategoryIcons.iconFor(acc.type.lowercase()), contentDescription = null, tint = colors.foreground, modifier = Modifier.size(18.dp))
                             }
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(acc.name, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold), color = colors.foreground)
-                                Text(acc.type.replace("_", " "), style = MaterialTheme.typography.bodySmall, color = colors.mutedForeground)
+                                Text(
+                                    text = acc.name,
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = colors.foreground,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = if (isCard) "Credit card" else acc.type.replace("_", " "),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.mutedForeground
+                                )
                             }
                             Text(
                                 text = displayBal,
                                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold).merge(TabularNumberStyle),
                                 color = if (isCard && bal < 0L) colors.destructive else colors.foreground
                             )
+                            IconButton(
+                                onClick = {
+                                    editingAccount = acc
+                                    showAddAccountSheet = true
+                                },
+                                modifier = Modifier.testTag("account_edit_${acc.id}")
+                            ) {
+                                Icon(
+                                    Icons.Outlined.Edit,
+                                    contentDescription = "Edit ${acc.name}",
+                                    tint = colors.mutedForeground,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+
+                        if (ccInfo != null) {
+                            val hasLimit = ccInfo.creditLimitPaise != null && ccInfo.utilizationRatio != null
+                            val hasCycle = ccInfo.statementDay != null || ccInfo.dueDay != null
+                            if (hasLimit) {
+                                val ratio = ccInfo.utilizationRatio!!
+                                val pct = (ratio * 100f).toInt()
+                                val utilColor = when {
+                                    ratio >= 0.70f -> colors.destructive
+                                    ratio >= 0.30f -> colors.warning
+                                    else -> colors.success
+                                }
+                                Spacer(Modifier.height(10.dp))
+                                XProgress(progress = ratio.coerceAtMost(1f), color = utilColor)
+                                Spacer(Modifier.height(4.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = "${MoneyUtils.formatInr(ccInfo.outstandingPaise)} of ${MoneyUtils.formatInr(ccInfo.creditLimitPaise!!)}",
+                                        style = MaterialTheme.typography.labelSmall.merge(TabularNumberStyle),
+                                        color = colors.mutedForeground
+                                    )
+                                    Text(
+                                        text = "$pct% used",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold).merge(TabularNumberStyle),
+                                        color = utilColor
+                                    )
+                                }
+                            }
+                            if (hasCycle) {
+                                Spacer(Modifier.height(8.dp))
+                                Row(
+                                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    ccInfo.statementDay?.let { sDay ->
+                                        XBadge(
+                                            text = "Stmt ${DateUtils.formatOrdinalDay(sDay)}",
+                                            variant = XBadgeVariant.Secondary
+                                        )
+                                    }
+                                    val daysLeft = ccInfo.daysUntilDue
+                                    val nextDue = ccInfo.nextDueEpochDay
+                                    if (daysLeft != null && nextDue != null) {
+                                        val dueVariant = when {
+                                            daysLeft <= 2 -> XBadgeVariant.Destructive
+                                            daysLeft <= 5 -> XBadgeVariant.Warning
+                                            else -> XBadgeVariant.Outline
+                                        }
+                                        val datePart = DateUtils.formatRelativeDay(nextDue)
+                                        val countdown = CreditCardCycleUtils.dueCountdownLabel(daysLeft)
+                                        val dueText = if (daysLeft <= 1) countdown else "$countdown · $datePart"
+                                        XBadge(text = dueText, variant = dueVariant)
+                                    }
+                                }
+                            } else if (!hasLimit) {
+                                Spacer(Modifier.height(6.dp))
+                                Text(
+                                    text = "Tap edit to add credit limit & bill due date",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.mutedForeground
+                                )
+                            }
                         }
                     }
                 }
                 item {
                     XButton(
-                        onClick = { showAddAccountSheet = true },
+                        onClick = {
+                            editingAccount = null
+                            showAddAccountSheet = true
+                        },
                         variant = XButtonVariant.Outline,
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier.fillMaxWidth().testTag("money_add_account_button")
                     ) {
                         Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                         Text("Add account")
@@ -781,30 +909,32 @@ fun MoneyScreen(
                     }
                 }
                 Spacer(Modifier.height(6.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    XButton(
-                        onClick = {
-                            detailTx = null
-                            onOpenAdd(AddSheetRequest(editTransaction = tx, editTransactionItems = items))
-                        },
-                        variant = XButtonVariant.Outline,
-                        size = XButtonSize.Sm,
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(Icons.Outlined.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Text("Edit")
-                    }
-                    XButton(
-                        onClick = {
-                            detailTx = null
-                            onDuplicateTransaction(tx, items)
-                        },
-                        variant = XButtonVariant.Outline,
-                        size = XButtonSize.Sm,
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(Icons.Outlined.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Text("Duplicate")
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        XButton(
+                            onClick = {
+                                detailTx = null
+                                onOpenAdd(AddSheetRequest(editTransaction = tx, editTransactionItems = items))
+                            },
+                            variant = XButtonVariant.Outline,
+                            size = XButtonSize.Sm,
+                            modifier = Modifier.weight(1f).testTag("tx_detail_edit_button")
+                        ) {
+                            Icon(Icons.Outlined.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Text("Edit", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                        }
+                        XButton(
+                            onClick = {
+                                detailTx = null
+                                onDuplicateTransaction(tx, items)
+                            },
+                            variant = XButtonVariant.Outline,
+                            size = XButtonSize.Sm,
+                            modifier = Modifier.weight(1f).testTag("tx_detail_duplicate_button")
+                        ) {
+                            Icon(Icons.Outlined.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Text("Duplicate", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                        }
                     }
                     XButton(
                         onClick = {
@@ -813,10 +943,10 @@ fun MoneyScreen(
                         },
                         variant = XButtonVariant.Destructive,
                         size = XButtonSize.Sm,
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.fillMaxWidth().testTag("tx_detail_delete_button")
                     ) {
                         Icon(Icons.Outlined.DeleteOutline, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Text("Delete")
+                        Text("Delete transaction", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }
@@ -871,37 +1001,123 @@ fun MoneyScreen(
         }
     }
 
-    // Add account sheet
+    // Add / Edit account sheet (with MON-02 credit card cycle & limit fields)
     if (showAddAccountSheet) {
-        var accName by remember { mutableStateOf("") }
-        var accTypeIdx by remember { mutableIntStateOf(0) }
-        var openingText by remember { mutableStateOf("") }
-        var err by remember { mutableStateOf<String?>(null) }
-        XSheet(onDismiss = { showAddAccountSheet = false }, title = "Add account") {
+        val initial = editingAccount
+        var accName by remember(initial?.id) { mutableStateOf(initial?.name.orEmpty()) }
+        var accTypeIdx by remember(initial?.id) {
+            mutableIntStateOf(
+                initial?.let { AccountType.all.indexOf(it.type).coerceAtLeast(0) } ?: 0
+            )
+        }
+        var openingText by remember(initial?.id) {
+            val rawPaise = initial?.let {
+                if (it.type == AccountType.CREDIT_CARD) (-it.openingBalancePaise).coerceAtLeast(0L)
+                else it.openingBalancePaise
+            }
+            mutableStateOf(
+                if (rawPaise != null && rawPaise != 0L) MoneyUtils.formatRupeesPlain(rawPaise) else ""
+            )
+        }
+        var limitText by remember(initial?.id) {
+            mutableStateOf(initial?.creditLimitPaise?.let { MoneyUtils.formatRupeesPlain(it) }.orEmpty())
+        }
+        var stmtDayText by remember(initial?.id) {
+            mutableStateOf(initial?.statementDay?.toString().orEmpty())
+        }
+        var dueDayText by remember(initial?.id) {
+            mutableStateOf(initial?.dueDay?.toString().orEmpty())
+        }
+        var err by remember(initial?.id) { mutableStateOf<String?>(null) }
+
+        val isCreditCard = AccountType.all[accTypeIdx] == AccountType.CREDIT_CARD
+        XSheet(
+            onDismiss = {
+                showAddAccountSheet = false
+                editingAccount = null
+            },
+            title = if (initial != null) "Edit account" else "Add account"
+        ) {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                XInput(value = accName, onValueChange = { accName = it; err = null }, label = "Name", placeholder = "e.g. HDFC Bank, ICICI Card", errorText = err)
+                XInput(
+                    value = accName,
+                    onValueChange = { accName = it; err = null },
+                    label = "Name",
+                    placeholder = "e.g. HDFC Bank, ICICI Card",
+                    errorText = err
+                )
                 XSegmentedControl(
                     options = listOf("Bank", "Cash", "UPI", "Credit card"),
                     selectedIndex = accTypeIdx,
                     onSelect = { accTypeIdx = it }
                 )
-                XInput(value = openingText, onValueChange = { openingText = it }, label = "Opening balance (INR)", placeholder = "0")
+                XInput(
+                    value = openingText,
+                    onValueChange = { openingText = it },
+                    label = if (isCreditCard) "Opening outstanding (INR)" else "Opening balance (INR)",
+                    placeholder = "0"
+                )
+                if (isCreditCard) {
+                    XInput(
+                        value = limitText,
+                        onValueChange = { limitText = it },
+                        label = "Credit limit (INR, optional)",
+                        placeholder = "e.g. 1,50,000"
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        XInput(
+                            value = stmtDayText,
+                            onValueChange = { stmtDayText = it.filter { ch -> ch.isDigit() }.take(2) },
+                            label = "Statement day",
+                            placeholder = "1–31",
+                            modifier = Modifier.weight(1f)
+                        )
+                        XInput(
+                            value = dueDayText,
+                            onValueChange = { dueDayText = it.filter { ch -> ch.isDigit() }.take(2) },
+                            label = "Bill due day",
+                            placeholder = "1–31",
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    Text(
+                        text = "Bill due reminders fire at 9:00 AM three days before and on due day.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.mutedForeground
+                    )
+                }
                 XButton(
                     onClick = {
                         if (accName.isBlank()) { err = "Enter an account name"; return@XButton }
                         val openP = MoneyUtils.parseHinglishAmountToPaise(openingText) ?: 0L
                         val type = AccountType.all[accTypeIdx]
+                        val parsedLimit = if (type == AccountType.CREDIT_CARD) {
+                            MoneyUtils.parseHinglishAmountToPaise(limitText)?.takeIf { it > 0L }
+                        } else null
+                        val parsedStmt = if (type == AccountType.CREDIT_CARD) {
+                            stmtDayText.toIntOrNull()?.takeIf { it in 1..31 }
+                        } else null
+                        val parsedDue = if (type == AccountType.CREDIT_CARD) {
+                            dueDayText.toIntOrNull()?.takeIf { it in 1..31 }
+                        } else null
+
                         onSaveAccount(
                             AccountEntity(
+                                id = initial?.id ?: 0L,
                                 name = accName.trim(),
                                 type = type,
-                                openingBalancePaise = if (type == AccountType.CREDIT_CARD) -openP else openP
+                                openingBalancePaise = if (type == AccountType.CREDIT_CARD) -openP else openP,
+                                archived = initial?.archived ?: false,
+                                creditLimitPaise = parsedLimit,
+                                statementDay = parsedStmt,
+                                dueDay = parsedDue
                             )
                         )
                         showAddAccountSheet = false
+                        editingAccount = null
                     },
-                    modifier = Modifier.fillMaxWidth()
-                ) { Text("Add account") }
+                    modifier = Modifier.fillMaxWidth().testTag("account_sheet_save_button")
+                ) { Text(if (initial != null) "Save changes" else "Add account") }
             }
         }
     }

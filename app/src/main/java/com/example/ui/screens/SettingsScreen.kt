@@ -7,10 +7,19 @@ import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -20,21 +29,26 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AccountBalanceWallet
 import androidx.compose.material.icons.outlined.Alarm
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.CloudDone
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.NotificationsActive
-import androidx.compose.material.icons.outlined.NotificationsNone
+import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.Upload
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
@@ -50,17 +64,19 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.foundation.border
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.ui.draw.clip
 import com.example.BuildConfig
 import com.example.R
 import com.example.data.local.AccountEntity
@@ -194,20 +210,51 @@ fun SettingsScreen(
         }
     }
 
+    val allSectionKeys = remember {
+        listOf("appearance", "security", "ai", "lists", "alerts", "backup")
+    }
+    var expandedSections by rememberSaveable { mutableStateOf(emptyList<String>()) }
+    val allExpanded = expandedSections.size == allSectionKeys.size
+
+    fun toggleSection(key: String) {
+        expandedSections = if (key in expandedSections) expandedSections - key else expandedSections + key
+    }
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 104.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        item {
-            Text("Settings", style = MaterialTheme.typography.titleLarge, color = colors.foreground)
+        item(key = "settings_header") {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text("Settings", style = MaterialTheme.typography.titleLarge, color = colors.foreground)
+                XButton(
+                    onClick = {
+                        expandedSections = if (allExpanded) emptyList() else allSectionKeys
+                    },
+                    variant = XButtonVariant.Ghost,
+                    size = XButtonSize.Sm,
+                    modifier = Modifier.testTag("settings_toggle_all_button")
+                ) {
+                    Text(if (allExpanded) "Collapse all" else "Expand all")
+                }
+            }
         }
 
-        // Appearance (Theme & Font)
-        item {
-            XCard {
-                Text("Appearance", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold), color = colors.foreground)
-                Spacer(Modifier.height(4.dp))
+        // 1. Appearance (Theme & Font)
+        item(key = "sec_appearance") {
+            CollapsibleSettingsSection(
+                icon = Icons.Outlined.Palette,
+                title = "Appearance",
+                summary = "${state.prefs.themeMode.label} · ${state.prefs.appFont.label}",
+                expanded = "appearance" in expandedSections,
+                onToggle = { toggleSection("appearance") },
+                testTag = "settings_section_appearance"
+            ) {
                 Text(
                     text = state.prefs.themeMode.subtitle,
                     style = MaterialTheme.typography.bodySmall,
@@ -293,12 +340,52 @@ fun SettingsScreen(
             }
         }
 
-        // Permissions (Notifications, Microphone, Exact Alarms)
-        item {
+        // 2. Security & Permissions
+        item(key = "sec_security") {
             val missingRuntime = remember(permStatus) { missingRuntimePermissions(permStatus) }
-            XCard(modifier = Modifier.testTag("settings_permissions_card")) {
+            val grantedCount = listOf(permStatus.notifications, permStatus.microphone, permStatus.exactAlarms).count { it }
+            val secSummary = "${if (state.prefs.appLockEnabled) "App lock on" else "App lock off"} · $grantedCount/3 permissions"
+            CollapsibleSettingsSection(
+                icon = Icons.Outlined.Shield,
+                title = "Security & permissions",
+                summary = secSummary,
+                expanded = "security" in expandedSections,
+                onToggle = { toggleSection("security") },
+                badge = if (permStatus.allGranted) ("All allowed" to XBadgeVariant.Success) else ("Setup" to XBadgeVariant.Warning),
+                testTag = "settings_section_security"
+            ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("App lock", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium), color = colors.foreground)
+                        Text("Require fingerprint or device PIN", style = MaterialTheme.typography.bodySmall, color = colors.mutedForeground)
+                    }
+                    XSwitch(
+                        checked = state.prefs.appLockEnabled,
+                        onCheckedChange = onSetAppLockEnabled,
+                        modifier = Modifier.testTag("settings_lock_switch")
+                    )
+                }
+                if (state.prefs.appLockEnabled) {
+                    Spacer(Modifier.height(10.dp))
+                    Text("Lock timeout", style = MaterialTheme.typography.labelMedium, color = colors.mutedForeground)
+                    Spacer(Modifier.height(6.dp))
+                    XSegmentedControl(
+                        options = LockTimeout.entries.map { it.label },
+                        selectedIndex = state.prefs.lockTimeout.ordinal,
+                        onSelect = { onSetLockTimeout(LockTimeout.entries[it]) }
+                    )
+                }
+
+                Spacer(Modifier.height(14.dp))
+                XSeparator()
+                Spacer(Modifier.height(12.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth().testTag("settings_permissions_card"),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
@@ -375,39 +462,8 @@ fun SettingsScreen(
             }
         }
 
-        // Security
-        item {
-            XCard {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("App lock", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold), color = colors.foreground)
-                        Text("Require fingerprint or device PIN", style = MaterialTheme.typography.bodySmall, color = colors.mutedForeground)
-                    }
-                    XSwitch(
-                        checked = state.prefs.appLockEnabled,
-                        onCheckedChange = onSetAppLockEnabled,
-                        modifier = Modifier.testTag("settings_lock_switch")
-                    )
-                }
-                if (state.prefs.appLockEnabled) {
-                    Spacer(Modifier.height(12.dp))
-                    Text("Lock timeout", style = MaterialTheme.typography.labelMedium, color = colors.mutedForeground)
-                    Spacer(Modifier.height(6.dp))
-                    XSegmentedControl(
-                        options = LockTimeout.entries.map { it.label },
-                        selectedIndex = state.prefs.lockTimeout.ordinal,
-                        onSelect = { onSetLockTimeout(LockTimeout.entries[it]) }
-                    )
-                }
-            }
-        }
-
-        // AI status, offline fast-parse, quick-save & encrypted Gemini API key
-        item {
+        // 3. AI & Smart Parsing
+        item(key = "sec_ai") {
             val hasCustomKey = state.prefs.hasCustomGeminiApiKey
             val maskedKey = state.prefs.customGeminiApiKeyMask.ifBlank { "Built-in AI" }
             val aiStatusText = when {
@@ -421,16 +477,16 @@ fun SettingsScreen(
                 !state.isOnline || state.hasQuotaWait -> XBadgeVariant.Warning
                 else -> XBadgeVariant.Success
             }
-            XCard {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text("AI Categorisation", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold), color = colors.foreground)
-                    XBadge(text = if (state.isOnline && !state.hasQuotaWait) "Ready" else "Waiting", variant = aiVariant)
-                }
-                Spacer(Modifier.height(6.dp))
+            val aiSummary = "${if (hasCustomKey) "Custom API key" else "Built-in AI"} · ${if (state.prefs.aiHybridLocalEnabled) "Offline parse on" else "Cloud parse"}"
+            CollapsibleSettingsSection(
+                icon = Icons.Outlined.AutoAwesome,
+                title = "AI & smart parsing",
+                summary = aiSummary,
+                expanded = "ai" in expandedSections,
+                onToggle = { toggleSection("ai") },
+                badge = (if (state.isOnline && !state.hasQuotaWait) "Ready" else "Waiting") to aiVariant,
+                testTag = "settings_section_ai"
+            ) {
                 Text(aiStatusText, style = MaterialTheme.typography.bodySmall, color = colors.mutedForeground)
                 Spacer(Modifier.height(10.dp))
                 Row(
@@ -552,9 +608,17 @@ fun SettingsScreen(
             }
         }
 
-        // Manage lists
-        item {
-            XCard(contentPadding = 0.dp) {
+        // 4. Accounts, Categories & Recurring
+        item(key = "sec_lists") {
+            CollapsibleSettingsSection(
+                icon = Icons.Outlined.AccountBalanceWallet,
+                title = "Accounts, categories & rules",
+                summary = "${state.activeAccounts.size} accounts · ${state.categories.size} categories · ${state.recurringRules.count { it.active }} rules",
+                expanded = "lists" in expandedSections,
+                onToggle = { toggleSection("lists") },
+                contentPadding = 0.dp,
+                testTag = "settings_section_lists"
+            ) {
                 SettingsLinkRow("Accounts", "${state.activeAccounts.size} active") { showAccountsSheet = true }
                 XSeparator()
                 SettingsLinkRow("Categories", "${state.categories.size} total") { showCategoriesSheet = true }
@@ -563,11 +627,16 @@ fun SettingsScreen(
             }
         }
 
-        // Notifications
-        item {
-            XCard {
-                Text("Reminders & alerts", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold), color = colors.foreground)
-                Spacer(Modifier.height(10.dp))
+        // 5. Reminders & Time Zone
+        item(key = "sec_alerts") {
+            CollapsibleSettingsSection(
+                icon = Icons.Outlined.NotificationsActive,
+                title = "Reminders & time zone",
+                summary = "${DateUtils.formatTime12h(state.prefs.defaultReminderTime)} · ${state.prefs.timeZoneMode.label}",
+                expanded = "alerts" in expandedSections,
+                onToggle = { toggleSection("alerts") },
+                testTag = "settings_section_alerts"
+            ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -640,11 +709,21 @@ fun SettingsScreen(
             }
         }
 
-        // Backup & Export
-        item {
-            XCard {
-                Text("Backup & export", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold), color = colors.foreground)
-                Spacer(Modifier.height(12.dp))
+        // 6. Backup & Export
+        item(key = "sec_backup") {
+            val backupSummary = if (state.prefs.lastBackupAtMillis > 0L) {
+                "Last export ${DateUtils.formatDateTimeMillis(state.prefs.lastBackupAtMillis)}"
+            } else {
+                "Excel (.xlsx) & JSON backups"
+            }
+            CollapsibleSettingsSection(
+                icon = Icons.Outlined.CloudDone,
+                title = "Backup & export",
+                summary = backupSummary,
+                expanded = "backup" in expandedSections,
+                onToggle = { toggleSection("backup") },
+                testTag = "settings_section_backup"
+            ) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     XButton(
                         onClick = onOpenExportExcel,
@@ -732,7 +811,7 @@ fun SettingsScreen(
         }
 
         // About
-        item {
+        item(key = "sec_about") {
             XCard {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Icon(Icons.Outlined.Info, contentDescription = null, tint = colors.mutedForeground, modifier = Modifier.size(18.dp))
@@ -845,6 +924,10 @@ fun SettingsScreen(
     if (showAccountsSheet) {
         var newAccName by remember { mutableStateOf("") }
         var newAccType by remember { mutableIntStateOf(0) }
+        var newCcLimit by remember { mutableStateOf("") }
+        var newCcStmt by remember { mutableStateOf("") }
+        var newCcDue by remember { mutableStateOf("") }
+        val isNewCard = AccountType.all[newAccType] == AccountType.CREDIT_CARD
         XSheet(onDismiss = { showAccountsSheet = false }, title = "Manage accounts") {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 state.accounts.forEach { acc ->
@@ -855,7 +938,13 @@ fun SettingsScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(acc.name + if (acc.archived) " (Archived)" else "", style = MaterialTheme.typography.bodyMedium, color = colors.foreground)
-                            Text(acc.type.replace("_", " "), style = MaterialTheme.typography.bodySmall, color = colors.mutedForeground)
+                            val meta = buildList {
+                                add(acc.type.replace("_", " "))
+                                if (acc.type == AccountType.CREDIT_CARD && acc.dueDay != null) {
+                                    add("Due ${DateUtils.formatOrdinalDay(acc.dueDay)}")
+                                }
+                            }.joinToString(" · ")
+                            Text(meta, style = MaterialTheme.typography.bodySmall, color = colors.mutedForeground)
                         }
                         XButton(
                             onClick = { onArchiveOrDeleteAccount(acc) },
@@ -868,11 +957,42 @@ fun SettingsScreen(
                 Spacer(Modifier.height(4.dp))
                 XInput(value = newAccName, onValueChange = { newAccName = it }, label = "Add new account", placeholder = "Account name")
                 XSegmentedControl(listOf("Bank", "Cash", "UPI", "Card"), newAccType, { newAccType = it })
+                if (isNewCard) {
+                    XInput(value = newCcLimit, onValueChange = { newCcLimit = it }, label = "Credit limit (INR, optional)", placeholder = "e.g. 1,50,000")
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        XInput(
+                            value = newCcStmt,
+                            onValueChange = { newCcStmt = it.filter { ch -> ch.isDigit() }.take(2) },
+                            label = "Stmt day",
+                            placeholder = "1–31",
+                            modifier = Modifier.weight(1f)
+                        )
+                        XInput(
+                            value = newCcDue,
+                            onValueChange = { newCcDue = it.filter { ch -> ch.isDigit() }.take(2) },
+                            label = "Due day",
+                            placeholder = "1–31",
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
                 XButton(
                     onClick = {
                         if (newAccName.isNotBlank()) {
-                            onSaveAccount(AccountEntity(name = newAccName.trim(), type = AccountType.all[newAccType]))
+                            val type = AccountType.all[newAccType]
+                            onSaveAccount(
+                                AccountEntity(
+                                    name = newAccName.trim(),
+                                    type = type,
+                                    creditLimitPaise = if (type == AccountType.CREDIT_CARD) MoneyUtils.parseHinglishAmountToPaise(newCcLimit)?.takeIf { it > 0L } else null,
+                                    statementDay = if (type == AccountType.CREDIT_CARD) newCcStmt.toIntOrNull()?.takeIf { it in 1..31 } else null,
+                                    dueDay = if (type == AccountType.CREDIT_CARD) newCcDue.toIntOrNull()?.takeIf { it in 1..31 } else null
+                                )
+                            )
                             newAccName = ""
+                            newCcLimit = ""
+                            newCcStmt = ""
+                            newCcDue = ""
                         }
                     },
                     modifier = Modifier.fillMaxWidth()
@@ -1134,6 +1254,103 @@ fun SettingsScreen(
             onSelect = { onSetReminderTime(it) },
             onDismiss = { showDefaultTimePicker = false }
         )
+    }
+}
+
+@Composable
+private fun CollapsibleSettingsSection(
+    icon: ImageVector,
+    title: String,
+    summary: String,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    testTag: String,
+    badge: Pair<String, XBadgeVariant>? = null,
+    contentPadding: androidx.compose.ui.unit.Dp = 16.dp,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    val colors = XTheme.colors
+    val chevronRotation by animateFloatAsState(
+        targetValue = if (expanded) 180f else 0f,
+        label = "settings_chevron"
+    )
+
+    XCard(
+        contentPadding = 0.dp,
+        modifier = Modifier.testTag(testTag)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onToggle)
+                .padding(horizontal = 14.dp, vertical = 13.dp)
+                .testTag("${testTag}_header"),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(if (expanded) colors.primary.copy(alpha = 0.14f) else colors.muted),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = if (expanded) colors.primary else colors.foreground,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = colors.foreground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (!expanded && summary.isNotBlank()) {
+                    Text(
+                        text = summary,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.mutedForeground,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            if (badge != null && !expanded) {
+                XBadge(text = badge.first, variant = badge.second)
+            }
+            Icon(
+                imageVector = Icons.Outlined.ExpandMore,
+                contentDescription = if (expanded) "Collapse $title" else "Expand $title",
+                tint = colors.mutedForeground,
+                modifier = Modifier
+                    .size(20.dp)
+                    .rotate(chevronRotation)
+            )
+        }
+
+        AnimatedVisibility(
+            visible = expanded,
+            enter = expandVertically() + fadeIn(),
+            exit = shrinkVertically() + fadeOut()
+        ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                XSeparator()
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(contentPadding),
+                    content = content
+                )
+            }
+        }
     }
 }
 

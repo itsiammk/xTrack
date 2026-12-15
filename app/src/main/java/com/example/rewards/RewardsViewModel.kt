@@ -1,12 +1,9 @@
 package com.example.rewards
 
 import android.app.Application
-import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.XTrackApp
-import com.example.ai.ExtractedRewardCoupon
-import com.example.ai.ImageUtils
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -107,7 +104,6 @@ class RewardsViewModel(application: Application) : AndroidViewModel(application)
 
     private val container = (application as XTrackApp).container
     private val repo: RewardRepository = container.rewardRepository
-    private val aiAssistant = container.aiAssistant
 
     private val selectedFilter = MutableStateFlow(RewardFilter.ALL)
     private val todayEpochDayFlow = MutableStateFlow(RewardCycleCalculator.todayEpochDay())
@@ -421,6 +417,15 @@ class RewardsViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun duplicateOfferToCard(offer: RewardOfferEntity, targetCard: RewardCardEntity) {
+        viewModelScope.launch(Dispatchers.IO) {
+            repo.duplicateOfferToCard(offer, targetCard.id)
+            _events.tryEmit(
+                RewardToastEvent.Show("Copied \"${offer.title}\" to ${targetCard.name}")
+            )
+        }
+    }
+
     fun deleteOffer(offer: RewardOfferEntity) {
         viewModelScope.launch(Dispatchers.IO) {
             repo.deleteOffer(offer)
@@ -493,40 +498,6 @@ class RewardsViewModel(application: Application) : AndroidViewModel(application)
     suspend fun decryptCode(redemption: RewardRedemptionEntity): String? =
         withContext(Dispatchers.IO) {
             repo.decryptCode(redemption)
-        }
-
-    suspend fun extractCouponFromText(rawText: String): Result<ExtractedRewardCoupon> =
-        withContext(Dispatchers.IO) {
-            try {
-                if (!container.connectivity.checkOnlineNow()) {
-                    return@withContext Result.failure(Exception("You are offline. Connect to extract coupon details."))
-                }
-                aiAssistant.extractRewardCoupon(rawText = rawText, bitmap = null)
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (t: Throwable) {
-                Result.failure(Exception(t.localizedMessage ?: "Could not extract coupon details.", t))
-            }
-        }
-
-    suspend fun extractCouponFromImage(uri: Uri): Result<ExtractedRewardCoupon> =
-        withContext(Dispatchers.IO) {
-            try {
-                if (!container.connectivity.checkOnlineNow()) {
-                    return@withContext Result.failure(Exception("You are offline. Connect to scan coupon screenshots."))
-                }
-                val bitmap = ImageUtils.decodeScaledBitmap(getApplication(), uri)
-                    ?: return@withContext Result.failure(Exception("Could not read that image."))
-                try {
-                    aiAssistant.extractRewardCoupon(rawText = null, bitmap = bitmap)
-                } finally {
-                    if (!bitmap.isRecycled) bitmap.recycle()
-                }
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (t: Throwable) {
-                Result.failure(Exception(t.localizedMessage ?: "Could not scan coupon screenshot.", t))
-            }
         }
 
     fun emitToast(message: String) {
