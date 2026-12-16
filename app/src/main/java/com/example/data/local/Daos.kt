@@ -337,6 +337,12 @@ interface InboxDao {
     @Query("SELECT * FROM inbox_items ORDER BY createdAt DESC")
     suspend fun getAll(): List<InboxItemEntity>
 
+    @Query("SELECT rawText FROM inbox_items WHERE status != 'DISCARDED'")
+    suspend fun getActiveRawTexts(): List<String>
+
+    @Query("DELETE FROM inbox_items WHERE status IN ('CONFIRMED', 'DISCARDED') AND updatedAt < :cutoffMillis")
+    suspend fun pruneOldResolved(cutoffMillis: Long): Int
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(item: InboxItemEntity): Long
 

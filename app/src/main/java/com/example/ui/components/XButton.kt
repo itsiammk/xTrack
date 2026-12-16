@@ -91,7 +91,7 @@ fun XButton(
 
     val sizeModifier = when (size) {
         XButtonSize.Icon -> Modifier.size(48.dp)
-        XButtonSize.Sm -> Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 40.dp)
+        XButtonSize.Sm -> Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
         XButtonSize.Md -> Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
         XButtonSize.Lg -> Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 52.dp)
     }

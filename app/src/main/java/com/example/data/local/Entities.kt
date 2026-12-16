@@ -103,7 +103,9 @@ data class CategoryEntity(
         Index(value = ["dateEpochDay"]),
         Index(value = ["categoryId"]),
         Index(value = ["accountId"]),
-        Index(value = ["personId"])
+        Index(value = ["personId"]),
+        Index(value = ["createdAt"]),
+        Index(value = ["accountId", "amountPaise", "createdAt"])
     ]
 )
 data class TransactionEntity(
@@ -187,7 +189,10 @@ data class BuyItemEntity(
     val sourceInboxId: Long? = null
 )
 
-@Entity(tableName = "todos")
+@Entity(
+    tableName = "todos",
+    indices = [Index(value = ["done", "dueEpochDay"])]
+)
 data class TodoEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val title: String,
@@ -197,7 +202,10 @@ data class TodoEntity(
     val sourceInboxId: Long? = null
 )
 
-@Entity(tableName = "reminders")
+@Entity(
+    tableName = "reminders",
+    indices = [Index(value = ["done", "epochDay"])]
+)
 data class ReminderEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val title: String,
@@ -225,7 +233,10 @@ data class BudgetEntity(
 
 @Entity(
     tableName = "inbox_items",
-    indices = [Index(value = ["status"])]
+    indices = [
+        Index(value = ["status"]),
+        Index(value = ["status", "updatedAt"])
+    ]
 )
 data class InboxItemEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,

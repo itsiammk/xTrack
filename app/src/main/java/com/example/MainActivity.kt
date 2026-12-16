@@ -52,9 +52,13 @@ class MainActivity : FragmentActivity() {
 
         handleNotificationIntent(intent)
 
-        // Check app lock state on cold start
+        // Sync app lock state immediately before setContent so LockScreen shows on frame 0 without flashing Home
+        val fastPrefs = (application as XTrackApp).container.prefs
+        if (fastPrefs.isAppLockEnabledSync()) {
+            isLocked = true
+        }
         lifecycleScope.launch {
-            val prefs = (application as XTrackApp).container.prefs.prefsFlow.first()
+            val prefs = fastPrefs.prefsFlow.first()
             if (prefs.appLockEnabled) {
                 isLocked = true
             }
@@ -98,6 +102,7 @@ class MainActivity : FragmentActivity() {
         if (prefs.appLockEnabled && lastBackgroundedAt > 0L) {
             val elapsed = System.currentTimeMillis() - lastBackgroundedAt
             if (elapsed >= prefs.lockTimeout.millis) {
+                (application as XTrackApp).container.prefs.clearCachedApiKey()
                 isLocked = true
             }
         }

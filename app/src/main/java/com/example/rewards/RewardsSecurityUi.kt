@@ -67,6 +67,7 @@ fun authenticateToRevealCode(
         title = "Reveal reward code",
         subtitle = "Authenticate to view code for 30 seconds",
         noScreenLockMessage = "Set a screen lock PIN or fingerprint in Android Settings to reveal saved codes.",
+        allowWithoutEnrollment = false,
         onAuthenticated = onAuthenticated,
         onError = onError
     )
@@ -74,6 +75,7 @@ fun authenticateToRevealCode(
 
 /**
  * Prompts the user with [BiometricPrompt] before exporting decrypted reward codes into a JSON backup.
+ * If no screen lock is configured on the device, proceeds cleanly instead of blocking export.
  */
 fun authenticateToExportCodes(
     context: Context,
@@ -85,6 +87,7 @@ fun authenticateToExportCodes(
         title = "Export reward codes",
         subtitle = "Confirm fingerprint or device PIN to include coupon codes in JSON backup",
         noScreenLockMessage = "Set a screen lock PIN or fingerprint in Android Settings to export saved reward codes.",
+        allowWithoutEnrollment = true,
         onAuthenticated = onAuthenticated,
         onError = onError
     )
@@ -95,12 +98,17 @@ private fun authenticateSensitiveAction(
     title: String,
     subtitle: String,
     noScreenLockMessage: String,
+    allowWithoutEnrollment: Boolean,
     onAuthenticated: () -> Unit,
     onError: (String) -> Unit
 ) {
     val activity = context.findFragmentActivity()
     if (activity == null) {
-        onError("Unable to open biometric prompt right now.")
+        if (allowWithoutEnrollment) {
+            onAuthenticated()
+        } else {
+            onError("Unable to open biometric prompt right now.")
+        }
         return
     }
 
@@ -110,7 +118,16 @@ private fun authenticateSensitiveAction(
 
     val status = BiometricManager.from(activity).canAuthenticate(authenticators)
     if (status != BiometricManager.BIOMETRIC_SUCCESS) {
-        onError(noScreenLockMessage)
+        if (allowWithoutEnrollment && (
+                status == BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED ||
+                    status == BiometricManager.BIOMETRIC_ERROR_NO_HARDWARE ||
+                    status == BiometricManager.BIOMETRIC_ERROR_HW_UNAVAILABLE
+                )
+        ) {
+            onAuthenticated()
+        } else {
+            onError(noScreenLockMessage)
+        }
         return
     }
 

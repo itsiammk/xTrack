@@ -20,6 +20,7 @@ import com.example.data.local.TransactionEntity
 import com.example.data.local.TransactionType
 import com.example.data.local.XTrackDatabase
 import com.example.domain.util.DateUtils
+import com.example.domain.util.LedgerCalculator
 import kotlinx.coroutines.flow.Flow
 
 data class ReminderToggleResult(
@@ -79,55 +80,13 @@ class XTrackRepository(val db: XTrackDatabase) {
         accounts: List<AccountEntity>,
         transactions: List<TransactionEntity>,
         ledgerEntries: List<LedgerEntryEntity>
-    ): Map<Long, Long> {
-        val map = accounts.associate { it.id to it.openingBalancePaise }.toMutableMap()
-        for (tx in transactions) {
-            when (tx.type) {
-                TransactionType.INCOME -> {
-                    map[tx.accountId] = (map[tx.accountId] ?: 0L) + tx.amountPaise
-                }
-                TransactionType.EXPENSE -> {
-                    map[tx.accountId] = (map[tx.accountId] ?: 0L) - tx.amountPaise
-                }
-                TransactionType.TRANSFER -> {
-                    map[tx.accountId] = (map[tx.accountId] ?: 0L) - tx.amountPaise
-                    tx.toAccountId?.let { toId ->
-                        map[toId] = (map[toId] ?: 0L) + tx.amountPaise
-                    }
-                }
-            }
-        }
-        for (le in ledgerEntries) {
-            when (le.kind) {
-                LedgerKind.REPAY_RECEIVED, LedgerKind.BORROW -> {
-                    map[le.accountId] = (map[le.accountId] ?: 0L) + le.amountPaise
-                }
-                LedgerKind.LEND, LedgerKind.REPAY_PAID -> {
-                    map[le.accountId] = (map[le.accountId] ?: 0L) - le.amountPaise
-                }
-            }
-        }
-        return map
-    }
+    ): Map<Long, Long> = LedgerCalculator.computeAccountBalances(accounts, transactions, ledgerEntries)
 
     // Person balances: positive = they owe me, negative = I owe them
     fun computePersonBalances(
         people: List<PersonEntity>,
         ledgerEntries: List<LedgerEntryEntity>
-    ): Map<Long, Long> {
-        val map = people.associate { it.id to 0L }.toMutableMap()
-        for (le in ledgerEntries) {
-            val delta = when (le.kind) {
-                LedgerKind.LEND -> le.amountPaise
-                LedgerKind.BORROW -> -le.amountPaise
-                LedgerKind.REPAY_RECEIVED -> -le.amountPaise
-                LedgerKind.REPAY_PAID -> le.amountPaise
-                else -> 0L
-            }
-            map[le.personId] = (map[le.personId] ?: 0L) + delta
-        }
-        return map
-    }
+    ): Map<Long, Long> = LedgerCalculator.computePersonBalances(people, ledgerEntries)
 
     suspend fun saveTransaction(tx: TransactionEntity, items: List<ExpenseItemEntity> = emptyList()): Long {
         return db.withTransaction {

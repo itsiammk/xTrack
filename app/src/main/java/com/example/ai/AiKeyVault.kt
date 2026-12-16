@@ -22,6 +22,12 @@ class AiKeyVault(context: Context) {
 
     private val vaultFile: File = File(File(context.applicationContext.noBackupFilesDir, VAULT_DIR_NAME), KEY_FILE_NAME)
 
+    @Volatile
+    private var cachedHasKey: Boolean? = null
+
+    @Volatile
+    private var cachedPlainKey: String? = null
+
     companion object {
         private const val ANDROID_KEYSTORE = "AndroidKeyStore"
         private const val KEY_ALIAS = "xtrack_custom_gemini_key_aes_gcm_v1"
@@ -68,20 +74,23 @@ class AiKeyVault(context: Context) {
                 plainBytes.fill(0)
             }
             val combined = ByteArray(1 + iv.size + encrypted.size)
-            combined[0] = iv.size.toByte()
+            combined[0] = iv.size.toByteArray().let { it[0] }
             System.arraycopy(iv, 0, combined, 1, iv.size)
             System.arraycopy(encrypted, 0, combined, 1 + iv.size, encrypted.size)
 
             vaultFile.parentFile?.let { if (!it.exists()) it.mkdirs() }
             vaultFile.writeText(Base64.encodeToString(combined, Base64.NO_WRAP), StandardCharsets.UTF_8)
             combined.fill(0)
+            cachedHasKey = true
+            cachedPlainKey = clean
             true
         }.getOrDefault(false)
     }
 
     fun readApiKey(): String {
-        if (!vaultFile.exists()) return ""
-        return runCatching {
+        cachedPlainKey?.let { return it }
+        if (!hasApiKey()) return ""
+        val decrypted = runCatching {
             val encoded = vaultFile.readText(StandardCharsets.UTF_8).trim()
             val combined = Base64.decode(encoded, Base64.NO_WRAP)
             if (combined.size <= 1 + GCM_IV_BYTES) return ""
@@ -99,13 +108,31 @@ class AiKeyVault(context: Context) {
                 plainBytes.fill(0)
             }
         }.getOrDefault("")
+        if (decrypted.isNotEmpty()) {
+            cachedPlainKey = decrypted
+            cachedHasKey = true
+        }
+        return decrypted
     }
 
     fun deleteApiKey() {
+        cachedPlainKey = null
+        cachedHasKey = false
         runCatching {
             if (vaultFile.exists()) vaultFile.delete()
         }
     }
 
-    fun hasApiKey(): Boolean = vaultFile.exists() && vaultFile.length() > 0L
+    fun clearMemoryCache() {
+        cachedPlainKey = null
+    }
+
+    fun hasApiKey(): Boolean {
+        cachedHasKey?.let { return it }
+        val exists = vaultFile.exists() && vaultFile.length() > 0L
+        cachedHasKey = exists
+        return exists
+    }
+
+    private fun Int.toByteArray(): ByteArray = byteArrayOf(this.toByte())
 }

@@ -29,6 +29,38 @@ enum class AppTimeZoneMode(val label: String, val zoneId: String?) {
     IST("India (IST)", "Asia/Kolkata")
 }
 
+enum class AiModelTier(
+    val label: String,
+    val subtitle: String,
+    val primaryModelId: String?
+) {
+    AUTO_FAST(
+        label = "Auto (3.5 Flash Lite first)",
+        subtitle = "Fastest parsing (<1s), auto-upgrades complex bills & insights",
+        primaryModelId = "gemini-3.5-flash-lite"
+    ),
+    FLASH_LITE(
+        label = "Gemini 3.5 Flash Lite",
+        subtitle = "Ultra-low latency & lowest cost for everyday commands",
+        primaryModelId = "gemini-3.5-flash-lite"
+    ),
+    FLASH_38(
+        label = "Gemini 3.8 Flash",
+        subtitle = "Balanced speed & Hinglish reasoning",
+        primaryModelId = "gemini-3.8-flash"
+    ),
+    HYDROGEN_4(
+        label = "Gemini 4 Hydrogen",
+        subtitle = "Highest reasoning accuracy for complex receipts & Q&A",
+        primaryModelId = "gemini-4-hydrogen"
+    ),
+    CUSTOM(
+        label = "Custom Model ID",
+        subtitle = "Enter any Gemini model ID manually",
+        primaryModelId = null
+    )
+}
+
 data class UserPrefs(
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val appFont: AppFont = AppFont.MACBOOK,
@@ -46,11 +78,17 @@ data class UserPrefs(
     val timeZoneMode: AppTimeZoneMode = AppTimeZoneMode.LOCAL,
     val repeatPendingAlertsEnabled: Boolean = true,
     val aiQuickSaveEnabled: Boolean = false,
-    val aiHybridLocalEnabled: Boolean = true
+    val aiHybridLocalEnabled: Boolean = true,
+    val aiModelTier: AiModelTier = AiModelTier.AUTO_FAST,
+    val customAiModelId: String = ""
 )
 
 class PreferencesRepository(private val context: Context) {
     private val aiKeyVault = com.example.ai.AiKeyVault(context)
+    private val fastSyncPrefs = context.applicationContext.getSharedPreferences("xtrack_fast_flags", Context.MODE_PRIVATE)
+
+    @Volatile
+    private var cachedLegacyKeyChecked = false
 
     private object Keys {
         val THEME_MODE = stringPreferencesKey("theme_mode")
@@ -70,8 +108,11 @@ class PreferencesRepository(private val context: Context) {
         val REPEAT_PENDING_ALERTS = booleanPreferencesKey("repeat_pending_alerts")
         val AI_QUICK_SAVE_ENABLED = booleanPreferencesKey("ai_quick_save_enabled")
         val AI_HYBRID_LOCAL_ENABLED = booleanPreferencesKey("ai_hybrid_local_enabled")
+        val AI_MODEL_TIER = stringPreferencesKey("ai_model_tier")
+        val CUSTOM_AI_MODEL_ID = stringPreferencesKey("custom_ai_model_id")
         val MONTHLY_BRIEF_CACHE_JSON = stringPreferencesKey("ai_monthly_brief_cache_json")
         val BUDGET_NOTIFIED_PREFIX = "budget_notified_"
+        const val SYNC_APP_LOCK = "sync_app_lock_enabled"
     }
 
     val prefsFlow: Flow<UserPrefs> = context.xTrackDataStore.data.map { prefs ->
@@ -83,12 +124,16 @@ class PreferencesRepository(private val context: Context) {
             else if (vaultHasKey) "••••"
             else ""
         }
+        val lockEnabled = prefs[Keys.APP_LOCK_ENABLED] ?: false
+        if (fastSyncPrefs.getBoolean(Keys.SYNC_APP_LOCK, false) != lockEnabled) {
+            fastSyncPrefs.edit().putBoolean(Keys.SYNC_APP_LOCK, lockEnabled).apply()
+        }
         UserPrefs(
             themeMode = runCatching { ThemeMode.valueOf(prefs[Keys.THEME_MODE] ?: "SYSTEM") }
                 .getOrDefault(ThemeMode.SYSTEM),
             appFont = runCatching { AppFont.valueOf(prefs[Keys.APP_FONT] ?: AppFont.MACBOOK.name) }
                 .getOrDefault(AppFont.MACBOOK),
-            appLockEnabled = prefs[Keys.APP_LOCK_ENABLED] ?: false,
+            appLockEnabled = lockEnabled,
             lockTimeout = runCatching { LockTimeout.valueOf(prefs[Keys.LOCK_TIMEOUT] ?: "ONE_MIN") }
                 .getOrDefault(LockTimeout.ONE_MIN),
             defaultAccountId = prefs[Keys.DEFAULT_ACCOUNT_ID] ?: 0L,
@@ -104,9 +149,15 @@ class PreferencesRepository(private val context: Context) {
                 .getOrDefault(AppTimeZoneMode.LOCAL),
             repeatPendingAlertsEnabled = prefs[Keys.REPEAT_PENDING_ALERTS] ?: true,
             aiQuickSaveEnabled = prefs[Keys.AI_QUICK_SAVE_ENABLED] ?: false,
-            aiHybridLocalEnabled = prefs[Keys.AI_HYBRID_LOCAL_ENABLED] ?: true
+            aiHybridLocalEnabled = prefs[Keys.AI_HYBRID_LOCAL_ENABLED] ?: true,
+            aiModelTier = runCatching { AiModelTier.valueOf(prefs[Keys.AI_MODEL_TIER] ?: AiModelTier.AUTO_FAST.name) }
+                .getOrDefault(AiModelTier.AUTO_FAST),
+            customAiModelId = prefs[Keys.CUSTOM_AI_MODEL_ID].orEmpty().trim()
         )
     }
+
+    /** Fast synchronous read on cold start so LockScreen renders on frame 0 without Home flash. */
+    fun isAppLockEnabledSync(): Boolean = fastSyncPrefs.getBoolean(Keys.SYNC_APP_LOCK, false)
 
     suspend fun getCurrent(): UserPrefs = prefsFlow.first()
 
@@ -119,6 +170,7 @@ class PreferencesRepository(private val context: Context) {
     }
 
     suspend fun setAppLockEnabled(enabled: Boolean) {
+        fastSyncPrefs.edit().putBoolean(Keys.SYNC_APP_LOCK, enabled).apply()
         context.xTrackDataStore.edit { it[Keys.APP_LOCK_ENABLED] = enabled }
     }
 
@@ -162,6 +214,14 @@ class PreferencesRepository(private val context: Context) {
         context.xTrackDataStore.edit { it[Keys.AI_HYBRID_LOCAL_ENABLED] = enabled }
     }
 
+    suspend fun setAiModelTier(tier: AiModelTier) {
+        context.xTrackDataStore.edit { it[Keys.AI_MODEL_TIER] = tier.name }
+    }
+
+    suspend fun setCustomAiModelId(modelId: String) {
+        context.xTrackDataStore.edit { it[Keys.CUSTOM_AI_MODEL_ID] = modelId.trim() }
+    }
+
     /** Tracks highest budget alert threshold (0, 80, 100) notified for categoryId in YYYY-MM. */
     suspend fun getBudgetNotifiedLevel(categoryId: Long, monthKey: String): Int {
         val key = intPreferencesKey("${Keys.BUDGET_NOTIFIED_PREFIX}${categoryId}_$monthKey")
@@ -183,13 +243,15 @@ class PreferencesRepository(private val context: Context) {
     }
 
     /**
-     * Returns the decrypted custom Gemini API key from Android Keystore.
+     * Returns the decrypted custom Gemini API key from Android Keystore (cached in memory).
      * Transparently migrates any legacy plaintext key stored in DataStore into the encrypted vault.
      */
     suspend fun getCustomGeminiApiKey(): String {
         val vaulted = aiKeyVault.readApiKey()
         if (vaulted.isNotEmpty()) return vaulted
+        if (cachedLegacyKeyChecked) return ""
 
+        cachedLegacyKeyChecked = true
         val legacyPlain = context.xTrackDataStore.data.first()[Keys.CUSTOM_GEMINI_API_KEY].orEmpty().trim()
         if (legacyPlain.isNotEmpty()) {
             if (aiKeyVault.storeApiKey(legacyPlain)) {
@@ -205,6 +267,7 @@ class PreferencesRepository(private val context: Context) {
     }
 
     suspend fun setCustomGeminiApiKey(apiKey: String) {
+        cachedLegacyKeyChecked = false
         val clean = apiKey.trim()
         if (clean.isEmpty()) {
             aiKeyVault.deleteApiKey()
@@ -224,6 +287,10 @@ class PreferencesRepository(private val context: Context) {
                 it[Keys.CUSTOM_GEMINI_KEY_MASK] = mask
             }
         }
+    }
+
+    fun clearCachedApiKey() {
+        aiKeyVault.clearMemoryCache()
     }
 
     suspend fun getMonthlyBriefCacheJson(): String? {

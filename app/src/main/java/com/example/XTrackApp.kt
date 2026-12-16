@@ -23,28 +23,30 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
 class AppContainer(context: Application) {
-    val db: XTrackDatabase = XTrackDatabase.getInstance(context)
-    val prefs: PreferencesRepository = PreferencesRepository(context)
-    val repository: XTrackRepository = XTrackRepository(db)
-    val connectivity: ConnectivityMonitor = ConnectivityMonitor(context)
-    val notifications: NotificationHelper = NotificationHelper(context)
-    val reminderScheduler: ReminderScheduler = ReminderScheduler(context)
-    val rewardCodeVault: RewardCodeVault = RewardCodeVault(context)
-    val rewardAlarmHelper: RewardAlarmHelper = RewardAlarmHelper(context)
-    val rewardRepository: RewardRepository = RewardRepository(db, rewardCodeVault, rewardAlarmHelper)
-    val commandParser: CommandParser = GeminiCommandParser(prefs)
-    val aiAssistant: XTrackAiAssistant = XTrackAiAssistant(prefs)
-    val commandExecutor: CommandExecutor = CommandExecutor(db, prefs, rewardRepository)
-    val inboxPipeline: InboxPipeline = InboxPipeline(
-        context = context,
-        db = db,
-        prefs = prefs,
-        parser = commandParser,
-        connectivity = connectivity,
-        notifications = notifications
-    )
-    val excelExporter: ExcelExporter = ExcelExporter(context, db)
-    val jsonBackupManager: JsonBackupManager = JsonBackupManager(context, db, prefs, rewardCodeVault)
+    val db: XTrackDatabase by lazy(LazyThreadSafetyMode.SYNCHRONIZED) { XTrackDatabase.getInstance(context) }
+    val prefs: PreferencesRepository by lazy(LazyThreadSafetyMode.SYNCHRONIZED) { PreferencesRepository(context) }
+    val repository: XTrackRepository by lazy { XTrackRepository(db) }
+    val connectivity: ConnectivityMonitor by lazy { ConnectivityMonitor(context) }
+    val notifications: NotificationHelper by lazy { NotificationHelper(context) }
+    val reminderScheduler: ReminderScheduler by lazy { ReminderScheduler(context) }
+    val rewardCodeVault: RewardCodeVault by lazy { RewardCodeVault(context) }
+    val rewardAlarmHelper: RewardAlarmHelper by lazy { RewardAlarmHelper(context) }
+    val rewardRepository: RewardRepository by lazy { RewardRepository(db, rewardCodeVault, rewardAlarmHelper) }
+    val commandParser: CommandParser by lazy { GeminiCommandParser(prefs) }
+    val aiAssistant: XTrackAiAssistant by lazy { XTrackAiAssistant(prefs) }
+    val commandExecutor: CommandExecutor by lazy { CommandExecutor(db, prefs, rewardRepository) }
+    val inboxPipeline: InboxPipeline by lazy {
+        InboxPipeline(
+            context = context,
+            db = db,
+            prefs = prefs,
+            parser = commandParser,
+            connectivity = connectivity,
+            notifications = notifications
+        )
+    }
+    val excelExporter: ExcelExporter by lazy { ExcelExporter(context, db) }
+    val jsonBackupManager: JsonBackupManager by lazy { JsonBackupManager(context, db, prefs, rewardCodeVault) }
 }
 
 class XTrackApp : Application() {
@@ -56,14 +58,14 @@ class XTrackApp : Application() {
         // NOTE: Firebase App Check is intentionally NOT initialized here.
         // It is strictly initialized in MainActivity.onCreate(savedInstanceState) with the launch intent.
         container = AppContainer(this)
-        container.notifications.createChannels()
-        InboxPipeline.scheduleDailyWorker(this)
-        InboxPipeline.schedulePendingTasksWorker(this)
-        CoroutineScope(Dispatchers.IO).launch {
+        CoroutineScope(Dispatchers.Default).launch {
             runCatching {
                 val userPrefs = container.prefs.getCurrent()
                 DateUtils.setTimeZoneId(userPrefs.timeZoneMode.zoneId)
             }
+            runCatching { container.notifications.createChannels() }
+            runCatching { InboxPipeline.scheduleDailyWorker(this@XTrackApp) }
+            runCatching { InboxPipeline.schedulePendingTasksWorker(this@XTrackApp) }
         }
     }
 }

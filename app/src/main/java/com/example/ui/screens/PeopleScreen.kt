@@ -3,18 +3,20 @@ package com.example.ui.screens
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -88,138 +90,91 @@ fun PeopleScreen(
     val colors = XTheme.colors
     val selectedPerson = state.people.firstOrNull { it.id == state.selectedPersonId }
 
-    if (selectedPerson != null) {
-        PersonDetailView(
-            person = selectedPerson,
-            state = state,
-            onBack = { onSelectPerson(null) },
-            onUpdatePerson = { name, aliases -> onUpdatePerson(selectedPerson, name, aliases) },
-            onDeletePerson = {
-                onDeletePerson(selectedPerson)
-                onSelectPerson(null)
-            },
-            onOpenAddLedger = {
-                onOpenAddLedger(
-                    AddSheetRequest(
-                        initialTab = RuleParser.ManualTab.LEND_BORROW,
-                        preselectedPersonId = selectedPerson.id
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val isTwoPane = maxWidth >= 700.dp
+
+        if (isTwoPane) {
+            Row(modifier = Modifier.fillMaxSize()) {
+                Box(modifier = Modifier.weight(0.42f).fillMaxHeight()) {
+                    PeopleListPane(
+                        state = state,
+                        selectedPersonId = selectedPerson?.id,
+                        onSelectPerson = onSelectPerson,
+                        onOpenAddLedger = onOpenAddLedger
                     )
+                }
+                Box(
+                    modifier = Modifier
+                        .width(1.dp)
+                        .fillMaxHeight()
+                        .background(colors.border)
                 )
-            },
-            onSaveLedgerEntry = onSaveLedgerEntry,
-            onDeleteLedgerEntry = onDeleteLedgerEntry
-        )
-    } else {
-        val totalOwedToMe = remember(state.personBalances) {
-            state.personBalances.values.filter { it > 0L }.sum()
-        }
-        val totalIOwe = remember(state.personBalances) {
-            state.personBalances.values.filter { it < 0L }.sumOf { -it }
-        }
-
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 104.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
-        ) {
-            item {
-                Text("People", style = MaterialTheme.typography.titleLarge, color = colors.foreground)
-            }
-
-            item {
-                XCard {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("You are owed", style = MaterialTheme.typography.bodySmall, color = colors.mutedForeground)
-                            Spacer(Modifier.height(4.dp))
-                            Text(
-                                text = MoneyUtils.formatInr(totalOwedToMe),
-                                style = MaterialTheme.typography.titleLarge.merge(TabularNumberStyle),
-                                color = if (totalOwedToMe > 0L) colors.success else colors.foreground
-                            )
-                        }
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("You owe", style = MaterialTheme.typography.bodySmall, color = colors.mutedForeground)
-                            Spacer(Modifier.height(4.dp))
-                            Text(
-                                text = MoneyUtils.formatInr(totalIOwe),
-                                style = MaterialTheme.typography.titleLarge.merge(TabularNumberStyle),
-                                color = if (totalIOwe > 0L) colors.destructive else colors.foreground
-                            )
-                        }
-                    }
-                }
-            }
-
-            if (state.people.isEmpty()) {
-                item {
-                    XEmptyState(
-                        icon = Icons.Outlined.PeopleOutline,
-                        title = "No people yet",
-                        description = "Track money you lend or borrow — it stays separate from Spent and Received.",
-                        actionLabel = "Add person",
-                        onAction = {
-                            onOpenAddLedger(AddSheetRequest(RuleParser.ManualTab.LEND_BORROW))
-                        }
-                    )
-                }
-            } else {
-                items(state.people, key = { it.id }) { person ->
-                    val bal = state.personBalances[person.id] ?: 0L
-                    val initials = person.name.split(" ").filter { it.isNotBlank() }.take(2)
-                        .joinToString("") { it.first().uppercase() }.ifBlank { "?" }
-                    XCard(onClick = { onSelectPerson(person.id) }, contentPadding = 14.dp) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(40.dp)
-                                    .clip(CircleShape)
-                                    .background(colors.muted)
-                                    .border(1.dp, colors.border, CircleShape),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = initials,
-                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                                    color = colors.foreground
-                                )
-                            }
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = person.name,
-                                    style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
-                                    color = colors.foreground
-                                )
-                                if (person.aliases.isNotBlank()) {
-                                    Text(
-                                        text = person.aliases,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = colors.mutedForeground
+                Box(modifier = Modifier.weight(0.58f).fillMaxHeight()) {
+                    if (selectedPerson != null) {
+                        PersonDetailView(
+                            person = selectedPerson,
+                            state = state,
+                            showBackButton = false,
+                            onBack = { onSelectPerson(null) },
+                            onUpdatePerson = { name, aliases -> onUpdatePerson(selectedPerson, name, aliases) },
+                            onDeletePerson = {
+                                onDeletePerson(selectedPerson)
+                                onSelectPerson(null)
+                            },
+                            onOpenAddLedger = {
+                                onOpenAddLedger(
+                                    AddSheetRequest(
+                                        initialTab = RuleParser.ManualTab.LEND_BORROW,
+                                        preselectedPersonId = selectedPerson.id
                                     )
-                                }
-                            }
-                            when {
-                                bal > 0L -> XBadge(
-                                    text = "owes you ${MoneyUtils.formatInr(bal)}",
-                                    variant = XBadgeVariant.Success
                                 )
-                                bal < 0L -> XBadge(
-                                    text = "you owe ${MoneyUtils.formatInr(-bal)}",
-                                    variant = XBadgeVariant.Destructive
-                                )
-                                else -> XBadge(text = "settled", variant = XBadgeVariant.Secondary)
-                            }
+                            },
+                            onSaveLedgerEntry = onSaveLedgerEntry,
+                            onDeleteLedgerEntry = onDeleteLedgerEntry
+                        )
+                    } else {
+                        Box(
+                            modifier = Modifier.fillMaxSize().padding(24.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            XEmptyState(
+                                icon = Icons.Outlined.PeopleOutline,
+                                title = "Select a person",
+                                description = "Choose someone from the list to inspect their udhaar ledger, settle balances, or add an entry."
+                            )
                         }
                     }
                 }
             }
+        } else if (selectedPerson != null) {
+            PersonDetailView(
+                person = selectedPerson,
+                state = state,
+                showBackButton = true,
+                onBack = { onSelectPerson(null) },
+                onUpdatePerson = { name, aliases -> onUpdatePerson(selectedPerson, name, aliases) },
+                onDeletePerson = {
+                    onDeletePerson(selectedPerson)
+                    onSelectPerson(null)
+                },
+                onOpenAddLedger = {
+                    onOpenAddLedger(
+                        AddSheetRequest(
+                            initialTab = RuleParser.ManualTab.LEND_BORROW,
+                            preselectedPersonId = selectedPerson.id
+                        )
+                    )
+                },
+                onSaveLedgerEntry = onSaveLedgerEntry,
+                onDeleteLedgerEntry = onDeleteLedgerEntry
+            )
+        } else {
+            PeopleListPane(
+                state = state,
+                selectedPersonId = null,
+                onSelectPerson = onSelectPerson,
+                onOpenAddLedger = onOpenAddLedger
+            )
         }
     }
 
@@ -244,11 +199,140 @@ fun PeopleScreen(
     }
 }
 
+@Composable
+private fun PeopleListPane(
+    state: XTrackUiState,
+    selectedPersonId: Long?,
+    onSelectPerson: (Long?) -> Unit,
+    onOpenAddLedger: (AddSheetRequest) -> Unit
+) {
+    val colors = XTheme.colors
+    val totalOwedToMe = remember(state.personBalances) {
+        state.personBalances.values.filter { it > 0L }.sum()
+    }
+    val totalIOwe = remember(state.personBalances) {
+        state.personBalances.values.filter { it < 0L }.sumOf { -it }
+    }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 104.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        item {
+            Text("People", style = MaterialTheme.typography.titleLarge, color = colors.foreground)
+        }
+
+        item {
+            XCard {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("You are owed", style = MaterialTheme.typography.bodySmall, color = colors.mutedForeground)
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = MoneyUtils.formatInr(totalOwedToMe),
+                            style = MaterialTheme.typography.titleLarge.merge(TabularNumberStyle),
+                            color = if (totalOwedToMe > 0L) colors.success else colors.foreground
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("You owe", style = MaterialTheme.typography.bodySmall, color = colors.mutedForeground)
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = MoneyUtils.formatInr(totalIOwe),
+                            style = MaterialTheme.typography.titleLarge.merge(TabularNumberStyle),
+                            color = if (totalIOwe > 0L) colors.destructive else colors.foreground
+                        )
+                    }
+                }
+            }
+        }
+
+        if (state.people.isEmpty()) {
+            item {
+                XEmptyState(
+                    icon = Icons.Outlined.PeopleOutline,
+                    title = "No people yet",
+                    description = "Track money you lend or borrow — it stays separate from Spent and Received.",
+                    actionLabel = "Add person",
+                    onAction = {
+                        onOpenAddLedger(AddSheetRequest(RuleParser.ManualTab.LEND_BORROW))
+                    }
+                )
+            }
+        } else {
+            items(state.people, key = { it.id }) { person ->
+                val bal = state.personBalances[person.id] ?: 0L
+                val isSelected = selectedPersonId == person.id
+                val initials = person.name.split(" ").filter { it.isNotBlank() }.take(2)
+                    .joinToString("") { it.first().uppercase() }.ifBlank { "?" }
+                XCard(
+                    onClick = { onSelectPerson(person.id) },
+                    contentPadding = 14.dp,
+                    modifier = if (isSelected) {
+                        Modifier.border(1.5.dp, colors.primary, androidx.compose.foundation.shape.RoundedCornerShape(if (colors.isGlass) 20.dp else 12.dp))
+                    } else Modifier
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(CircleShape)
+                                .background(if (isSelected) colors.primary.copy(alpha = 0.16f) else colors.muted)
+                                .border(1.dp, if (isSelected) colors.primary else colors.border, CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = initials,
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                color = if (isSelected) colors.primary else colors.foreground
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = person.name,
+                                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                                color = colors.foreground
+                            )
+                            if (person.aliases.isNotBlank()) {
+                                Text(
+                                    text = person.aliases,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.mutedForeground
+                                )
+                            }
+                        }
+                        when {
+                            bal > 0L -> XBadge(
+                                text = "owes you ${MoneyUtils.formatInr(bal)}",
+                                variant = XBadgeVariant.Success
+                            )
+                            bal < 0L -> XBadge(
+                                text = "you owe ${MoneyUtils.formatInr(-bal)}",
+                                variant = XBadgeVariant.Destructive
+                            )
+                            else -> XBadge(text = "settled", variant = XBadgeVariant.Secondary)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun PersonDetailView(
     person: PersonEntity,
     state: XTrackUiState,
+    showBackButton: Boolean,
     onBack: () -> Unit,
     onUpdatePerson: (String, String) -> Unit,
     onDeletePerson: () -> Unit,
@@ -256,7 +340,9 @@ private fun PersonDetailView(
     onSaveLedgerEntry: (LedgerEntryEntity) -> Unit,
     onDeleteLedgerEntry: (LedgerEntryEntity) -> Unit
 ) {
-    BackHandler(onBack = onBack)
+    if (showBackButton) {
+        BackHandler(onBack = onBack)
+    }
     val colors = XTheme.colors
     val balance = state.personBalances[person.id] ?: 0L
     val entries = remember(state.ledgerEntries, person.id) {
@@ -270,11 +356,15 @@ private fun PersonDetailView(
 
     Column(modifier = Modifier.fillMaxSize()) {
         Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = if (showBackButton) 8.dp else 16.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            IconButton(onClick = onBack) {
-                Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back to People", tint = colors.foreground)
+            if (showBackButton) {
+                IconButton(onClick = onBack) {
+                    Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back to People", tint = colors.foreground)
+                }
             }
             Column(modifier = Modifier.weight(1f)) {
                 Text(
@@ -422,7 +512,7 @@ private fun PersonDetailView(
                     ?: state.activeAccounts.firstOrNull()?.id ?: 0L
             )
         }
-        var dateDay by remember { mutableLongStateOf(DateUtils.todayEpochDay()) }
+        var dateDay by remember(state.todayEpochDay) { mutableLongStateOf(state.todayEpochDay) }
         var err by remember { mutableStateOf<String?>(null) }
         var showAccPicker by remember { mutableStateOf(false) }
         var showDatePicker by remember { mutableStateOf(false) }

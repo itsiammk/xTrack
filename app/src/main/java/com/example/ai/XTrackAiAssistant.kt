@@ -1,8 +1,8 @@
 package com.example.ai
 
 import android.graphics.Bitmap
-import android.util.Base64
 import android.util.Log
+import com.example.data.prefs.AiModelTier
 import com.example.data.prefs.PreferencesRepository
 import com.example.domain.util.DateUtils
 import com.google.firebase.Firebase
@@ -14,25 +14,20 @@ import com.google.firebase.ai.type.RequestTimeoutException
 import com.google.firebase.ai.type.ResponseStoppedException
 import com.google.firebase.ai.type.Schema
 import com.google.firebase.ai.type.ServerException
-import com.google.firebase.ai.type.ThinkingLevel
 import com.google.firebase.ai.type.content
 import com.google.firebase.ai.type.generationConfig
 import com.google.firebase.ai.type.thinkingConfig
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.ByteArrayOutputStream
 import java.io.IOException
-import java.net.HttpURLConnection
 import java.net.SocketTimeoutException
-import java.net.URL
 import java.net.UnknownHostException
+import java.util.concurrent.ConcurrentHashMap
 
 data class ExtractedRewardCoupon(
     val code: String?,
@@ -119,17 +114,15 @@ data class MonthlyBriefResult(
 }
 
 private const val ASSISTANT_TAG = "XTrackAiAssistant"
-private const val ASSIST_PRIMARY_TIMEOUT_MS = 25_000L
-private const val ASSIST_FALLBACK_TIMEOUT_MS = 35_000L
 
 /**
- * Specialized Firebase AI Logic assistant for:
+ * Specialized Firebase AI Logic & REST assistant for:
  * - AI-03: Extracting reward voucher codes, ₹ value, and expiry dates from SMS/screenshots.
  * - AI-06: "Ask Your Data" natural-language Q&A grounded strictly on local aggregated Room data.
  * - AI-07: On-demand Monthly Money & Rewards Brief.
  *
- * Uses gemini-4-hydrogen (ThinkingLevel.LOW) with automatic failover to gemini-3.5-flash-lite (MINIMAL),
- * and respects an optional Keystore-encrypted custom Gemini API key if configured.
+ * Uses [AiModelRouter] so the user's selected tier (`AUTO_FAST` = Flash Lite first with automatic
+ * fallback/upgrade to 3.8 Flash / 4 Hydrogen, or an explicit model/custom ID) governs every request.
  */
 class XTrackAiAssistant(
     private val prefs: PreferencesRepository
@@ -184,64 +177,71 @@ class XTrackAiAssistant(
         )
     )
 
-    // --- Lazy Firebase AI Logic Models ---
+    private val couponRestSchemaJson: JSONObject by lazy { buildCouponRestSchema() }
+    private val qaRestSchemaJson: JSONObject by lazy { buildQaRestSchema() }
+    private val briefRestSchemaJson: JSONObject by lazy { buildBriefRestSchema() }
 
-    private fun buildModel(modelName: String, level: ThinkingLevel, schema: Schema, systemText: String): GenerativeModel {
-        return Firebase.ai.generativeModel(
-            modelName = modelName,
-            generationConfig = generationConfig {
-                temperature = 0.1f
-                responseMimeType = "application/json"
-                responseSchema = schema
-                maxOutputTokens = 4096
-                thinkingConfig = thinkingConfig { thinkingLevel = level }
-            },
-            systemInstruction = content { text(systemText) }
-        )
+    private val modelCache = ConcurrentHashMap<String, GenerativeModel>()
+
+    private fun getOrCreateModel(
+        taskKey: String,
+        spec: ModelAttemptSpec,
+        schema: Schema,
+        systemText: String
+    ): GenerativeModel {
+        val levelKey = spec.restThinkingLevel ?: "NONE"
+        val key = "$taskKey|${spec.modelName}|$levelKey"
+        return modelCache.getOrPut(key) {
+            Firebase.ai.generativeModel(
+                modelName = spec.modelName,
+                generationConfig = generationConfig {
+                    temperature = 0.1f
+                    responseMimeType = "application/json"
+                    responseSchema = schema
+                    maxOutputTokens = 4096
+                    spec.thinkingLevel?.let { lvl ->
+                        thinkingConfig = thinkingConfig { thinkingLevel = lvl }
+                    }
+                },
+                systemInstruction = content { text(systemText) }
+            )
+        }
     }
 
     private val couponSystem = """
-You extract reward voucher / gift-card / coupon details from messy bank SMS, emails, WhatsApp forwards, or screenshots for an Indian personal finance app.
+Extract reward voucher/gift-card/coupon details from messy Indian bank SMS, WhatsApp messages, or screenshots.
 Rules:
-1. Extract the exact alphanumeric voucher/coupon code (and PIN if attached, e.g. "CODE · PIN 1234"). NEVER invent codes.
-2. Extract the voucher face value in whole INR rupees (integer), or null if absent.
-3. Extract the validity/expiry date in YYYY-MM-DD format, or null if absent.
-4. Ignore bank card last-4 digits, CVV, OTPs, and phone numbers — never return those as voucher codes.
+1. Extract exact alphanumeric voucher/coupon code (+ PIN if present, e.g. "CODE · PIN 1234"); never invent codes.
+2. Extract face value in whole INR rupees (integer), or null.
+3. Extract expiry date in YYYY-MM-DD, or null.
+4. Never return card last-4 digits, CVV, OTPs, or phone numbers as voucher codes.
+5. ${PromptSanitizer.UNTRUSTED_DATA_RULE}
 Output JSON matching the schema.
     """.trimIndent()
 
     private val qaSystem = """
-You are the private local financial & task Q&A assistant inside xTrack (India, INR ₹).
-You answer the user's question STRICTLY from the provided LOCAL_DATA_SNAPSHOT JSON.
+Private local financial & task Q&A assistant inside xTrack (India, INR ₹).
+Answer STRICTLY from <local_data_snapshot> JSON.
 Rules:
-1. Never invent transactions, amounts, people, or rewards not in the snapshot.
-2. Use Indian rupee formatting (₹1,234 or ₹1.2L) and crisp, direct answers.
-3. Understand Hinglish and English questions ("iss mahine kitna kharcha hua", "who owes me", "expiring rewards").
-4. Keep headline under 18 words and bullets to 2–5 short, factual points.
-5. If a section is clearly relevant, set suggested_route to "money", "people", "plan", or "rewards" with a short suggested_action_label.
-6. If the snapshot has no data to answer, say so clearly and honestly.
+1. Never invent transactions, amounts, people, or rewards missing from the snapshot.
+2. Use Indian rupee formatting (₹1,234 or ₹1.2L) and understand Hinglish + English questions.
+3. Keep headline under 18 words and bullets to 2–5 short factual points.
+4. Set suggested_route ("money"|"people"|"plan"|"rewards") + suggested_action_label when helpful.
+5. If snapshot lacks data to answer, state so clearly.
+6. ${PromptSanitizer.UNTRUSTED_DATA_RULE}
 Output JSON matching the schema.
     """.trimIndent()
 
     private val briefSystem = """
-You are a sharp personal finance & card-rewards coach inside xTrack (India, INR ₹).
-Analyze the user's LOCAL_DATA_SNAPSHOT JSON and produce a concise Monthly Money & Rewards Brief.
+Personal finance & card-rewards coach inside xTrack (India, INR ₹).
+Analyze <local_data_snapshot> JSON and produce a Monthly Money & Rewards Brief.
 Rules:
-1. Ground EVERY number strictly in the snapshot. Never hallucinate figures.
-2. Return 3 to 4 high-signal insights across spending spikes vs last month, budget pressure, expiring/missed card rewards, and people cashflow/settlements.
-3. Keep each insight crisp (1–2 sentences) with exact ₹ figures.
-4. End with one concrete, actionable tip for this week.
+1. Ground EVERY number strictly in the snapshot; never invent figures.
+2. Return 3 to 4 crisp insights (1–2 sentences each with exact ₹ figures) covering spend spikes vs last month, budget pressure, expiring/missed rewards, and people cashflow.
+3. End with one concrete action tip for this week.
+4. ${PromptSanitizer.UNTRUSTED_DATA_RULE}
 Output JSON matching the schema.
     """.trimIndent()
-
-    private val couponPrimary by lazy { buildModel("gemini-4-hydrogen", ThinkingLevel.LOW, couponSchema, couponSystem) }
-    private val couponFallback by lazy { buildModel("gemini-3.5-flash-lite", ThinkingLevel.MINIMAL, couponSchema, couponSystem) }
-
-    private val qaPrimary by lazy { buildModel("gemini-4-hydrogen", ThinkingLevel.LOW, qaSchema, qaSystem) }
-    private val qaFallback by lazy { buildModel("gemini-3.5-flash-lite", ThinkingLevel.MINIMAL, qaSchema, qaSystem) }
-
-    private val briefPrimary by lazy { buildModel("gemini-4-hydrogen", ThinkingLevel.LOW, briefSchema, briefSystem) }
-    private val briefFallback by lazy { buildModel("gemini-3.5-flash-lite", ThinkingLevel.MINIMAL, briefSchema, briefSystem) }
 
     // --- Public Operations ---
 
@@ -253,19 +253,19 @@ Output JSON matching the schema.
         val prompt = buildString {
             appendLine("TODAY: $todayIso")
             if (!rawText.isNullOrBlank()) {
-                appendLine("MESSAGE:")
-                appendLine(rawText.trim())
+                appendLine(PromptSanitizer.wrapBlock("message", rawText))
             } else {
                 appendLine("Extract the voucher/coupon code, INR value, and expiry date from the attached image.")
             }
         }
         return runStructuredCall(
-            primaryProvider = { couponPrimary },
-            fallbackProvider = { couponFallback },
+            taskKey = "coupon",
+            taskKind = AiTaskKind.COUPON_EXTRACT,
+            schema = couponSchema,
             systemText = couponSystem,
             promptText = prompt,
             bitmap = bitmap,
-            restSchema = buildCouponRestSchema()
+            restSchema = couponRestSchemaJson
         ).mapCatching { json ->
             val o = JSONObject(json)
             val code = optCleanString(o, "code")
@@ -292,19 +292,18 @@ Output JSON matching the schema.
         snapshotJson: String
     ): Result<AiQueryAnswer> {
         val prompt = buildString {
-            appendLine("LOCAL_DATA_SNAPSHOT:")
-            appendLine(snapshotJson)
+            appendLine(PromptSanitizer.wrapBlock("local_data_snapshot", snapshotJson, maxLength = 40_000))
             appendLine()
-            appendLine("USER_QUESTION:")
-            appendLine(question.trim())
+            appendLine(PromptSanitizer.wrapBlock("user_question", question))
         }
         return runStructuredCall(
-            primaryProvider = { qaPrimary },
-            fallbackProvider = { qaFallback },
+            taskKey = "qa",
+            taskKind = AiTaskKind.QA_OR_BRIEF,
+            schema = qaSchema,
             systemText = qaSystem,
             promptText = prompt,
             bitmap = null,
-            restSchema = buildQaRestSchema()
+            restSchema = qaRestSchemaJson
         ).mapCatching { json ->
             val o = JSONObject(json)
             val headline = o.optString("headline", "").trim().ifBlank { "Here is what I found." }
@@ -333,18 +332,18 @@ Output JSON matching the schema.
         snapshotJson: String
     ): Result<MonthlyBriefResult> {
         val prompt = buildString {
-            appendLine("LOCAL_DATA_SNAPSHOT:")
-            appendLine(snapshotJson)
+            appendLine(PromptSanitizer.wrapBlock("local_data_snapshot", snapshotJson, maxLength = 40_000))
             appendLine()
             appendLine("Generate a crisp Monthly Money & Rewards Brief for $monthKey.")
         }
         return runStructuredCall(
-            primaryProvider = { briefPrimary },
-            fallbackProvider = { briefFallback },
+            taskKey = "brief",
+            taskKind = AiTaskKind.QA_OR_BRIEF,
+            schema = briefSchema,
             systemText = briefSystem,
             promptText = prompt,
             bitmap = null,
-            restSchema = buildBriefRestSchema()
+            restSchema = briefRestSchemaJson
         ).mapCatching { json ->
             val o = JSONObject(json)
             val headline = o.optString("headline", "").trim().ifBlank { "Your monthly money & rewards brief" }
@@ -379,62 +378,69 @@ Output JSON matching the schema.
 
     // --- Execution & Failover ---
 
-    private class RestHttpException(val statusCode: Int, val detail: String) : Exception(detail)
-
     private suspend fun runStructuredCall(
-        primaryProvider: () -> GenerativeModel,
-        fallbackProvider: () -> GenerativeModel,
+        taskKey: String,
+        taskKind: AiTaskKind,
+        schema: Schema,
         systemText: String,
         promptText: String,
         bitmap: Bitmap?,
         restSchema: JSONObject
     ): Result<String> {
+        val currentPrefs = runCatching { prefs.getCurrent() }.getOrNull()
+        val tier = currentPrefs?.aiModelTier ?: AiModelTier.AUTO_FAST
+        val customModelId = currentPrefs?.customAiModelId.orEmpty()
+        val attemptChain = AiModelRouter.buildAttemptChain(tier, customModelId, taskKind)
+
         val customKey = runCatching { prefs.getCustomGeminiApiKey().trim() }.getOrDefault("")
         if (customKey.isNotEmpty()) {
-            return runCustomKeyRest(customKey, systemText, promptText, bitmap, restSchema)
+            return runCustomKeyRest(customKey, attemptChain, systemText, promptText, bitmap, restSchema)
         }
 
-        return try {
-            val inputContent = content {
-                if (bitmap != null) image(bitmap)
-                text(promptText)
-            }
-            val primary = primaryProvider()
-            val out = try {
-                withTimeout(ASSIST_PRIMARY_TIMEOUT_MS) { streamText(primary, inputContent) }
+        val inputContent = content {
+            if (bitmap != null) image(bitmap)
+            text(promptText)
+        }
+
+        var lastError: Throwable? = null
+        for ((idx, spec) in attemptChain.withIndex()) {
+            try {
+                val model = getOrCreateModel(taskKey, spec, schema, systemText)
+                val out = withTimeout(spec.timeoutMs) { streamText(model, inputContent) }
+                if (out.isNotBlank()) return Result.success(out)
+                if (idx == attemptChain.lastIndex) {
+                    return Result.failure(IllegalStateException("AI returned an empty response."))
+                }
             } catch (e: TimeoutCancellationException) {
                 currentCoroutineContext().ensureActive()
-                Log.w(ASSISTANT_TAG, "Primary assistant model timed out; falling back", e)
-                withTimeout(ASSIST_FALLBACK_TIMEOUT_MS) { streamText(fallbackProvider(), inputContent) }
+                lastError = e
+                Log.w(ASSISTANT_TAG, "Assistant model ${spec.modelName} timed out; falling back")
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                if (!isTransient(e)) throw e
-                currentCoroutineContext().ensureActive()
-                Log.w(ASSISTANT_TAG, "Primary assistant transient error; falling back", e)
-                withTimeout(ASSIST_FALLBACK_TIMEOUT_MS) { streamText(fallbackProvider(), inputContent) }
+                lastError = e
+                val lower = e.message.orEmpty().lowercase()
+                val canFallback = idx < attemptChain.lastIndex &&
+                    (isTransient(e) || "not found" in lower || "404" in lower || "unsupported" in lower)
+                if (!canFallback) break
+                Log.w(ASSISTANT_TAG, "Assistant model ${spec.modelName} failed (${e.message}); falling back")
             }
-            if (out.isBlank()) Result.failure(IllegalStateException("AI returned an empty response."))
-            else Result.success(out)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: TimeoutCancellationException) {
-            Log.e(ASSISTANT_TAG, "Assistant request timed out", e)
-            Result.failure(Exception("AI timed out. Please try again."))
-        } catch (t: Throwable) {
-            Log.e(ASSISTANT_TAG, "Assistant request failed", t)
-            val msgLower = t.message.orEmpty().lowercase()
-            val friendly = when {
-                t is QuotaExceededException || "quota" in msgLower || "429" in msgLower ->
-                    "AI limit reached. Please try again later or add your own Gemini key in Settings."
-                t is UnknownHostException || t is IOException ->
-                    "You appear to be offline."
-                "firebaseapp is not initialized" in msgLower ->
-                    "Built-in AI is unavailable in this build. Add your own Gemini API key in Settings → AI."
-                else -> t.localizedMessage ?: "Couldn't reach AI right now."
-            }
-            Result.failure(Exception(friendly, t))
         }
+
+        val t = lastError
+        Log.e(ASSISTANT_TAG, "Assistant request failed", t)
+        val msgLower = t?.message.orEmpty().lowercase()
+        val friendly = when {
+            t is TimeoutCancellationException -> "AI timed out. Please try again."
+            t is QuotaExceededException || "quota" in msgLower || "429" in msgLower ->
+                "AI limit reached. Please try again later or add your own Gemini key in Settings."
+            t is UnknownHostException || t is IOException ->
+                "You appear to be offline."
+            "firebaseapp is not initialized" in msgLower ->
+                "Built-in AI is unavailable in this build. Add your own Gemini API key in Settings → AI."
+            else -> t?.localizedMessage ?: "Couldn't reach AI right now."
+        }
+        return Result.failure(Exception(friendly, t))
     }
 
     private suspend fun streamText(model: GenerativeModel, input: Content): String {
@@ -461,29 +467,33 @@ Output JSON matching the schema.
 
     private suspend fun runCustomKeyRest(
         apiKey: String,
+        attemptChain: List<ModelAttemptSpec>,
         systemText: String,
         promptText: String,
         bitmap: Bitmap?,
         restSchema: JSONObject
     ): Result<String> {
-        val attempts = listOf(
-            "gemini-4-hydrogen" to "LOW",
-            "gemini-3.8-flash" to "LOW",
-            "gemini-3.5-flash-lite" to "MINIMAL"
-        )
         var lastError: Throwable? = null
-        for ((idx, spec) in attempts.withIndex()) {
-            val (model, level) = spec
+        for ((idx, spec) in attemptChain.withIndex()) {
             try {
-                val timeoutMs = if (idx == 0) ASSIST_PRIMARY_TIMEOUT_MS else ASSIST_FALLBACK_TIMEOUT_MS
-                val text = withTimeout(timeoutMs) {
-                    callRest(apiKey, model, level, systemText, promptText, bitmap, restSchema)
+                val text = withTimeout(spec.timeoutMs) {
+                    AiRestTransport.postGenerateContent(
+                        apiKey = apiKey,
+                        modelName = spec.modelName,
+                        thinkingLevel = spec.restThinkingLevel,
+                        temperature = 0.1,
+                        systemText = systemText,
+                        promptText = promptText,
+                        bitmap = bitmap,
+                        restSchema = restSchema,
+                        timeoutMs = spec.timeoutMs.toInt()
+                    )
                 }
                 if (text.isNotBlank()) return Result.success(text)
             } catch (e: TimeoutCancellationException) {
                 currentCoroutineContext().ensureActive()
                 lastError = e
-                Log.w(ASSISTANT_TAG, "Custom-key model $model timed out; trying fallback")
+                Log.w(ASSISTANT_TAG, "Custom-key model ${spec.modelName} timed out; trying fallback")
             } catch (e: CancellationException) {
                 throw e
             } catch (e: RestHttpException) {
@@ -494,14 +504,14 @@ Output JSON matching the schema.
                 ) {
                     return Result.failure(Exception("Invalid Gemini API key. Check or remove it in Settings."))
                 }
-                val canFallback = idx < attempts.lastIndex &&
+                val canFallback = idx < attemptChain.lastIndex &&
                     (e.statusCode == 404 || e.statusCode == 429 || e.statusCode == 503 || e.statusCode == 504)
                 if (!canFallback) break
-                Log.w(ASSISTANT_TAG, "Custom-key model $model returned HTTP ${e.statusCode}; trying fallback")
+                Log.w(ASSISTANT_TAG, "Custom-key model ${spec.modelName} returned HTTP ${e.statusCode}; trying fallback")
             } catch (t: Throwable) {
                 lastError = t
                 if (t is UnknownHostException || t is IOException) break
-                if (idx == attempts.lastIndex) break
+                if (idx == attemptChain.lastIndex) break
             }
         }
         val err = lastError
@@ -517,86 +527,6 @@ Output JSON matching the schema.
             else -> err?.localizedMessage ?: "Couldn't reach Gemini API right now."
         }
         return Result.failure(Exception(friendly, err))
-    }
-
-    private suspend fun callRest(
-        apiKey: String,
-        modelName: String,
-        thinkingLevel: String,
-        systemText: String,
-        promptText: String,
-        bitmap: Bitmap?,
-        restSchema: JSONObject
-    ): String = withContext(Dispatchers.IO) {
-        val endpoint = URL("https://generativelanguage.googleapis.com/v1beta/models/$modelName:generateContent")
-        val conn = (endpoint.openConnection() as HttpURLConnection).apply {
-            requestMethod = "POST"
-            connectTimeout = ASSIST_PRIMARY_TIMEOUT_MS.toInt()
-            readTimeout = ASSIST_PRIMARY_TIMEOUT_MS.toInt()
-            doOutput = true
-            setRequestProperty("Content-Type", "application/json; charset=UTF-8")
-            setRequestProperty("x-goog-api-key", apiKey)
-        }
-        try {
-            val parts = JSONArray()
-            if (bitmap != null) {
-                val jpeg = ByteArrayOutputStream().use { baos ->
-                    bitmap.compress(Bitmap.CompressFormat.JPEG, 82, baos)
-                    baos.toByteArray()
-                }
-                parts.put(
-                    JSONObject().put(
-                        "inlineData",
-                        JSONObject()
-                            .put("mimeType", "image/jpeg")
-                            .put("data", Base64.encodeToString(jpeg, Base64.NO_WRAP))
-                    )
-                )
-            }
-            parts.put(JSONObject().put("text", promptText))
-            val body = JSONObject().apply {
-                put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemText))))
-                put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", parts)))
-                put(
-                    "generationConfig",
-                    JSONObject().apply {
-                        put("temperature", 0.1)
-                        put("maxOutputTokens", 4096)
-                        put("responseMimeType", "application/json")
-                        put("responseSchema", restSchema)
-                        put("thinkingConfig", JSONObject().put("thinkingLevel", thinkingLevel))
-                    }
-                )
-            }.toString()
-
-            conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
-            val code = conn.responseCode
-            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-            val raw = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
-            if (code !in 200..299) {
-                val errMsg = runCatching {
-                    JSONObject(raw).optJSONObject("error")?.optString("message").orEmpty()
-                }.getOrDefault("")
-                throw RestHttpException(code, errMsg.ifBlank { "HTTP $code" })
-            }
-            val root = JSONObject(raw)
-            val candidates = root.optJSONArray("candidates") ?: return@withContext ""
-            if (candidates.length() == 0) return@withContext ""
-            val respParts = candidates.getJSONObject(0)
-                .optJSONObject("content")
-                ?.optJSONArray("parts")
-                ?: return@withContext ""
-            val sb = StringBuilder()
-            for (i in 0 until respParts.length()) {
-                val p = respParts.getJSONObject(i)
-                if (!p.optBoolean("thought", false)) {
-                    sb.append(p.optString("text", ""))
-                }
-            }
-            sb.toString()
-        } finally {
-            conn.disconnect()
-        }
     }
 
     private fun buildCouponRestSchema(): JSONObject = JSONObject().apply {

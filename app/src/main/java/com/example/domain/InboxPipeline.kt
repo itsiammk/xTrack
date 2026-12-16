@@ -12,6 +12,8 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
+import androidx.room.InvalidationTracker
+import androidx.room.withTransaction
 import com.example.XTrackApp
 import com.example.ai.CommandJsonCodec
 import com.example.ai.CommandParser
@@ -23,6 +25,7 @@ import com.example.ai.ContextRecentEntry
 import com.example.ai.ContextRewardOffer
 import com.example.ai.ParseInput
 import com.example.ai.ParseResult
+import com.example.ai.PromptSanitizer
 import com.example.ai.ProposedCommand
 import com.example.data.local.InboxInputType
 import com.example.data.local.InboxItemEntity
@@ -35,11 +38,24 @@ import com.example.domain.util.DateUtils
 import com.example.domain.util.MoneyUtils
 import com.example.platform.ConnectivityMonitor
 import com.example.platform.NotificationHelper
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
+
+private data class CachedParseContext(
+    val dbVersion: Long,
+    val accounts: List<ContextAccount>,
+    val categories: List<ContextCategory>,
+    val people: List<ContextPerson>,
+    val last5Confirmed: List<ContextRecentEntry>,
+    val rewardOffers: List<ContextRewardOffer>
+)
 
 class InboxPipeline(
     private val context: Context,
@@ -52,6 +68,37 @@ class InboxPipeline(
     @Volatile
     var lastParseErrorMessage: String? = null
         private set
+
+    private val itemParseMutexes = ConcurrentHashMap<Long, Mutex>()
+    private val retryAllMutex = Mutex()
+    private val recurringMutex = Mutex()
+    private val contextCacheMutex = Mutex()
+    private val contextDbVersion = AtomicLong(1L)
+
+    @Volatile
+    private var cachedParseContext: CachedParseContext? = null
+
+    init {
+        db.invalidationTracker.addObserver(
+            object : InvalidationTracker.Observer(
+                "accounts",
+                "categories",
+                "people",
+                "ledger_entries",
+                "transactions",
+                "reward_accounts",
+                "reward_cards",
+                "reward_offers"
+            ) {
+                override fun onInvalidated(tables: Set<String>) {
+                    contextDbVersion.incrementAndGet()
+                }
+            }
+        )
+    }
+
+    private fun mutexForItem(itemId: Long): Mutex =
+        itemParseMutexes.computeIfAbsent(itemId) { Mutex() }
 
     /**
      * INBOX FIRST: saves raw input as UNPARSED immediately before any AI call.
@@ -78,6 +125,7 @@ class InboxPipeline(
     /**
      * Builds a bounded, privacy-safe ParseInput (top 50 people, last 5 recent entries via SQL LIMIT,
      * and active reward offers metadata only — NEVER any coupon codes).
+     * DB collections are memoized via Room [InvalidationTracker] so burst parses skip all DAO reads.
      */
     private suspend fun buildParseInput(rawText: String): ParseInput {
         val currentPrefs = prefs.getCurrent()
@@ -87,110 +135,138 @@ class InboxPipeline(
         val todayIso = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { timeZone = appTz }.format(cal.time)
         val weekday = SimpleDateFormat("EEEE", Locale.US).apply { timeZone = appTz }.format(cal.time)
         val currentTime24h = SimpleDateFormat("HH:mm", Locale.US).apply { timeZone = appTz }.format(cal.time)
-
-        val allAccounts = db.accountDao().getAll()
-        val accountsById = allAccounts.associateBy { it.id }
-        val activeAccounts = allAccounts.filter { !it.archived }.map { ContextAccount(it.name, it.type) }
-
-        val allCategories = db.categoryDao().getAll()
-        val categoriesById = allCategories.associateBy { it.id }
-        val contextCategories = allCategories.map { ContextCategory(it.name, it.kind) }
-
-        val allPeople = db.personDao().getAll()
-        val peopleById = allPeople.associateBy { it.id }
-        val allLedger = db.ledgerEntryDao().getAll()
-        val personBalPaise = mutableMapOf<Long, Long>()
-        for (le in allLedger) {
-            val delta = when (le.kind) {
-                LedgerKind.LEND, LedgerKind.REPAY_PAID -> le.amountPaise
-                LedgerKind.BORROW, LedgerKind.REPAY_RECEIVED -> -le.amountPaise
-                else -> 0L
-            }
-            personBalPaise[le.personId] = (personBalPaise[le.personId] ?: 0L) + delta
-        }
-        val contextPeople = allPeople
-            .sortedByDescending { abs(personBalPaise[it.id] ?: 0L) }
-            .take(50)
-            .map { p ->
-                ContextPerson(
-                    name = p.name,
-                    aliases = p.aliases,
-                    balanceRupees = (personBalPaise[p.id] ?: 0L) / 100.0
-                )
-            }
-
         val habits = prefs.getHabits()
 
-        val recentTx = db.transactionDao().getRecent(5).map { tx ->
-            tx.createdAt to ContextRecentEntry(
-                type = tx.type.lowercase(),
-                amountRupees = tx.amountPaise / 100.0,
-                account = accountsById[tx.accountId]?.name,
-                category = categoriesById[tx.categoryId]?.name,
-                person = peopleById[tx.personId]?.name,
-                payee = tx.payee,
-                note = tx.note,
-                date = DateUtils.formatIsoDate(tx.dateEpochDay)
-            )
-        }
-        val recentLedger = db.ledgerEntryDao().getRecent(5).map { le ->
-            val kindName = when (le.kind) {
-                LedgerKind.LEND -> CommandType.LEND
-                LedgerKind.BORROW -> CommandType.BORROW
-                LedgerKind.REPAY_RECEIVED -> CommandType.REPAYMENT_RECEIVED
-                else -> CommandType.REPAYMENT_PAID
-            }
-            le.createdAt to ContextRecentEntry(
-                type = kindName,
-                amountRupees = le.amountPaise / 100.0,
-                account = accountsById[le.accountId]?.name,
-                category = null,
-                person = peopleById[le.personId]?.name,
-                payee = null,
-                note = le.note,
-                date = DateUtils.formatIsoDate(le.dateEpochDay)
-            )
-        }
-        val last5Confirmed = (recentTx + recentLedger)
-            .sortedByDescending { it.first }
-            .take(5)
-            .map { it.second }
-
-        val rewardAccounts = db.rewardDao().getAccounts().associateBy { it.id }
-        val rewardCards = db.rewardDao().getCards().associateBy { it.id }
-        val contextRewardOffers = db.rewardDao().getActiveOffers().take(40).mapNotNull { offer ->
-            val card = rewardCards[offer.cardId] ?: return@mapNotNull null
-            val accName = rewardAccounts[card.accountId]?.name ?: "Rewards"
-            ContextRewardOffer(
-                offerId = offer.id,
-                accountName = accName,
-                cardName = card.name,
-                title = offer.title,
-                valueInr = offer.valueInr
-            )
-        }
+        val dbCtx = getOrBuildParseContext()
 
         return ParseInput(
-            text = rawText,
+            text = PromptSanitizer.sanitizeText(rawText),
             todayIsoDate = todayIso,
             weekday = weekday,
             currentTime24h = currentTime24h,
             timezone = appTz.id,
-            accounts = activeAccounts,
-            categories = contextCategories,
-            people = contextPeople,
+            accounts = dbCtx.accounts,
+            categories = dbCtx.categories,
+            people = dbCtx.people,
             habits = habits,
-            last5Confirmed = last5Confirmed,
-            rewardOffers = contextRewardOffers
+            last5Confirmed = dbCtx.last5Confirmed,
+            rewardOffers = dbCtx.rewardOffers
         )
+    }
+
+    private suspend fun getOrBuildParseContext(): CachedParseContext {
+        val currentVer = contextDbVersion.get()
+        cachedParseContext?.let { existing ->
+            if (existing.dbVersion == currentVer) return existing
+        }
+        return contextCacheMutex.withLock {
+            val verBefore = contextDbVersion.get()
+            cachedParseContext?.let { existing ->
+                if (existing.dbVersion == verBefore) return@withLock existing
+            }
+
+            val allAccounts = db.accountDao().getAll()
+            val accountsById = allAccounts.associateBy { it.id }
+            val activeAccounts = allAccounts.filter { !it.archived }.map { ContextAccount(it.name, it.type) }
+
+            val allCategories = db.categoryDao().getAll()
+            val categoriesById = allCategories.associateBy { it.id }
+            val contextCategories = allCategories.map { ContextCategory(it.name, it.kind) }
+
+            val allPeople = db.personDao().getAll()
+            val peopleById = allPeople.associateBy { it.id }
+            val allLedger = db.ledgerEntryDao().getAll()
+            val personBalPaise = mutableMapOf<Long, Long>()
+            for (le in allLedger) {
+                val delta = when (le.kind) {
+                    LedgerKind.LEND, LedgerKind.REPAY_PAID -> le.amountPaise
+                    LedgerKind.BORROW, LedgerKind.REPAY_RECEIVED -> -le.amountPaise
+                    else -> 0L
+                }
+                personBalPaise[le.personId] = (personBalPaise[le.personId] ?: 0L) + delta
+            }
+            val contextPeople = allPeople
+                .sortedByDescending { abs(personBalPaise[it.id] ?: 0L) }
+                .take(50)
+                .map { p ->
+                    ContextPerson(
+                        name = PromptSanitizer.sanitizeField(p.name) ?: p.name,
+                        aliases = PromptSanitizer.sanitizeField(p.aliases).orEmpty(),
+                        balanceRupees = (personBalPaise[p.id] ?: 0L) / 100.0
+                    )
+                }
+
+            val recentTx = db.transactionDao().getRecent(5).map { tx ->
+                tx.createdAt to ContextRecentEntry(
+                    type = tx.type.lowercase(),
+                    amountRupees = tx.amountPaise / 100.0,
+                    account = PromptSanitizer.sanitizeField(accountsById[tx.accountId]?.name),
+                    category = PromptSanitizer.sanitizeField(categoriesById[tx.categoryId]?.name),
+                    person = PromptSanitizer.sanitizeField(peopleById[tx.personId]?.name),
+                    payee = PromptSanitizer.sanitizeField(tx.payee),
+                    note = PromptSanitizer.sanitizeField(tx.note),
+                    date = DateUtils.formatIsoDate(tx.dateEpochDay)
+                )
+            }
+            val recentLedger = db.ledgerEntryDao().getRecent(5).map { le ->
+                val kindName = when (le.kind) {
+                    LedgerKind.LEND -> CommandType.LEND
+                    LedgerKind.BORROW -> CommandType.BORROW
+                    LedgerKind.REPAY_RECEIVED -> CommandType.REPAYMENT_RECEIVED
+                    else -> CommandType.REPAYMENT_PAID
+                }
+                le.createdAt to ContextRecentEntry(
+                    type = kindName,
+                    amountRupees = le.amountPaise / 100.0,
+                    account = PromptSanitizer.sanitizeField(accountsById[le.accountId]?.name),
+                    category = null,
+                    person = PromptSanitizer.sanitizeField(peopleById[le.personId]?.name),
+                    payee = null,
+                    note = PromptSanitizer.sanitizeField(le.note),
+                    date = DateUtils.formatIsoDate(le.dateEpochDay)
+                )
+            }
+            val last5Confirmed = (recentTx + recentLedger)
+                .sortedByDescending { it.first }
+                .take(5)
+                .map { it.second }
+
+            val rewardAccounts = db.rewardDao().getAccounts().associateBy { it.id }
+            val rewardCards = db.rewardDao().getCards().associateBy { it.id }
+            val contextRewardOffers = db.rewardDao().getActiveOffers().take(40).mapNotNull { offer ->
+                val card = rewardCards[offer.cardId] ?: return@mapNotNull null
+                val accName = rewardAccounts[card.accountId]?.name ?: "Rewards"
+                ContextRewardOffer(
+                    offerId = offer.id,
+                    accountName = PromptSanitizer.sanitizeField(accName) ?: accName,
+                    cardName = PromptSanitizer.sanitizeField(card.name) ?: card.name,
+                    title = PromptSanitizer.sanitizeField(offer.title) ?: offer.title,
+                    valueInr = offer.valueInr
+                )
+            }
+
+            CachedParseContext(
+                dbVersion = verBefore,
+                accounts = activeAccounts,
+                categories = contextCategories,
+                people = contextPeople,
+                last5Confirmed = last5Confirmed,
+                rewardOffers = contextRewardOffers
+            ).also {
+                cachedParseContext = it
+            }
+        }
     }
 
     /**
      * Runs CommandParser on a single InboxItem, updating its state machine safely.
      * Never throws; returns the updated InboxItemEntity.
      */
-    suspend fun parseItem(itemId: Long): InboxItemEntity? {
-        val current = db.inboxDao().getById(itemId) ?: return null
+    suspend fun parseItem(itemId: Long): InboxItemEntity? = mutexForItem(itemId).withLock {
+        val current = db.inboxDao().getById(itemId) ?: return@withLock null
+        if (current.status == InboxStatus.READY_TO_REVIEW || current.status == InboxStatus.CONFIRMED) {
+            return@withLock current
+        }
         if (!connectivity.checkOnlineNow()) {
             val offline = current.copy(
                 status = InboxStatus.UNPARSED,
@@ -199,7 +275,7 @@ class InboxPipeline(
             )
             db.inboxDao().update(offline)
             scheduleRetryWorker(isQuotaBackoff = false)
-            return offline
+            return@withLock offline
         }
 
         val parsing = current.copy(
@@ -211,14 +287,17 @@ class InboxPipeline(
 
         val parseInput = buildParseInput(current.rawText)
         val result = parser.parse(parseInput)
-        return applyParseResult(current, parsing, result)
+        return@withLock applyParseResult(current, parsing, result)
     }
 
     /**
      * Runs multimodal vision parsing on an attached receipt, bill, UPI screenshot, or voucher image.
      */
-    suspend fun parseImageItem(itemId: Long, bitmap: Bitmap): InboxItemEntity? {
-        val current = db.inboxDao().getById(itemId) ?: return null
+    suspend fun parseImageItem(itemId: Long, bitmap: Bitmap): InboxItemEntity? = mutexForItem(itemId).withLock {
+        val current = db.inboxDao().getById(itemId) ?: return@withLock null
+        if (current.status == InboxStatus.READY_TO_REVIEW || current.status == InboxStatus.CONFIRMED) {
+            return@withLock current
+        }
         if (!connectivity.checkOnlineNow()) {
             val offline = current.copy(
                 status = InboxStatus.FAILED,
@@ -227,7 +306,7 @@ class InboxPipeline(
             )
             db.inboxDao().update(offline)
             lastParseErrorMessage = "You are offline. Connect to the internet to scan receipts."
-            return offline
+            return@withLock offline
         }
 
         val parsing = current.copy(
@@ -239,7 +318,7 @@ class InboxPipeline(
 
         val parseInput = buildParseInput(current.rawText)
         val result = parser.parseImage(bitmap, parseInput)
-        return applyParseResult(current, parsing, result, allowBackgroundRetry = false)
+        return@withLock applyParseResult(current, parsing, result, allowBackgroundRetry = false)
     }
 
     private suspend fun applyParseResult(
@@ -281,10 +360,10 @@ class InboxPipeline(
     }
 
     /** Retries all UNPARSED waiting items (first recovering any stale PARSING items). Returns ready count. */
-    suspend fun retryAllWaiting(fromBackground: Boolean): Int {
+    suspend fun retryAllWaiting(fromBackground: Boolean): Int = retryAllMutex.withLock {
         val now = System.currentTimeMillis()
         db.inboxDao().resetStaleParsing(staleBeforeMillis = now - 120_000L, nowMillis = now)
-        if (!connectivity.checkOnlineNow()) return 0
+        if (!connectivity.checkOnlineNow()) return@withLock 0
         val waiting = db.inboxDao().getUnparsed()
         var readyCount = 0
         for (item in waiting) {
@@ -298,7 +377,7 @@ class InboxPipeline(
         if (fromBackground && readyCount > 0) {
             notifications.showInboxReadyNotification(readyCount)
         }
-        return readyCount
+        readyCount
     }
 
     /** Evaluates monthly category budgets and fires 80% / 100% alerts once per month. */
@@ -347,52 +426,78 @@ class InboxPipeline(
     }
 
     /**
-     * Checks active recurring rules that are due today or earlier.
+     * Checks active recurring rules that are due today or earlier, catching up across any
+     * missed periods (up to 24 cycles) without duplicating drafts.
      * NEVER silently creates transactions: creates READY_TO_REVIEW Inbox drafts for confirmation.
      */
-    suspend fun processDueRecurringRules(): Int {
+    suspend fun processDueRecurringRules(): Int = recurringMutex.withLock {
         val today = DateUtils.todayEpochDay()
-        val dueRules = db.recurringRuleDao().getDueRules(today)
-        if (dueRules.isEmpty()) return 0
+        val createdDrafts = db.withTransaction {
+            val dueRules = db.recurringRuleDao().getDueRules(today)
+            if (dueRules.isEmpty()) return@withTransaction 0
 
-        val accounts = db.accountDao().getAll().associateBy { it.id }
-        val categories = db.categoryDao().getAll().associateBy { it.id }
-        var createdDrafts = 0
+            val accounts = db.accountDao().getAll().associateBy { it.id }
+            val categories = db.categoryDao().getAll().associateBy { it.id }
+            val existingDraftRaw = db.inboxDao().getActiveRawTexts().toMutableSet()
+            var created = 0
 
-        for (rule in dueRules) {
-            val accName = accounts[rule.accountId]?.name
-            val catName = categories[rule.categoryId]?.name
-            val amtText = MoneyUtils.formatInr(rule.amountPaise)
-            val draftCmd = ProposedCommand(
-                type = CommandType.EXPENSE,
-                confidence = 1.0,
-                amountPaise = rule.amountPaise,
-                accountId = rule.accountId,
-                accountName = accName,
-                categoryId = rule.categoryId,
-                categoryName = catName,
-                note = rule.title,
-                dateEpochDay = rule.nextDueEpochDay
-            )
-            val now = System.currentTimeMillis()
-            db.inboxDao().insert(
-                InboxItemEntity(
-                    rawText = "${rule.title} $amtText due today — Confirm",
-                    inputType = InboxInputType.TEXT,
-                    status = InboxStatus.READY_TO_REVIEW,
-                    parsedJson = CommandJsonCodec.encode(listOf(draftCmd)),
-                    createdAt = now,
-                    updatedAt = now
-                )
-            )
-            val nextDue = CommandExecutor.computeNextRecurringDate(rule.nextDueEpochDay, rule.frequency)
-            db.recurringRuleDao().update(rule.copy(nextDueEpochDay = nextDue))
-            createdDrafts++
+            for (rule in dueRules) {
+                val accName = accounts[rule.accountId]?.name
+                val catName = categories[rule.categoryId]?.name
+                val amtText = MoneyUtils.formatInr(rule.amountPaise)
+                var dueDay = rule.nextDueEpochDay
+                var steps = 0
+
+                while (dueDay <= today && steps < 24) {
+                    val dueLabel = if (dueDay == today) "due today" else "due ${DateUtils.formatShortDate(dueDay)}"
+                    val rawText = "${rule.title} $amtText $dueLabel — Confirm"
+                    if (rawText !in existingDraftRaw) {
+                        val draftCmd = ProposedCommand(
+                            type = CommandType.EXPENSE,
+                            confidence = 1.0,
+                            amountPaise = rule.amountPaise,
+                            accountId = rule.accountId,
+                            accountName = accName,
+                            categoryId = rule.categoryId,
+                            categoryName = catName,
+                            note = rule.title,
+                            dateEpochDay = dueDay
+                        )
+                        val now = System.currentTimeMillis()
+                        db.inboxDao().insert(
+                            InboxItemEntity(
+                                rawText = rawText,
+                                inputType = InboxInputType.TEXT,
+                                status = InboxStatus.READY_TO_REVIEW,
+                                parsedJson = CommandJsonCodec.encode(listOf(draftCmd)),
+                                createdAt = now,
+                                updatedAt = now
+                            )
+                        )
+                        existingDraftRaw.add(rawText)
+                        created++
+                    }
+                    val nextDue = CommandExecutor.computeNextRecurringDate(dueDay, rule.frequency)
+                    if (nextDue <= dueDay) break
+                    dueDay = nextDue
+                    steps++
+                }
+                if (dueDay != rule.nextDueEpochDay) {
+                    db.recurringRuleDao().update(rule.copy(nextDueEpochDay = dueDay))
+                }
+            }
+            created
         }
         if (createdDrafts > 0) {
             notifications.showInboxReadyNotification(createdDrafts)
         }
-        return createdDrafts
+        createdDrafts
+    }
+
+    /** Removes CONFIRMED/DISCARDED inbox logs older than [retentionDays] to keep inbox_items compact. */
+    suspend fun pruneResolvedInbox(retentionDays: Long = 60L): Int {
+        val cutoff = System.currentTimeMillis() - TimeUnit.DAYS.toMillis(retentionDays)
+        return db.inboxDao().pruneOldResolved(cutoff)
     }
 
     fun scheduleRetryWorker(isQuotaBackoff: Boolean) {
@@ -465,6 +570,7 @@ class DailyCheckWorker(
         DateUtils.setTimeZoneId(userPrefs.timeZoneMode.zoneId)
         container.inboxPipeline.processDueRecurringRules()
         container.inboxPipeline.evaluateBudgets(emptySet())
+        container.inboxPipeline.pruneResolvedInbox()
         return Result.success()
     }
 }

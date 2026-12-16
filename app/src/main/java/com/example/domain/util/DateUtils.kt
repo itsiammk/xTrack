@@ -69,19 +69,31 @@ object DateUtils {
         return cal.get(Calendar.HOUR_OF_DAY)
     }
 
+    private val isoDateFmt = ThreadLocal.withInitial { SimpleDateFormat("yyyy-MM-dd", Locale.US) }
+    private val weekdayFmt = ThreadLocal.withInitial { SimpleDateFormat("EEEE", Locale.US) }
+    private val time24Fmt = ThreadLocal.withInitial { SimpleDateFormat("HH:mm", Locale.US) }
+    private val timeMillisFmt = ThreadLocal.withInitial { SimpleDateFormat("h:mm a", Locale.getDefault()) }
+    private val dateTimeMillisFmt = ThreadLocal.withInitial { SimpleDateFormat("d MMM, h:mm a", Locale.getDefault()) }
+
     fun todayIsoDate(): String {
         val tz = appTimeZone()
-        return SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { timeZone = tz }.format(Date())
+        val fmt = isoDateFmt.get()!!
+        if (fmt.timeZone != tz) fmt.timeZone = tz
+        return fmt.format(Date())
     }
 
     fun currentWeekdayName(): String {
         val tz = appTimeZone()
-        return SimpleDateFormat("EEEE", Locale.US).apply { timeZone = tz }.format(Date())
+        val fmt = weekdayFmt.get()!!
+        if (fmt.timeZone != tz) fmt.timeZone = tz
+        return fmt.format(Date())
     }
 
     fun currentTime24h(): String {
         val tz = appTimeZone()
-        return SimpleDateFormat("HH:mm", Locale.US).apply { timeZone = tz }.format(Date())
+        val fmt = time24Fmt.get()!!
+        if (fmt.timeZone != tz) fmt.timeZone = tz
+        return fmt.format(Date())
     }
 
     /** Howard Hinnant's civil-to-days algorithm (days since 1970-01-01). */
@@ -396,8 +408,7 @@ object DateUtils {
         return "$dow, $d ${monthNamesShort[m - 1]}"
     }
 
-    fun formatRelativeDay(epochDay: Long): String {
-        val today = todayEpochDay()
+    fun formatRelativeDay(epochDay: Long, today: Long = todayEpochDay()): String {
         return when (epochDay) {
             today -> "Today"
             today - 1 -> "Yesterday"
@@ -426,16 +437,16 @@ object DateUtils {
     }
 
     fun formatTimeMillis(millis: Long): String {
-        val fmt = SimpleDateFormat("h:mm a", Locale.getDefault()).apply {
-            timeZone = appTimeZone()
-        }
+        val tz = appTimeZone()
+        val fmt = timeMillisFmt.get()!!
+        if (fmt.timeZone != tz) fmt.timeZone = tz
         return fmt.format(Date(millis))
     }
 
     fun formatDateTimeMillis(millis: Long): String {
-        val fmt = SimpleDateFormat("d MMM, h:mm a", Locale.getDefault()).apply {
-            timeZone = appTimeZone()
-        }
+        val tz = appTimeZone()
+        val fmt = dateTimeMillisFmt.get()!!
+        if (fmt.timeZone != tz) fmt.timeZone = tz
         return fmt.format(Date(millis))
     }
 

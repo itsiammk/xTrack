@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -346,6 +347,7 @@ fun LazyListScope.rewardsTabItems(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .defaultMinSize(minHeight = 48.dp)
                     .clickable(onClick = onToggleHistoryExpanded)
                     .padding(vertical = 8.dp)
                     .testTag("rewards_history_toggle"),
@@ -514,6 +516,7 @@ private fun SummaryStatChip(
     val border = if (selected) accentColor else colors.border
     Column(
         modifier = modifier
+            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
             .clip(RoundedCornerShape(10.dp))
             .background(bg)
             .border(1.dp, border, RoundedCornerShape(10.dp))
@@ -562,6 +565,7 @@ private fun RewardsAccountStrip(
             }
             Row(
                 modifier = Modifier
+                    .defaultMinSize(minHeight = 48.dp)
                     .clip(RoundedCornerShape(999.dp))
                     .background(colors.card)
                     .border(
@@ -570,7 +574,7 @@ private fun RewardsAccountStrip(
                         shape = RoundedCornerShape(999.dp)
                     )
                     .clickable { onSelectAccount(acc.account.id) }
-                    .padding(horizontal = 12.dp, vertical = 7.dp)
+                    .padding(horizontal = 12.dp, vertical = 10.dp)
                     .testTag("reward_account_strip_${acc.account.id}"),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)

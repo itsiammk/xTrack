@@ -7,6 +7,10 @@ import com.example.data.local.ReminderRepeat
 import com.example.data.local.TransactionType
 import com.example.data.local.XTrackDatabase
 import com.example.domain.util.DateUtils
+import com.example.rewards.RewardCardType
+import com.example.rewards.RewardCycleCalculator
+import com.example.rewards.RewardFrequency
+import com.example.rewards.RewardOfferStatus
 import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileOutputStream
@@ -79,6 +83,10 @@ class ExcelExporter(
         val buyItems = db.buyItemDao().getAll()
         val todos = db.todoDao().getAll()
         val reminders = db.reminderDao().getAll()
+        val rewardAccounts = db.rewardDao().getAccounts().associateBy { it.id }
+        val rewardCards = db.rewardDao().getCards().associateBy { it.id }
+        val rewardOffers = db.rewardDao().getAllOffers()
+        val rewardRedemptions = db.rewardDao().getAllRedemptions()
 
         // 1. Expenses
         val expenseCols = listOf(
@@ -392,6 +400,159 @@ class ExcelExporter(
             )
         } else null
 
+        // 10. Rewards Status (Current cycle status for every reward offer; codes remain masked)
+        val rewardToday = RewardCycleCalculator.todayEpochDay()
+        val redemptionsByOffer = rewardRedemptions.groupBy { it.offerId }
+        val rewardsStatusCols = listOf(
+            ColumnSpec("Account", ColAlign.LEFT, minWidth = 16, maxWidth = 24),
+            ColumnSpec("Card", ColAlign.LEFT, minWidth = 18, maxWidth = 28),
+            ColumnSpec("Type", ColAlign.CENTER, minWidth = 11, maxWidth = 14),
+            ColumnSpec("Last 4", ColAlign.CENTER, minWidth = 10, maxWidth = 12),
+            ColumnSpec("Offer", ColAlign.LEFT, minWidth = 22, maxWidth = 36),
+            ColumnSpec("Frequency", ColAlign.CENTER, minWidth = 14, maxWidth = 18),
+            ColumnSpec("Offer State", ColAlign.CENTER, minWidth = 12, maxWidth = 15),
+            ColumnSpec("Current Cycle", ColAlign.CENTER, minWidth = 16, maxWidth = 24),
+            ColumnSpec("Cycle Ends", ColAlign.CENTER, minWidth = 14, maxWidth = 16),
+            ColumnSpec("Days Left", ColAlign.CENTER, minWidth = 11, maxWidth = 14),
+            ColumnSpec("Status", ColAlign.CENTER, minWidth = 15, maxWidth = 20),
+            ColumnSpec("Prev Cycle Missed", ColAlign.CENTER, minWidth = 16, maxWidth = 18),
+            ColumnSpec("Value (INR)", ColAlign.RIGHT, minWidth = 15, maxWidth = 20),
+            ColumnSpec("Redeemed On", ColAlign.CENTER, minWidth = 14, maxWidth = 16),
+            ColumnSpec("Code Status", ColAlign.CENTER, minWidth = 14, maxWidth = 16),
+            ColumnSpec("Code Expiry", ColAlign.CENTER, minWidth = 14, maxWidth = 16),
+            ColumnSpec("Notes", ColAlign.LEFT, minWidth = 20, maxWidth = 40)
+        )
+        var rewardsActiveValuePaise = 0L
+        val sortedOffers = rewardOffers.sortedWith(
+            compareBy<com.example.rewards.RewardOfferEntity> {
+                val card = rewardCards[it.cardId]
+                rewardAccounts[card?.accountId]?.sortOrder ?: Int.MAX_VALUE
+            }
+                .thenBy { rewardCards[it.cardId]?.name?.lowercase().orEmpty() }
+                .thenBy { it.title.lowercase() }
+        )
+        val rewardsStatusRows = sortedOffers.map { offer ->
+            val card = rewardCards[offer.cardId]
+            val acc = card?.let { rewardAccounts[it.accountId] }
+            val reds = redemptionsByOffer[offer.id].orEmpty()
+            val redeemedKeys = reds.map { it.cycleKey }.toSet()
+            val cycle = RewardCycleCalculator.currentCycle(offer, rewardToday)
+            val daysLeft = RewardCycleCalculator.daysLeft(cycle, rewardToday).coerceAtLeast(0)
+            val derived = RewardCycleCalculator.deriveCurrentStatus(offer, rewardToday, redeemedKeys)
+            val prevMissed = offer.isActive && RewardCycleCalculator.isPreviousCycleMissed(offer, rewardToday, redeemedKeys)
+            val currentRed = reds.firstOrNull { it.cycleKey == cycle.cycleKey }
+
+            val (statusLabel, statusTone) = when {
+                !offer.isActive -> "Paused" to Tone.NEUTRAL
+                derived == RewardOfferStatus.REDEEMED -> "Redeemed" to Tone.POSITIVE
+                derived == RewardOfferStatus.EXPIRING_SOON -> "Expiring Soon" to Tone.NEGATIVE
+                else -> "Available" to Tone.NEUTRAL
+            }
+            val (codeStatusLabel, codeStatusTone) = when {
+                currentRed == null || currentRed.codeEncrypted.isNullOrBlank() -> "None" to Tone.NEUTRAL
+                currentRed.isCodeUsed -> "Used" to Tone.POSITIVE
+                currentRed.codeExpiry != null && currentRed.codeExpiry < rewardToday -> "Expired" to Tone.NEGATIVE
+                else -> "Unused" to Tone.NEUTRAL
+            }
+            val valuePaise = ((currentRed?.valueInr ?: offer.valueInr) ?: 0L) * 100L
+            if (offer.isActive) rewardsActiveValuePaise += valuePaise
+
+            listOf(
+                Cell.Text(acc?.name ?: "Rewards"),
+                Cell.Text(card?.name ?: "Card"),
+                Cell.Text(if (card?.type == RewardCardType.DEBIT) "Debit" else "Credit", ColAlign.CENTER),
+                Cell.Text(card?.last4?.takeIf { it.isNotBlank() } ?: "—", ColAlign.CENTER),
+                Cell.Text(offer.title),
+                Cell.Text(RewardFrequency.label(offer.frequency, offer.customIntervalMonths), ColAlign.CENTER),
+                Cell.Text(if (offer.isActive) "Active" else "Paused", ColAlign.CENTER, if (offer.isActive) Tone.POSITIVE else Tone.NEUTRAL),
+                Cell.Text(cycle.cycleKey, ColAlign.CENTER),
+                Cell.ExcelDate(cycle.cycleEnd),
+                Cell.Text(if (offer.isActive) "${daysLeft}d" else "—", ColAlign.CENTER),
+                Cell.Text(statusLabel, ColAlign.CENTER, statusTone),
+                Cell.Text(if (prevMissed) "Yes" else "No", ColAlign.CENTER, if (prevMissed) Tone.NEGATIVE else Tone.NEUTRAL),
+                Cell.MoneyRupees(valuePaise, if (derived == RewardOfferStatus.REDEEMED) Tone.POSITIVE else Tone.NEUTRAL),
+                currentRed?.let { Cell.ExcelDate(it.redeemedOn) } ?: Cell.Text("—", ColAlign.CENTER),
+                Cell.Text(codeStatusLabel, ColAlign.CENTER, codeStatusTone),
+                currentRed?.codeExpiry?.let { Cell.ExcelDate(it) } ?: Cell.Text("—", ColAlign.CENTER),
+                Cell.Text(offer.notes)
+            )
+        }
+        val rewardsStatusTotalRow = if (rewardsStatusRows.isNotEmpty()) {
+            listOf(
+                Cell.TotalLabel("Total (${rewardsStatusRows.size})"),
+                Cell.TotalBlank,
+                Cell.TotalBlank,
+                Cell.TotalBlank,
+                Cell.TotalBlank,
+                Cell.TotalBlank,
+                Cell.TotalBlank,
+                Cell.TotalBlank,
+                Cell.TotalBlank,
+                Cell.TotalBlank,
+                Cell.TotalBlank,
+                Cell.TotalBlank,
+                Cell.TotalMoney(rewardsActiveValuePaise, sumFormula(12, rewardsStatusRows.size)),
+                Cell.TotalBlank,
+                Cell.TotalBlank,
+                Cell.TotalBlank,
+                Cell.TotalBlank
+            )
+        } else null
+
+        // 11. Reward History (All redeemed cycles)
+        val offersById = rewardOffers.associateBy { it.id }
+        val filteredRedemptions = if (startEpochDay != null && endEpochDay != null) {
+            rewardRedemptions.filter { it.redeemedOn in startEpochDay..endEpochDay }
+        } else {
+            rewardRedemptions
+        }
+        val rewardHistoryCols = listOf(
+            ColumnSpec("Redeemed On", ColAlign.CENTER, minWidth = 14, maxWidth = 16),
+            ColumnSpec("Account", ColAlign.LEFT, minWidth = 16, maxWidth = 24),
+            ColumnSpec("Card", ColAlign.LEFT, minWidth = 18, maxWidth = 28),
+            ColumnSpec("Offer", ColAlign.LEFT, minWidth = 22, maxWidth = 36),
+            ColumnSpec("Cycle", ColAlign.CENTER, minWidth = 16, maxWidth = 24),
+            ColumnSpec("Value (INR)", ColAlign.RIGHT, minWidth = 15, maxWidth = 20),
+            ColumnSpec("Code Status", ColAlign.CENTER, minWidth = 14, maxWidth = 16),
+            ColumnSpec("Code Expiry", ColAlign.CENTER, minWidth = 14, maxWidth = 16)
+        )
+        var rewardHistoryTotalPaise = 0L
+        val rewardHistoryRows = filteredRedemptions.sortedByDescending { it.redeemedOn }.map { r ->
+            val offer = offersById[r.offerId]
+            val card = offer?.let { rewardCards[it.cardId] }
+            val acc = card?.let { rewardAccounts[it.accountId] }
+            val valPaise = ((r.valueInr ?: offer?.valueInr) ?: 0L) * 100L
+            rewardHistoryTotalPaise += valPaise
+            val (codeStatusLabel, codeStatusTone) = when {
+                r.codeEncrypted.isNullOrBlank() -> "None" to Tone.NEUTRAL
+                r.isCodeUsed -> "Used" to Tone.POSITIVE
+                r.codeExpiry != null && r.codeExpiry < rewardToday -> "Expired" to Tone.NEGATIVE
+                else -> "Unused" to Tone.NEUTRAL
+            }
+            listOf(
+                Cell.ExcelDate(r.redeemedOn),
+                Cell.Text(acc?.name ?: "Rewards"),
+                Cell.Text(card?.name ?: "Card"),
+                Cell.Text(offer?.title ?: "Offer"),
+                Cell.Text(r.cycleKey, ColAlign.CENTER),
+                Cell.MoneyRupees(valPaise, Tone.POSITIVE),
+                Cell.Text(codeStatusLabel, ColAlign.CENTER, codeStatusTone),
+                r.codeExpiry?.let { Cell.ExcelDate(it) } ?: Cell.Text("—", ColAlign.CENTER)
+            )
+        }
+        val rewardHistoryTotalRow = if (rewardHistoryRows.isNotEmpty()) {
+            listOf(
+                Cell.TotalLabel("Total (${rewardHistoryRows.size})"),
+                Cell.TotalBlank,
+                Cell.TotalBlank,
+                Cell.TotalBlank,
+                Cell.TotalBlank,
+                Cell.TotalMoney(rewardHistoryTotalPaise, sumFormula(5, rewardHistoryRows.size)),
+                Cell.TotalBlank,
+                Cell.TotalBlank
+            )
+        } else null
+
         val sheets = listOf(
             SheetData("Expenses", expenseCols, expenseRows, expenseTotalRow),
             SheetData("Income", incomeCols, incomeRows, incomeTotalRow),
@@ -401,7 +562,9 @@ class ExcelExporter(
             SheetData("Buy List", buyCols, buyRows),
             SheetData("To-do", todoCols, todoRows),
             SheetData("Reminders", remCols, remRows),
-            SheetData("Monthly Summary", summaryCols, summaryRows, summaryTotalRow)
+            SheetData("Monthly Summary", summaryCols, summaryRows, summaryTotalRow),
+            SheetData("Rewards Status", rewardsStatusCols, rewardsStatusRows, rewardsStatusTotalRow),
+            SheetData("Reward History", rewardHistoryCols, rewardHistoryRows, rewardHistoryTotalRow)
         )
 
         val exportDir = File(context.cacheDir, "exports").apply { mkdirs() }

@@ -6,15 +6,18 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -109,7 +112,7 @@ fun PlanScreen(
     onTabChanged: (Int) -> Unit = {}
 ) {
     val colors = XTheme.colors
-    val today = remember(state.prefs.timeZoneMode) { DateUtils.todayEpochDay() }
+    val today = state.todayEpochDay
     val endWeek = remember(today) { DateUtils.endOfWeek(today) }
     val endMonth = remember(today) { DateUtils.endOfMonth(today) }
 
@@ -134,12 +137,15 @@ fun PlanScreen(
         onTabChanged(selectedTab)
     }
 
-    LazyColumn(
-        state = listState,
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 104.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
+    BoxWithConstraints(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .fillMaxSize()
+                .widthIn(max = 840.dp),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 104.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
         item(key = "plan_header") {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -187,7 +193,7 @@ fun PlanScreen(
                         {
                             IconButton(
                                 onClick = { searchQuery = "" },
-                                modifier = Modifier.size(32.dp)
+                                modifier = Modifier.size(48.dp)
                             ) {
                                 Icon(
                                     Icons.Outlined.Close,
@@ -237,12 +243,14 @@ fun PlanScreen(
                             trailingContent = {
                                 Box(
                                     modifier = Modifier
+                                        .defaultMinSize(minWidth = 48.dp, minHeight = 36.dp)
                                         .clip(RoundedCornerShape(6.dp))
                                         .background(colors.secondary)
                                         .border(1.dp, colors.border, RoundedCornerShape(6.dp))
                                         .clickable { quickBuyWindowIdx = (quickBuyWindowIdx + 1) % 3 }
-                                        .padding(horizontal = 8.dp, vertical = 4.dp)
-                                        .testTag("plan_buy_quick_window_toggle")
+                                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                                        .testTag("plan_buy_quick_window_toggle"),
+                                    contentAlignment = Alignment.Center
                                 ) {
                                     Text(
                                         text = windowLabels[quickBuyWindowIdx],
@@ -296,7 +304,7 @@ fun PlanScreen(
                                 BuyDueType.TODAY -> "Today" to XBadgeVariant.Warning
                                 BuyDueType.WEEK -> "This week" to XBadgeVariant.Secondary
                                 BuyDueType.MONTH -> "This month" to XBadgeVariant.Secondary
-                                BuyDueType.DATE -> (buy.dueEpochDay?.let { DateUtils.formatRelativeDay(it) } ?: "") to XBadgeVariant.Outline
+                                BuyDueType.DATE -> (buy.dueEpochDay?.let { DateUtils.formatRelativeDay(it, today) } ?: "") to XBadgeVariant.Outline
                                 else -> null
                             }
                             PlanSwipeRow(
@@ -351,6 +359,7 @@ fun PlanScreen(
                             trailingContent = {
                                 Box(
                                     modifier = Modifier
+                                        .defaultMinSize(minWidth = 48.dp, minHeight = 36.dp)
                                         .clip(RoundedCornerShape(6.dp))
                                         .background(if (quickTodoToday) colors.primary.copy(alpha = 0.14f) else colors.secondary)
                                         .border(
@@ -359,8 +368,9 @@ fun PlanScreen(
                                             RoundedCornerShape(6.dp)
                                         )
                                         .clickable { quickTodoToday = !quickTodoToday }
-                                        .padding(horizontal = 8.dp, vertical = 4.dp)
-                                        .testTag("plan_todo_quick_today_toggle")
+                                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                                        .testTag("plan_todo_quick_today_toggle"),
+                                    contentAlignment = Alignment.Center
                                 ) {
                                     Text(
                                         text = if (quickTodoToday) "Today" else "No date",
@@ -414,7 +424,7 @@ fun PlanScreen(
                                 when {
                                     d < today -> "Overdue" to XBadgeVariant.Destructive
                                     d == today -> "Today" to XBadgeVariant.Warning
-                                    else -> DateUtils.formatRelativeDay(d) to XBadgeVariant.Secondary
+                                    else -> DateUtils.formatRelativeDay(d, today) to XBadgeVariant.Secondary
                                 }
                             }
                             PlanSwipeRow(
@@ -482,9 +492,9 @@ fun PlanScreen(
                         items(list, key = { "rem_${it.id}" }) { rem ->
                             val time12 = DateUtils.formatTime12h(rem.timeOfDay)
                             val badge = when {
-                                rem.epochDay < today -> "Overdue · ${DateUtils.formatRelativeDay(rem.epochDay)}" to XBadgeVariant.Destructive
+                                rem.epochDay < today -> "Overdue · ${DateUtils.formatRelativeDay(rem.epochDay, today)}" to XBadgeVariant.Destructive
                                 rem.epochDay == today -> "Today · $time12" to XBadgeVariant.Warning
-                                else -> "${DateUtils.formatRelativeDay(rem.epochDay)} · $time12" to XBadgeVariant.Secondary
+                                else -> "${DateUtils.formatRelativeDay(rem.epochDay, today)} · $time12" to XBadgeVariant.Secondary
                             }
                             val anchor = if (rem.anchorDay in 1..31) rem.anchorDay else DateUtils.epochDayToYmd(rem.epochDay).third
                             val repLabel = when (rem.repeat) {
@@ -591,6 +601,7 @@ fun PlanScreen(
             }
         }
     }
+    }
 }
 
 @Composable
@@ -614,6 +625,7 @@ private fun DoneToggleHeader(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .defaultMinSize(minHeight = 48.dp)
             .clickable(onClick = onToggle)
             .padding(vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,

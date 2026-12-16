@@ -19,6 +19,7 @@ import com.example.data.local.ReminderEntity
 import com.example.data.local.TodoEntity
 import com.example.data.local.TransactionEntity
 import com.example.data.local.XTrackDatabase
+import com.example.data.prefs.AiModelTier
 import com.example.data.prefs.AppTimeZoneMode
 import com.example.data.prefs.PreferencesRepository
 import com.example.domain.util.DateUtils
@@ -122,7 +123,7 @@ class JsonBackupManager(
         }
     }
 
-    suspend fun exportToFile(includeRewardCodes: Boolean = false): File {
+    suspend fun exportToFile(includeRewardCodes: Boolean = true): File {
         val currentPrefs = prefs.getCurrent()
         val habits = prefs.getHabits()
 
@@ -141,6 +142,13 @@ class JsonBackupManager(
             put("budgetAlertsEnabled", currentPrefs.budgetAlertsEnabled)
             put("timeZoneMode", currentPrefs.timeZoneMode.name)
             put("repeatPendingAlertsEnabled", currentPrefs.repeatPendingAlertsEnabled)
+            put("aiQuickSaveEnabled", currentPrefs.aiQuickSaveEnabled)
+            put("aiHybridLocalEnabled", currentPrefs.aiHybridLocalEnabled)
+            put("aiModelTier", currentPrefs.aiModelTier.name)
+            if (currentPrefs.customAiModelId.isNotBlank()) {
+                put("customAiModelId", currentPrefs.customAiModelId)
+            }
+            put("permissionsPromptShown", currentPrefs.permissionsPromptShown)
         })
 
         root.put("habits", habits.toJsonObject())
@@ -197,6 +205,7 @@ class JsonBackupManager(
                     t.note?.let { put("note", it) }
                     put("dateEpochDay", t.dateEpochDay)
                     put("createdAt", t.createdAt)
+                    t.sourceInboxId?.let { put("sourceInboxId", it) }
                 })
             }
         })
@@ -223,6 +232,7 @@ class JsonBackupManager(
                     put("dateEpochDay", le.dateEpochDay)
                     le.note?.let { put("note", it) }
                     put("createdAt", le.createdAt)
+                    le.sourceInboxId?.let { put("sourceInboxId", it) }
                 })
             }
         })
@@ -252,6 +262,7 @@ class JsonBackupManager(
                     b.dueEpochDay?.let { put("dueEpochDay", it) }
                     put("done", b.done)
                     put("createdAt", b.createdAt)
+                    b.sourceInboxId?.let { put("sourceInboxId", it) }
                 })
             }
         })
@@ -264,6 +275,7 @@ class JsonBackupManager(
                     t.dueEpochDay?.let { put("dueEpochDay", it) }
                     put("done", t.done)
                     put("createdAt", t.createdAt)
+                    t.sourceInboxId?.let { put("sourceInboxId", it) }
                 })
             }
         })
@@ -282,6 +294,7 @@ class JsonBackupManager(
                     put("createdAt", r.createdAt)
                     put("anchorDay", r.anchorDay)
                     r.completedAt?.let { put("completedAt", it) }
+                    r.sourceInboxId?.let { put("sourceInboxId", it) }
                 })
             }
         })
@@ -312,10 +325,10 @@ class JsonBackupManager(
             }
         })
 
-        // Rewards section (coupon codes are included ONLY when user explicitly opted in)
+        // Rewards section (voucher codes included when includeRewardCodes == true)
         val rewardDao = db.rewardDao()
         root.put("rewardAccounts", JSONArray().apply {
-            rewardDao.getAccounts().forEach { ra ->
+            rewardDao.getAccounts().sortedWith(compareBy({ it.sortOrder }, { it.id })).forEach { ra ->
                 put(JSONObject().apply {
                     put("id", ra.id)
                     put("name", ra.name)
@@ -324,7 +337,7 @@ class JsonBackupManager(
             }
         })
         root.put("rewardCards", JSONArray().apply {
-            rewardDao.getCards().forEach { rc ->
+            rewardDao.getCards().sortedWith(compareBy({ it.accountId }, { it.id })).forEach { rc ->
                 put(JSONObject().apply {
                     put("id", rc.id)
                     put("accountId", rc.accountId)
@@ -335,7 +348,7 @@ class JsonBackupManager(
             }
         })
         root.put("rewardOffers", JSONArray().apply {
-            rewardDao.getAllOffers().forEach { ro ->
+            rewardDao.getAllOffers().sortedWith(compareBy({ it.cardId }, { it.id })).forEach { ro ->
                 put(JSONObject().apply {
                     put("id", ro.id)
                     put("cardId", ro.cardId)
@@ -351,7 +364,7 @@ class JsonBackupManager(
             }
         })
         root.put("rewardRedemptions", JSONArray().apply {
-            rewardDao.getAllRedemptions().forEach { rr ->
+            rewardDao.getAllRedemptions().sortedBy { it.id }.forEach { rr ->
                 put(JSONObject().apply {
                     put("id", rr.id)
                     put("offerId", rr.offerId)
@@ -543,6 +556,43 @@ class JsonBackupManager(
                 }
             }
 
+            // 3b. Inbox Items (imported before transactions/plan so sourceInboxId mappings stay valid)
+            val inboxIdMap = mutableMapOf<Long, Long>()
+            val existingInboxMap = if (!replaceAll) {
+                db.inboxDao().getAll().associateBy { inboxFingerprint(it) }.toMutableMap()
+            } else mutableMapOf()
+            root.optJSONArray("inboxItems")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val rawText = o.optNullableString("rawText") ?: continue
+                    val oldId = o.optLong("id", 0L)
+                    val rawStatus = o.optNullableString("status") ?: InboxStatus.UNPARSED
+                    val safeStatus = if (rawStatus == InboxStatus.PARSING) InboxStatus.UNPARSED else rawStatus
+                    val candidate = InboxItemEntity(
+                        id = if (replaceAll && oldId > 0L) oldId else 0L,
+                        rawText = rawText,
+                        inputType = o.optNullableString("inputType") ?: InboxInputType.TEXT,
+                        status = safeStatus,
+                        errorCode = o.optNullableString("errorCode"),
+                        parsedJson = o.optNullableString("parsedJson"),
+                        attempts = o.optInt("attempts", 0),
+                        createdAt = o.optLong("createdAt", System.currentTimeMillis()),
+                        updatedAt = o.optLong("updatedAt", System.currentTimeMillis())
+                    )
+                    val fp = inboxFingerprint(candidate)
+                    val dup = if (!replaceAll) existingInboxMap[fp] else null
+                    if (dup != null) {
+                        if (oldId > 0L) inboxIdMap[oldId] = dup.id
+                        skippedDuplicates++
+                    } else {
+                        val insertedId = db.inboxDao().insert(candidate)
+                        if (oldId > 0L) inboxIdMap[oldId] = insertedId
+                        existingInboxMap[fp] = candidate.copy(id = insertedId)
+                        importedCount++
+                    }
+                }
+            }
+
             // 4. Transactions (with exact deduplication in Merge mode)
             val txIdMap = mutableMapOf<Long, Long>()
             val skippedTxOldIds = mutableSetOf<Long>()
@@ -559,6 +609,7 @@ class JsonBackupManager(
                     val mappedToAcc = o.optNullableLong("toAccountId")?.let { accountIdMap[it] }
                     val mappedCat = o.optNullableLong("categoryId")?.let { categoryIdMap[it] }
                     val mappedPerson = o.optNullableLong("personId")?.let { personIdMap[it] }
+                    val mappedSourceInbox = o.optNullableLong("sourceInboxId")?.let { inboxIdMap[it] }
                     val candidate = TransactionEntity(
                         id = if (replaceAll && oldId > 0L) oldId else 0L,
                         type = type,
@@ -570,7 +621,8 @@ class JsonBackupManager(
                         payee = o.optNullableString("payee"),
                         note = o.optNullableString("note"),
                         dateEpochDay = o.optLong("dateEpochDay", DateUtils.todayEpochDay()),
-                        createdAt = o.optLong("createdAt", System.currentTimeMillis())
+                        createdAt = o.optLong("createdAt", System.currentTimeMillis()),
+                        sourceInboxId = mappedSourceInbox
                     )
                     val fp = txFingerprint(candidate)
                     val dup = if (!replaceAll) existingTxKeys[fp] else null
@@ -630,6 +682,7 @@ class JsonBackupManager(
                     val pid = o.optNullableLong("personId")?.let { personIdMap[it] } ?: continue
                     val kind = o.optNullableString("kind") ?: continue
                     val mappedAcc = o.optNullableLong("accountId")?.let { accountIdMap[it] } ?: fallbackAcc
+                    val mappedSourceInbox = o.optNullableLong("sourceInboxId")?.let { inboxIdMap[it] }
                     val oldId = o.optLong("id", 0L)
                     val candidate = LedgerEntryEntity(
                         id = if (replaceAll && oldId > 0L) oldId else 0L,
@@ -639,7 +692,8 @@ class JsonBackupManager(
                         accountId = mappedAcc,
                         dateEpochDay = o.optLong("dateEpochDay", DateUtils.todayEpochDay()),
                         note = o.optNullableString("note"),
-                        createdAt = o.optLong("createdAt", System.currentTimeMillis())
+                        createdAt = o.optLong("createdAt", System.currentTimeMillis()),
+                        sourceInboxId = mappedSourceInbox
                     )
                     val fp = ledgerFingerprint(candidate)
                     if (!replaceAll && fp in existingLedgerKeys) {
@@ -661,13 +715,15 @@ class JsonBackupManager(
                     val o = arr.optJSONObject(i) ?: continue
                     val name = o.optNullableString("name") ?: continue
                     val oldId = o.optLong("id", 0L)
+                    val mappedSourceInbox = o.optNullableLong("sourceInboxId")?.let { inboxIdMap[it] }
                     val candidate = BuyItemEntity(
                         id = if (replaceAll && oldId > 0L) oldId else 0L,
                         name = name,
                         dueType = o.optNullableString("dueType") ?: "NONE",
                         dueEpochDay = o.optNullableLong("dueEpochDay"),
                         done = o.optBoolean("done", false),
-                        createdAt = o.optLong("createdAt", System.currentTimeMillis())
+                        createdAt = o.optLong("createdAt", System.currentTimeMillis()),
+                        sourceInboxId = mappedSourceInbox
                     )
                     val fp = buyFingerprint(candidate)
                     if (!replaceAll && fp in existingBuyKeys) {
@@ -689,12 +745,14 @@ class JsonBackupManager(
                     val o = arr.optJSONObject(i) ?: continue
                     val title = o.optNullableString("title") ?: continue
                     val oldId = o.optLong("id", 0L)
+                    val mappedSourceInbox = o.optNullableLong("sourceInboxId")?.let { inboxIdMap[it] }
                     val candidate = TodoEntity(
                         id = if (replaceAll && oldId > 0L) oldId else 0L,
                         title = title,
                         dueEpochDay = o.optNullableLong("dueEpochDay"),
                         done = o.optBoolean("done", false),
-                        createdAt = o.optLong("createdAt", System.currentTimeMillis())
+                        createdAt = o.optLong("createdAt", System.currentTimeMillis()),
+                        sourceInboxId = mappedSourceInbox
                     )
                     val fp = todoFingerprint(candidate)
                     if (!replaceAll && fp in existingTodoKeys) {
@@ -716,6 +774,7 @@ class JsonBackupManager(
                     val o = arr.optJSONObject(i) ?: continue
                     val title = o.optNullableString("title") ?: continue
                     val oldId = o.optLong("id", 0L)
+                    val mappedSourceInbox = o.optNullableLong("sourceInboxId")?.let { inboxIdMap[it] }
                     val cleanTime = DateUtils.normalizeTimeTo24h(o.optNullableString("timeOfDay")) ?: "09:00"
                     val epochDay = o.optLong("epochDay", DateUtils.todayEpochDay())
                     val anchorDay = o.optInt("anchorDay", 0).takeIf { it in 1..31 }
@@ -730,6 +789,7 @@ class JsonBackupManager(
                         done = o.optBoolean("done", false),
                         notifyDayBefore = o.optBoolean("notifyDayBefore", true),
                         createdAt = o.optLong("createdAt", System.currentTimeMillis()),
+                        sourceInboxId = mappedSourceInbox,
                         anchorDay = anchorDay,
                         completedAt = o.optNullableLong("completedAt")
                     )
@@ -795,39 +855,6 @@ class JsonBackupManager(
                     } else {
                         db.recurringRuleDao().insert(candidate)
                         existingRuleKeys.add(fp)
-                        importedCount++
-                    }
-                }
-            }
-
-            // 11b. Inbox Items (pending drafts, voice notes, and history)
-            val existingInboxKeys = if (!replaceAll) {
-                db.inboxDao().getAll().mapTo(mutableSetOf()) { inboxFingerprint(it) }
-            } else mutableSetOf()
-            root.optJSONArray("inboxItems")?.let { arr ->
-                for (i in 0 until arr.length()) {
-                    val o = arr.optJSONObject(i) ?: continue
-                    val rawText = o.optNullableString("rawText") ?: continue
-                    val oldId = o.optLong("id", 0L)
-                    val rawStatus = o.optNullableString("status") ?: InboxStatus.UNPARSED
-                    val safeStatus = if (rawStatus == InboxStatus.PARSING) InboxStatus.UNPARSED else rawStatus
-                    val candidate = InboxItemEntity(
-                        id = if (replaceAll && oldId > 0L) oldId else 0L,
-                        rawText = rawText,
-                        inputType = o.optNullableString("inputType") ?: InboxInputType.TEXT,
-                        status = safeStatus,
-                        errorCode = o.optNullableString("errorCode"),
-                        parsedJson = o.optNullableString("parsedJson"),
-                        attempts = o.optInt("attempts", 0),
-                        createdAt = o.optLong("createdAt", System.currentTimeMillis()),
-                        updatedAt = o.optLong("updatedAt", System.currentTimeMillis())
-                    )
-                    val fp = inboxFingerprint(candidate)
-                    if (!replaceAll && fp in existingInboxKeys) {
-                        skippedDuplicates++
-                    } else {
-                        db.inboxDao().insert(candidate)
-                        existingInboxKeys.add(fp)
                         importedCount++
                     }
                 }
@@ -929,6 +956,16 @@ class JsonBackupManager(
                         }
                     } else null
                     val newId = if (existing != null) {
+                        val merged = existing.copy(
+                            anchorDate = existing.anchorDate ?: anchorDate,
+                            valueInr = existing.valueInr ?: valueInr,
+                            notes = existing.notes.ifBlank { notes }
+                        )
+                        if (merged != existing) {
+                            rewardDao.updateOffer(merged)
+                            val idx = existingRewardOffers.indexOfFirst { it.id == existing.id }
+                            if (idx >= 0) existingRewardOffers[idx] = merged
+                        }
                         existing.id
                     } else {
                         val entity = RewardOfferEntity(
@@ -955,6 +992,7 @@ class JsonBackupManager(
             root.optJSONArray("rewardRedemptions")?.let { arr ->
                 for (i in 0 until arr.length()) {
                     val o = arr.optJSONObject(i) ?: continue
+                    val oldId = o.optLong("id", 0L)
                     val oldOfferId = o.optLong("offerId", 0L)
                     val mappedOfferId = rewardOfferIdMap[oldOfferId] ?: continue
                     val cycleKey = o.optNullableString("cycleKey") ?: continue
@@ -969,17 +1007,19 @@ class JsonBackupManager(
                     } else null
 
                     if (existing != null) {
-                        // On merge: if existing lacks a code and backup has one, import & encrypt the code cleanly
-                        if (existing.codeEncrypted.isNullOrBlank() && !plaintextCode.isNullOrBlank()) {
-                            val ref = rewardCodeVault.storeCode(plaintextCode)
-                            if (ref != null) newlyCreatedVaultRefs.add(ref)
-                            rewardDao.updateRedemption(
-                                existing.copy(
-                                    codeEncrypted = ref,
-                                    isCodeUsed = isCodeUsed,
-                                    codeExpiry = codeExpiry ?: existing.codeExpiry
-                                )
-                            )
+                        val newCodeRef = if (existing.codeEncrypted.isNullOrBlank() && !plaintextCode.isNullOrBlank()) {
+                            rewardCodeVault.storeCode(plaintextCode)?.also { newlyCreatedVaultRefs.add(it) }
+                        } else {
+                            existing.codeEncrypted
+                        }
+                        val merged = existing.copy(
+                            codeEncrypted = newCodeRef,
+                            isCodeUsed = existing.isCodeUsed || isCodeUsed,
+                            codeExpiry = existing.codeExpiry ?: codeExpiry,
+                            valueInr = existing.valueInr ?: valueInr
+                        )
+                        if (merged != existing) {
+                            rewardDao.updateRedemption(merged)
                             importedCount++
                         } else {
                             skippedDuplicates++
@@ -990,7 +1030,7 @@ class JsonBackupManager(
                         } else null
                         rewardDao.upsertRedemption(
                             RewardRedemptionEntity(
-                                id = 0L,
+                                id = if (replaceAll && oldId > 0L) oldId else 0L,
                                 offerId = mappedOfferId,
                                 cycleKey = cycleKey,
                                 redeemedOn = redeemedOn,
@@ -1070,6 +1110,21 @@ class JsonBackupManager(
             }
             importedPrefsObj.optNullableString("appFont")?.let { fontName ->
                 runCatching { AppFont.valueOf(fontName) }.getOrNull()?.let { prefs.setAppFont(it) }
+            }
+            if (importedPrefsObj.has("aiQuickSaveEnabled") && !importedPrefsObj.isNull("aiQuickSaveEnabled")) {
+                prefs.setAiQuickSaveEnabled(importedPrefsObj.optBoolean("aiQuickSaveEnabled", false))
+            }
+            if (importedPrefsObj.has("aiHybridLocalEnabled") && !importedPrefsObj.isNull("aiHybridLocalEnabled")) {
+                prefs.setAiHybridLocalEnabled(importedPrefsObj.optBoolean("aiHybridLocalEnabled", true))
+            }
+            importedPrefsObj.optNullableString("aiModelTier")?.let { tierName ->
+                runCatching { AiModelTier.valueOf(tierName) }.getOrNull()?.let { prefs.setAiModelTier(it) }
+            }
+            importedPrefsObj.optNullableString("customAiModelId")?.let { customId ->
+                prefs.setCustomAiModelId(customId)
+            }
+            if (importedPrefsObj.has("permissionsPromptShown") && !importedPrefsObj.isNull("permissionsPromptShown")) {
+                prefs.setPermissionsPromptShown(importedPrefsObj.optBoolean("permissionsPromptShown", false))
             }
         }
 

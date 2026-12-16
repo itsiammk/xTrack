@@ -31,7 +31,7 @@ import com.example.rewards.RewardRedemptionEntity
         RewardOfferEntity::class,
         RewardRedemptionEntity::class
     ],
-    version = 5,
+    version = 6,
     exportSchema = false
 )
 abstract class XTrackDatabase : RoomDatabase() {
@@ -134,6 +134,16 @@ abstract class XTrackDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_transactions_createdAt` ON `transactions` (`createdAt`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_transactions_accountId_amountPaise_createdAt` ON `transactions` (`accountId`, `amountPaise`, `createdAt`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_todos_done_dueEpochDay` ON `todos` (`done`, `dueEpochDay`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_reminders_done_epochDay` ON `reminders` (`done`, `epochDay`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_inbox_items_status_updatedAt` ON `inbox_items` (`status`, `updatedAt`)")
+            }
+        }
+
         @Volatile
         private var INSTANCE: XTrackDatabase? = null
 
@@ -144,7 +154,8 @@ abstract class XTrackDatabase : RoomDatabase() {
                     XTrackDatabase::class.java,
                     DB_NAME
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                    .setJournalMode(JournalMode.WRITE_AHEAD_LOGGING)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
                     .build()
                     .also { INSTANCE = it }
             }

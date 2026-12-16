@@ -40,6 +40,9 @@ interface RewardDao {
     @Query("SELECT * FROM reward_cards WHERE accountId = :accountId")
     suspend fun getCardsForAccount(accountId: Long): List<RewardCardEntity>
 
+    @Query("SELECT * FROM reward_cards WHERE id = :cardId LIMIT 1")
+    suspend fun getCardById(cardId: Long): RewardCardEntity?
+
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insertCard(card: RewardCardEntity): Long
 

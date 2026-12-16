@@ -56,6 +56,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -519,13 +520,15 @@ fun XSegmentedControl(
     scrollable: Boolean = false
 ) {
     val colors = XTheme.colors
+    val fontScale = LocalDensity.current.fontScale
+    val useScrollable = scrollable || options.size >= 5 || (options.size >= 3 && fontScale > 1.15f)
     val containerShape = RoundedCornerShape(8.dp)
     val itemShape = RoundedCornerShape(6.dp)
     val rowMod = modifier
         .clip(containerShape)
         .background(colors.muted)
         .padding(3.dp)
-        .then(if (scrollable) Modifier.horizontalScroll(rememberScrollState()) else Modifier.fillMaxWidth())
+        .then(if (useScrollable) Modifier.horizontalScroll(rememberScrollState()) else Modifier.fillMaxWidth())
 
     Row(
         modifier = rowMod,
@@ -539,26 +542,25 @@ fun XSegmentedControl(
                 label = "xseg_bg"
             )
             val horizontalPad = when {
-                scrollable -> 12.dp
-                options.size >= 5 -> 3.dp
+                useScrollable -> 14.dp
                 options.size == 4 -> 6.dp
                 else -> 12.dp
             }
-            val labelStyle = if (!scrollable && options.size >= 5) {
+            val labelStyle = if (!useScrollable && options.size >= 4 && fontScale > 1.1f) {
                 MaterialTheme.typography.labelSmall
             } else {
                 MaterialTheme.typography.labelMedium
             }
             Box(
-                modifier = (if (scrollable) Modifier else Modifier.weight(1f))
-                    .defaultMinSize(minHeight = 36.dp)
+                modifier = (if (useScrollable) Modifier else Modifier.weight(1f))
+                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                     .clip(itemShape)
                     .background(bg)
                     .then(
                         if (selected) Modifier.border(0.75.dp, colors.border, itemShape) else Modifier
                     )
                     .clickable(role = Role.Tab) { onSelect(index) }
-                    .padding(horizontal = horizontalPad, vertical = 8.dp),
+                    .padding(horizontal = horizontalPad, vertical = 10.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
@@ -702,12 +704,12 @@ fun XChip(
     val fg = if (selected) colors.primaryForeground else colors.foreground
     Row(
         modifier = modifier
-            .height(40.dp)
+            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
             .clip(shape)
             .background(bg)
             .border(1.dp, if (selected) colors.primary else colors.border, shape)
             .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 12.dp),
+            .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {

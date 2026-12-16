@@ -153,7 +153,7 @@ class RewardRepository(
             dao.updateOffer(normalized)
             normalized.id
         }
-        alarmHelper.rescheduleAll(db)
+        alarmHelper.rescheduleOffer(db, id)
         return id
     }
 
@@ -171,14 +171,13 @@ class RewardRepository(
             isActive = offer.isActive
         )
         val newId = dao.insertOffer(copy)
-        alarmHelper.rescheduleAll(db)
+        alarmHelper.rescheduleOffer(db, newId)
         return newId
     }
 
     suspend fun deleteOffer(offer: RewardOfferEntity) {
         cleanupOfferResources(offer.id)
         dao.deleteOffer(offer)
-        alarmHelper.rescheduleAll(db)
     }
 
     suspend fun redeemOffer(
@@ -208,8 +207,8 @@ class RewardRepository(
             codeExpiry = codeExpiry
         )
         val insertedId = dao.upsertRedemption(entity)
-        alarmHelper.cancelOfferAlarms(offer.id)
-        alarmHelper.rescheduleAll(db)
+        alarmHelper.rescheduleOffer(db, offer.id)
+        alarmHelper.rescheduleRedemption(db, insertedId)
         return entity.copy(id = insertedId)
     }
 
@@ -229,22 +228,19 @@ class RewardRepository(
             redemption.codeEncrypted
         }
         dao.updateRedemption(redemption.copy(codeEncrypted = finalCodeRef))
-        alarmHelper.rescheduleAll(db)
+        alarmHelper.rescheduleRedemption(db, redemption.id)
     }
 
     suspend fun setCodeUsed(redemption: RewardRedemptionEntity, used: Boolean) {
         dao.updateRedemption(redemption.copy(isCodeUsed = used))
-        if (used) {
-            alarmHelper.cancelCodeAlarm(redemption.id)
-        }
-        alarmHelper.rescheduleAll(db)
+        alarmHelper.rescheduleRedemption(db, redemption.id)
     }
 
     suspend fun deleteRedemption(redemption: RewardRedemptionEntity) {
         vault.deleteCode(redemption.codeEncrypted)
         alarmHelper.cancelCodeAlarm(redemption.id)
         dao.deleteRedemptionById(redemption.id)
-        alarmHelper.rescheduleAll(db)
+        alarmHelper.rescheduleOffer(db, redemption.offerId)
     }
 
     fun decryptCode(redemption: RewardRedemptionEntity): String? =

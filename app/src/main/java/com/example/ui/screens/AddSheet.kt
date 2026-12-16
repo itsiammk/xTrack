@@ -1,8 +1,5 @@
 package com.example.ui.screens
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -10,11 +7,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
@@ -36,14 +30,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
-import com.example.ai.RuleParser
 import com.example.data.local.BuyDueType
 import com.example.data.local.BuyItemEntity
 import com.example.data.local.CategoryKind
@@ -59,29 +49,19 @@ import com.example.domain.util.DateUtils
 import com.example.domain.util.MoneyUtils
 import com.example.ui.AddSheetRequest
 import com.example.ui.XTrackUiState
-import com.example.ui.components.SelectOption
 import com.example.ui.components.XBadge
 import com.example.ui.components.XBadgeVariant
 import com.example.ui.components.XButton
 import com.example.ui.components.XButtonSize
 import com.example.ui.components.XButtonVariant
-import com.example.ui.components.XDatePickerSheet
 import com.example.ui.components.XInput
 import com.example.ui.components.XSegmentedControl
-import com.example.ui.components.XSelectSheet
 import com.example.ui.components.XSelectTrigger
 import com.example.ui.components.XSeparator
 import com.example.ui.components.XSheet
 import com.example.ui.components.XSwitch
-import com.example.ui.components.XTimePickerSheet
 import com.example.ui.theme.TabularNumberStyle
 import com.example.ui.theme.XTheme
-
-private data class EditableLineItem(
-    val id: Long = System.nanoTime(),
-    val name: String = "",
-    val amountText: String = ""
-)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -128,7 +108,6 @@ fun AddSheet(
             ?: state.activeAccounts.firstOrNull { it.id != defaultAccId }?.id ?: defaultAccId
     }
 
-    // Shared form fields (kept with rememberSaveable across rotation)
     var amountText by rememberSaveable(request) {
         mutableStateOf(
             request.editTransaction?.amountPaise?.let { MoneyUtils.formatRupeesPlain(it) }
@@ -160,7 +139,7 @@ fun AddSheet(
                 ?: request.editTodo?.dueEpochDay
                 ?: request.editBuyItem?.dueEpochDay
                 ?: request.prefill?.dateEpochDay
-                ?: DateUtils.todayEpochDay()
+                ?: state.todayEpochDay
         )
     }
     var noteOrTitle by rememberSaveable(request) {
@@ -218,13 +197,11 @@ fun AddSheet(
         )
     }
 
-    // Inline error states
     var amountError by remember { mutableStateOf<String?>(null) }
     var titleError by remember { mutableStateOf<String?>(null) }
     var accountError by remember { mutableStateOf<String?>(null) }
     var personError by remember { mutableStateOf<String?>(null) }
 
-    // Picker sheet visibility
     var showAccountPicker by remember { mutableStateOf(false) }
     var showToAccountPicker by remember { mutableStateOf(false) }
     var showCategoryPicker by remember { mutableStateOf(false) }
@@ -243,7 +220,7 @@ fun AddSheet(
         amountError = null; titleError = null; accountError = null; personError = null
 
         when (selectedTab) {
-            0, 1 -> { // Expense / Income
+            0, 1 -> {
                 val paise = MoneyUtils.parseHinglishAmountToPaise(amountText)
                 if (paise == null) { amountError = "Enter a positive amount (e.g. 200, 2k, 1.5 lakh)"; return }
                 val acc = currentAccount
@@ -276,7 +253,7 @@ fun AddSheet(
                 )
             }
 
-            2 -> { // Transfer
+            2 -> {
                 val paise = MoneyUtils.parseHinglishAmountToPaise(amountText)
                 if (paise == null) { amountError = "Enter a positive amount"; return }
                 val fromAcc = currentAccount
@@ -302,7 +279,7 @@ fun AddSheet(
                 )
             }
 
-            3 -> { // Lend / Borrow
+            3 -> {
                 val paise = MoneyUtils.parseHinglishAmountToPaise(amountText)
                 if (paise == null) { amountError = "Enter a positive amount"; return }
                 val acc = currentAccount
@@ -330,7 +307,7 @@ fun AddSheet(
                 )
             }
 
-            4 -> { // Buy
+            4 -> {
                 if (noteOrTitle.isBlank()) { titleError = "Enter what to buy"; return }
                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                 onSaveBuy(
@@ -347,7 +324,7 @@ fun AddSheet(
                 )
             }
 
-            5 -> { // To-do
+            5 -> {
                 if (noteOrTitle.isBlank()) { titleError = "Enter a to-do title"; return }
                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                 onSaveTodo(
@@ -363,7 +340,7 @@ fun AddSheet(
                 )
             }
 
-            6 -> { // Reminder
+            6 -> {
                 if (noteOrTitle.isBlank()) { titleError = "Enter a reminder title"; return }
                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                 val initialEpochDay = request.editReminder?.epochDay ?: request.prefill?.dateEpochDay
@@ -418,7 +395,7 @@ fun AddSheet(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             when (selectedTab) {
-                0, 1 -> { // Expense / Income
+                0, 1 -> {
                     val parsedPreview = remember(amountText) { MoneyUtils.parseHinglishAmountToPaise(amountText) }
                     XInput(
                         value = amountText,
@@ -476,7 +453,6 @@ fun AddSheet(
                         placeholder = "Add details…"
                     )
 
-                    // Optional Expense Line Items
                     if (selectedTab == 0) {
                         XSeparator()
                         Row(
@@ -520,7 +496,7 @@ fun AddSheet(
                                     )
                                     IconButton(
                                         onClick = { lineItems = lineItems.filterNot { it.id == li.id } },
-                                        modifier = Modifier.size(40.dp)
+                                        modifier = Modifier.size(48.dp)
                                     ) {
                                         Icon(Icons.Outlined.Close, contentDescription = "Remove item", tint = colors.mutedForeground)
                                     }
@@ -544,7 +520,7 @@ fun AddSheet(
                     }
                 }
 
-                2 -> { // Transfer
+                2 -> {
                     val parsedPreview = remember(amountText) { MoneyUtils.parseHinglishAmountToPaise(amountText) }
                     XInput(
                         value = amountText,
@@ -583,7 +559,7 @@ fun AddSheet(
                     XInput(value = noteOrTitle, onValueChange = { noteOrTitle = it }, label = "Note (optional)", placeholder = "e.g. Credit card bill payment")
                 }
 
-                3 -> { // Lend / Borrow
+                3 -> {
                     XSegmentedControl(
                         options = listOf("I gave", "I took", "They repaid", "I repaid"),
                         selectedIndex = lendSubKind,
@@ -627,7 +603,7 @@ fun AddSheet(
                     XInput(value = noteOrTitle, onValueChange = { noteOrTitle = it }, label = "Note (optional)", placeholder = "Reason or reference…")
                 }
 
-                4 -> { // Buy
+                4 -> {
                     XInput(
                         value = noteOrTitle,
                         onValueChange = { noteOrTitle = it; titleError = null },
@@ -661,7 +637,7 @@ fun AddSheet(
                     }
                 }
 
-                5 -> { // To-do
+                5 -> {
                     XInput(
                         value = noteOrTitle,
                         onValueChange = { noteOrTitle = it; titleError = null },
@@ -689,7 +665,7 @@ fun AddSheet(
                     }
                 }
 
-                6 -> { // Reminder
+                6 -> {
                     if (request.editReminder?.done == true) {
                         val doneAt = request.editReminder.completedAt ?: request.editReminder.createdAt
                         XBadge(
@@ -796,71 +772,34 @@ fun AddSheet(
         }
     }
 
-    if (showAccountPicker) {
-        XSelectSheet(
-            title = "Choose account",
-            options = state.activeAccounts.map { SelectOption(it.id, it.name, it.type.replace("_", " "), it.type.lowercase()) },
-            selectedValue = accountId,
-            onSelect = { accountId = it; accountError = null },
-            onDismiss = { showAccountPicker = false }
-        )
-    }
-    if (showToAccountPicker) {
-        XSelectSheet(
-            title = "Destination account",
-            options = state.activeAccounts.map { SelectOption(it.id, it.name, it.type.replace("_", " "), it.type.lowercase()) },
-            selectedValue = toAccountId,
-            onSelect = { toAccountId = it; accountError = null },
-            onDismiss = { showToAccountPicker = false }
-        )
-    }
-    if (showCategoryPicker) {
-        XSelectSheet(
-            title = "Choose category",
-            options = state.categories.filter { it.kind == desiredCategoryKind }.map {
-                SelectOption(it.id, it.name, iconKey = it.icon)
-            },
-            selectedValue = currentCategory?.id,
-            searchable = true,
-            createLabel = "New category",
-            onCreate = { newName ->
-                if (newName.isNotBlank()) {
-                    onCreateCategoryQuick(newName, desiredCategoryKind) { newId -> categoryId = newId }
-                }
-            },
-            onSelect = { categoryId = it },
-            onDismiss = { showCategoryPicker = false }
-        )
-    }
-    if (showPersonPicker) {
-        XSelectSheet(
-            title = "Choose person",
-            options = state.people.map { SelectOption(it.id, it.name, it.aliases.takeIf { a -> a.isNotBlank() }) },
-            selectedValue = personId,
-            searchable = true,
-            createLabel = "Add person",
-            onCreate = { newName ->
-                if (newName.isNotBlank()) {
-                    onCreatePersonQuick(newName) { newId -> personId = newId; personError = null }
-                }
-            },
-            onSelect = { personId = it; personError = null },
-            onDismiss = { showPersonPicker = false }
-        )
-    }
-    if (showDatePicker) {
-        XDatePickerSheet(
-            initialEpochDay = dateEpochDay,
-            onSelect = { dateEpochDay = it },
-            onDismiss = { showDatePicker = false }
-        )
-    }
-    if (showTimePicker) {
-        XTimePickerSheet(
-            title = "Reminder time",
-            initialTime24h = reminderTime,
-            onSelect = { reminderTime = it },
-            onDismiss = { showTimePicker = false }
-        )
-    }
+    AddSheetPickers(
+        state = state,
+        desiredCategoryKind = desiredCategoryKind,
+        accountId = accountId,
+        toAccountId = toAccountId,
+        selectedCategoryId = currentCategory?.id,
+        personId = personId,
+        dateEpochDay = dateEpochDay,
+        reminderTime = reminderTime,
+        showAccountPicker = showAccountPicker,
+        showToAccountPicker = showToAccountPicker,
+        showCategoryPicker = showCategoryPicker,
+        showPersonPicker = showPersonPicker,
+        showDatePicker = showDatePicker,
+        showTimePicker = showTimePicker,
+        onAccountSelected = { accountId = it; accountError = null },
+        onToAccountSelected = { toAccountId = it; accountError = null },
+        onCategorySelected = { categoryId = it },
+        onPersonSelected = { personId = it; personError = null },
+        onDateSelected = { dateEpochDay = it },
+        onTimeSelected = { reminderTime = it },
+        onCreateCategoryQuick = onCreateCategoryQuick,
+        onCreatePersonQuick = onCreatePersonQuick,
+        onDismissAccountPicker = { showAccountPicker = false },
+        onDismissToAccountPicker = { showToAccountPicker = false },
+        onDismissCategoryPicker = { showCategoryPicker = false },
+        onDismissPersonPicker = { showPersonPicker = false },
+        onDismissDatePicker = { showDatePicker = false },
+        onDismissTimePicker = { showTimePicker = false }
+    )
 }

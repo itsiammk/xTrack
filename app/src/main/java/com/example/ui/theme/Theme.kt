@@ -1,11 +1,11 @@
 package com.example.ui.theme
 
 import android.app.Activity
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
@@ -19,6 +19,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -178,87 +179,86 @@ fun XThemeBackdrop(
     Box(modifier = modifier.fillMaxSize()) {
         when {
             colors.isGlass -> {
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    // Deep Apple wallpaper-grade midnight oceanic obsidian base
-                    drawRect(
-                        brush = Brush.linearGradient(
-                            colors = listOf(
-                                Color(0xFF040814),
-                                Color(0xFF0A1931),
-                                Color(0xFF0C2240),
-                                Color(0xFF050B18)
-                            ),
-                            start = Offset(0f, 0f),
-                            end = Offset(size.width, size.height)
-                        )
-                    )
-                    // Luminous sapphire-blue prism light behind top glass panels
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            colors = listOf(Color(0x9E2563EB), Color(0x470EA5E9), Color.Transparent),
-                            center = Offset(size.width * 0.16f, size.height * 0.12f),
-                            radius = size.width * 0.85f
-                        ),
-                        radius = size.width * 0.85f,
-                        center = Offset(size.width * 0.16f, size.height * 0.12f)
-                    )
-                    // Silky aurora cyan-teal refraction mid-right
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            colors = listOf(Color(0x8A06B6D4), Color(0x3814B8A6), Color.Transparent),
-                            center = Offset(size.width * 0.92f, size.height * 0.44f),
-                            radius = size.width * 0.78f
-                        ),
-                        radius = size.width * 0.78f,
-                        center = Offset(size.width * 0.92f, size.height * 0.44f)
-                    )
-                    // Deep royal indigo prism glow lower-left
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            colors = listOf(Color(0x7A4F46E5), Color(0x2E38BDF8), Color.Transparent),
-                            center = Offset(size.width * 0.18f, size.height * 0.82f),
-                            radius = size.width * 0.82f
-                        ),
-                        radius = size.width * 0.82f,
-                        center = Offset(size.width * 0.18f, size.height * 0.82f)
-                    )
-                }
+                Spacer(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .drawWithCache {
+                            val baseBrush = Brush.linearGradient(
+                                colors = listOf(
+                                    Color(0xFF040814),
+                                    Color(0xFF0A1931),
+                                    Color(0xFF0C2240),
+                                    Color(0xFF050B18)
+                                ),
+                                start = Offset.Zero,
+                                end = Offset(size.width, size.height)
+                            )
+                            val c1 = Offset(size.width * 0.16f, size.height * 0.12f)
+                            val r1 = size.width * 0.85f
+                            val b1 = Brush.radialGradient(
+                                colors = listOf(Color(0x9E2563EB), Color(0x470EA5E9), Color.Transparent),
+                                center = c1,
+                                radius = r1.coerceAtLeast(1f)
+                            )
+                            val c2 = Offset(size.width * 0.92f, size.height * 0.44f)
+                            val r2 = size.width * 0.78f
+                            val b2 = Brush.radialGradient(
+                                colors = listOf(Color(0x8A06B6D4), Color(0x3814B8A6), Color.Transparent),
+                                center = c2,
+                                radius = r2.coerceAtLeast(1f)
+                            )
+                            val c3 = Offset(size.width * 0.18f, size.height * 0.82f)
+                            val r3 = size.width * 0.82f
+                            val b3 = Brush.radialGradient(
+                                colors = listOf(Color(0x7A4F46E5), Color(0x2E38BDF8), Color.Transparent),
+                                center = c3,
+                                radius = r3.coerceAtLeast(1f)
+                            )
+                            onDrawBehind {
+                                drawRect(brush = baseBrush)
+                                drawCircle(brush = b1, radius = r1, center = c1)
+                                drawCircle(brush = b2, radius = r2, center = c2)
+                                drawCircle(brush = b3, radius = r3, center = c3)
+                            }
+                        }
+                )
             }
             colors.isGradient -> {
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    drawRect(
-                        brush = Brush.linearGradient(
-                            colors = listOf(
-                                Color(0xFF060913),
-                                Color(0xFF0E172A),
-                                Color(0xFF111C33),
-                                Color(0xFF080D18)
-                            ),
-                            start = Offset(0f, 0f),
-                            end = Offset(size.width * 0.85f, size.height)
-                        )
-                    )
-                    // Ultra-minimal architectural top-right slate-cyan glow
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            colors = listOf(Color(0x3638BDF8), Color.Transparent),
-                            center = Offset(size.width * 0.86f, size.height * 0.08f),
-                            radius = size.width * 0.75f
-                        ),
-                        radius = size.width * 0.75f,
-                        center = Offset(size.width * 0.86f, size.height * 0.08f)
-                    )
-                    // Subtle deep indigo counter-balance lower-left
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            colors = listOf(Color(0x2E6366F1), Color.Transparent),
-                            center = Offset(size.width * 0.12f, size.height * 0.78f),
-                            radius = size.width * 0.70f
-                        ),
-                        radius = size.width * 0.70f,
-                        center = Offset(size.width * 0.12f, size.height * 0.78f)
-                    )
-                }
+                Spacer(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .drawWithCache {
+                            val baseBrush = Brush.linearGradient(
+                                colors = listOf(
+                                    Color(0xFF060913),
+                                    Color(0xFF0E172A),
+                                    Color(0xFF111C33),
+                                    Color(0xFF080D18)
+                                ),
+                                start = Offset.Zero,
+                                end = Offset(size.width * 0.85f, size.height)
+                            )
+                            val c1 = Offset(size.width * 0.86f, size.height * 0.08f)
+                            val r1 = size.width * 0.75f
+                            val b1 = Brush.radialGradient(
+                                colors = listOf(Color(0x3638BDF8), Color.Transparent),
+                                center = c1,
+                                radius = r1.coerceAtLeast(1f)
+                            )
+                            val c2 = Offset(size.width * 0.12f, size.height * 0.78f)
+                            val r2 = size.width * 0.70f
+                            val b2 = Brush.radialGradient(
+                                colors = listOf(Color(0x2E6366F1), Color.Transparent),
+                                center = c2,
+                                radius = r2.coerceAtLeast(1f)
+                            )
+                            onDrawBehind {
+                                drawRect(brush = baseBrush)
+                                drawCircle(brush = b1, radius = r1, center = c1)
+                                drawCircle(brush = b2, radius = r2, center = c2)
+                            }
+                        }
+                )
             }
             else -> {
                 Box(modifier = Modifier.fillMaxSize().background(colors.background))

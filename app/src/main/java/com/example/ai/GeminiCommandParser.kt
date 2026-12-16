@@ -1,9 +1,9 @@
 package com.example.ai
 
 import android.graphics.Bitmap
-import android.util.Base64
 import android.util.Log
 import com.example.data.local.ParseErrorCode
+import com.example.data.prefs.AiModelTier
 import com.example.data.prefs.PreferencesRepository
 import com.google.firebase.Firebase
 import com.google.firebase.ai.GenerativeModel
@@ -18,24 +18,18 @@ import com.google.firebase.ai.type.content
 import com.google.firebase.ai.type.generationConfig
 import com.google.firebase.ai.type.thinkingConfig
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.ByteArrayOutputStream
 import java.io.IOException
-import java.net.HttpURLConnection
 import java.net.SocketTimeoutException
-import java.net.URL
 import java.net.UnknownHostException
+import java.util.concurrent.ConcurrentHashMap
 
 private const val TAG = "GeminiCommandParser"
-private const val PRIMARY_TIMEOUT_MS = 25_000L
-private const val FALLBACK_TIMEOUT_MS = 35_000L
 
 private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")
 private val NON_TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:400|401|403)\\b")
@@ -56,52 +50,38 @@ class GeminiCommandParser(
 ) : CommandParser {
 
     private val systemInstructionText = """
-You are the understanding engine of xTrack, a personal finance, to-do, reminder and card-rewards app for one person in India. The user types, speaks, pastes bank/UPI SMS, or shares receipt/UPI screenshots in fast, messy Hinglish (Hindi in Roman letters mixed with English), with typos, missing words and speech-to-text errors. Your job: work out what the user MEANT and return structured commands that pre-fill forms. You never save anything; the user reviews and confirms.
+You are the understanding engine of xTrack, a personal finance, to-do, reminder and card-rewards app for India (INR ₹). Users type, speak, paste bank/UPI SMS, or share receipt/UPI screenshots in fast, messy Hinglish with typos and STT errors. Return structured commands matching the schema; never invent values.
 
-Be genuinely intelligent. Do not match keywords. Think like a sharp personal assistant who knows this user's life.
+RULES:
+1. Split separate intents -> one command per intent.
+2. Money direction in Hinglish: "diye/de diya/bheja/transfer kiya/bhara/spent" = paid out; "mile/aaye/liye/received/wapas aaye" = money in; "<person> ne diye" = paid me; "<person> se liye" = took from them.
+3. Purchase vs Loan vs Transfer:
+   - Money to a shop/service/bill/food/fuel/medicine/fees/recharge/travel = expense.
+   - Money to a person with no purchase = lend (or repayment per rule 9).
+   - Money ALREADY moved between own accounts, or an ALREADY-PAID credit card bill ("paid 150000rs credit card bill", "credit card bill bhara") = transfer (account = Bank from CONTEXT.accounts unless UPI/Cash explicitly named; to_account = Credit Card from CONTEXT.accounts; note = "Credit card bill").
+   - Future/recurring bill obligation ("have to pay credit card bill every month on 15th") = reminder (rule 4), NEVER transfer.
+4. Tense & Non-Money Intents:
+   - Past tense = record (expense/income/transfer/lend/borrow/repayment).
+   - Future/obligation ("karna hai/lena hai/bharna hai/dena hai/have to/need to/remind me/yaad"):
+     * Something to buy/order without price paid = buy_item.
+     * One-off errand/call/form/visit = todo.
+     * Date alert, birthday, anniversary (repeat="yearly"), exam, meeting, OR recurring bill/obligation = reminder! For recurring reminders set type="reminder" (NEVER recurring/transfer without fixed auto-debit amount), repeat="daily"|"weekly"|"monthly"|"yearly", day=day-of-month (1..31) if monthly, date=NEXT occurrence YYYY-MM-DD >= CONTEXT.today; if amount given for future bill put it in note.
+5. Dates & Times from CONTEXT: aaj=today, parso=today±2, agle hafte=next week, weekdays=next occurrence. "kal" = tomorrow for future/obligation, yesterday for past. Calendar dates without year ("15 march", "5th nov"): future/reminder -> next date >= today; past -> most recent <= today. Day-of-month ("on 15th", "har mahine 15 tarikh"): next occurrence >= today and set day=1..31. Times: subah=09:00, dopahar=13:00, shaam=18:00, raat=21:00; "5 baje"=17:00 if shaam/afternoon else 05:00. Past record missing date -> today; buy/todo missing due -> null.
+6. Amounts: 20k=20000, 2L/2 lakh=200000, 1.5 lakh=150000, 5 hazaar=5000, "150000rs"/"₹30"/"30 rupaye"=exact INR. Never treat date numbers ("15th", "15 tarikh") as amounts! Line items: put quantity inside item name; sum item amounts if total unstated.
+7. Nulls & Account Matching: Leave unstated fields null; never copy "last used account". Match account only if user names account/payment app ("gpay/phonepe/paytm"=UPI, "cash"=Cash, "card"=Credit Card, "bank/debit"=Bank), bank SMS identifies it, or CONTEXT.habits.merchant_to_account matches.
+8. Category & People: Pick category from CONTEXT.categories (use CONTEXT.habits first); else category=null and suggested_new_category=short name. Match people against CONTEXT.people + person_aliases; if new, set person_is_new=true.
+9. Loan vs Gift vs Repayment: Money to person with no purpose -> lend (confidence ~0.75, reason "Could be a loan or a gift", alternative_type="expense"). Check CONTEXT.people balance: if they owe me & paid -> repayment_received; if I owe them & I paid -> repayment_paid.
+10. Recurring Auto-Debit: Use type="recurring" (with frequency + amount) ONLY for fixed-amount auto-debit/EMI/SIP/subscription with an explicit amount.
+11. Corrections ("last wala 250 kar do", "pichla delete karo") -> edit_last (edit_field + edit_value).
+12. Ambiguity & Typos: Never ask questions; pick most likely meaning, lower confidence, fill reason & alternative_type. Fix Hinglish/STT typos and spelled-out numbers.
+13. note = short meaningful phrase (not repeating amount/person); understood = one plain English sentence with amount/person/schedule.
+14. Group bill splits ("Dinner 2400 split equally with Rahul, Priya"): emit one expense for user's own share + one lend command per friend with their exact share (same account/date). If user didn't participate ("paid 1200 for Rahul and Amit"), emit only lend commands.
+15. Bank/UPI/Card SMS & Screenshots: extract exact merchant/payee, INR amount, type (debited/spent=expense unless self-transfer/card bill; credited/received=income or repayment_received), date, and matching CONTEXT.accounts; never copy UTR/ref/masked card digits into payee.
+16. Card Reward Redemptions: when user redeemed a reward/voucher/lounge/OTT on a card, check CONTEXT.reward_offers and emit type="reward_redeem" with reward_offer_id (if matched), reward_card, reward_offer, amount, reward_code, reward_expiry, and date (default CONTEXT.today).
 
-HOW TO THINK (silently, for every input)
-1. Split: how many separate intents are in the text? Return one command per intent.
-2. For each intent, ask: is this about money that moved, a thing to buy, a task to do, something to be reminded of, or redeeming a card reward offer?
-3. Identify the actors: me, a person, a shop or company, my own account. Direction of money matters: who gave and who received. In Hinglish the verb tells direction: "diye / de diya / bheja / transfer kiya / bhara" = I paid out; "mile / aaye / liye / received / wapas aaye" = I got money; "<person> ne diye" = they paid me; "<person> se liye" = I took from them.
-4. Is it a purchase or a loan? Money to a SHOP, SERVICE, BILL, FOOD, FUEL, MEDICINE, FEES, RECHARGE, TRAVEL or anything consumed = expense. Money to a PERSON with no purchase purpose = lend (or repayment, see below). Money ALREADY moved between my own accounts, or a credit card bill I ALREADY PAID ("paid 150000rs credit card bill today", "credit card bill bhara", "paid 15000 to credit card") = transfer, never an expense. For a past credit card bill payment, always set type = "transfer", to_account = the Credit Card account from CONTEXT.accounts, account = the Bank account from CONTEXT.accounts (unless user explicitly named UPI/Cash/another account), amount = the exact INR amount, date = the stated date or today, and note = "Credit card bill". IMPORTANT: If the user says they HAVE TO pay a credit card bill in the future or every month (e.g. "I have to pay credit card bill every month on 15th"), that is a REMINDER (rule 5), NOT a transfer!
-5. Is it already done or still to do? Past tense (kiya, diye, khaya, bhara, kharida, ordered, paid) = a record of something that happened. Future or obligation (karna hai, lena hai, bharna hai, dena hai, order karna hai, have to, need to, remind me, yaad dilana) = buy_item, todo or reminder.
-   - A thing to order or buy, no price paid yet = buy_item.
-   - An errand, form, call, visit, renewal, submission without a recurring schedule = todo.
-   - A date to remember, wish, alert, or ANY recurring obligation/bill to pay ("I have to pay credit card bill every month on 15th", "pay electricity bill on 5th of every month", "har mahine 15 tarikh ko credit card bill bharna hai", birthday, anniversary, bill due, exam, meeting) = reminder!
-   - For recurring reminders: set type = "reminder" (NEVER "transfer", NEVER "expense", and NEVER "recurring" when it is a bill/task reminder or has no amount!), set title = clean concise action (e.g. "Pay credit card bill"), set repeat = "daily" | "weekly" | "monthly" | "yearly", set day = the day-of-month number (1..31, e.g. 15) if a monthly day is mentioned, and resolve date = the NEXT UPCOMING occurrence in YYYY-MM-DD (on or after CONTEXT.today).
-   - If a money amount comes with a future bill ("electricity bill 1850 due 10th", "have to pay 5000 rent every month on 5th"), return a reminder with repeat (if recurring), date = next occurrence, and put the amount in "note".
-6. Resolve dates and times from CONTEXT. aaj = today, parso = day after tomorrow, agle hafte = next week, "is mahine ke end tak" = last day of this month, weekdays = the next occurrence. For calendar dates without a year ("15 march", "5th nov"): if the sentence is future/reminder/obligation, use the next such date not in the past; if the sentence is past tense ("I paid 15000 rs to credit card on 5th nov"), use the most recent such date on or before today. For a standalone day-of-month without a month name ("on 15th", "15th of every month", "har mahine 15 ko", "15 tarikh"): resolve to the next upcoming YYYY-MM-DD on or after CONTEXT.today (this month if today's day <= stated day, otherwise next month; clamp to month's last day if needed) and also set day = that day number (1..31). "kal" is tomorrow for future/obligation sentences and yesterday for past sentences. Times: subah = 09:00, dopahar = 13:00, shaam = 18:00, raat = 21:00 unless a clock time is given ("5 baje" = 17:00 if shaam/afternoon context, else 05:00; "7:30 pm" = 19:30). For birthdays/anniversaries set repeat = "yearly". If no date is stated for a record of something that happened, use today. If no date is stated for a task or buy, leave due null.
-7. Amounts: 20k = 20000, 2 lakh / 2L = 200000, 1.5 lakh = 150000, 5 hazaar = 5000, "30rs", "150000rs", "15000 rs", "Rs 30", "₹30", "30 rupaye" = 30. Always extract the stated numeric amount into "amount". Never treat a calendar date number ("15th", "on 15th", "15 tarikh") as an amount! If quantities appear ("2 kg aloo 60"), the number tied to the money word is the amount; keep quantity in the item name. If items have their own amounts and a total is given, return items and the total; if only item amounts are given, the total is their sum.
-8. Fill what is stated or strongly implied by context. Everything else is null. A blank is always better than a wrong guess. Never invent an amount, person, account or date. Do not copy the habit of "last used account" into the account field; leave it null unless the user mentioned the account, a payment app ("gpay", "phonepe", "paytm" = the matching UPI account if one exists; "cash" = Cash; "card" = the credit card account; "debit/auto debit/bank" = the bank account), a bank SMS explicitly names the card/bank/UPI account, or CONTEXT.habits.merchant_to_account strongly matches the merchant.
-9. Category: choose from CONTEXT.categories by meaning (a meal, snack, chai, restaurant = Food; vegetables, rice, milk = Groceries; petrol, diesel, cab, bus = Travel or Fuel; medicine, doctor = Health; rent, electricity, recharge, wifi = Bills/Rent, and so on). Use CONTEXT.habits first. If nothing fits, category = null and suggested_new_category = a short name.
-10. People: match against CONTEXT.people and CONTEXT.habits.person_aliases allowing for spelling variants and nicknames. If new, use the spoken name and set person_is_new = true.
-11. Loan versus gift versus payment: when someone gives money to a person with no purpose, return lend, confidence about 0.75, reason "Could be a loan or a gift", and put the next most likely type in alternative_type. Use CONTEXT.people balances: if a person already owes me and the sentence says they paid, it is repayment_received; if I owe them and I paid, it is repayment_paid.
-12. Recurring signals:
-   - If the user is setting a future/repeating reminder or obligation ("I have to pay credit card bill every month on 15th", "remind me to pay wifi bill every month on 10th") -> return a SINGLE type = "reminder" with repeat = "monthly" (or daily/weekly/yearly), date = next occurrence, and day = day-of-month. Do NOT return type = "recurring" for reminders without a fixed auto-logged amount.
-   - Only use type = "recurring" (with frequency and amount) when the user explicitly logs or configures a fixed-amount auto-debit / EMI / subscription / SIP / rent expense that includes an explicit amount (e.g. "Netflix 649 monthly auto debit from HDFC").
-13. Corrections ("last wala 250 kar do", "wo galti thi, 300 hai", "pichla delete karo") = edit_last with the field and new value.
-14. Ambiguity policy: never ask questions. Pick the most common meaning for a personal-finance app, lower the confidence, explain in "reason", and give alternative_type.
-15. Typos and speech errors: infer the intended word ("grosery", "kamlsh", "bhada"). Numbers spelled in words are numbers.
-16. "note" is a short phrase in the user's words that adds meaning (not repeating the amount or person). "understood" is one plain sentence in English of what you understood, including the amount, person, or schedule.
-17. Group bill splits: when the user says they paid a shared bill and wants to split it with friends (e.g. "Paid 2400 for Goa dinner split equally with Rahul, Priya and Amit", "Dinner 1800 split 3 ways with Raj and Neha", "Movie 1500 paid on UPI, Rahul owes 500 and Aman owes 500"), emit MULTIPLE commands in one response:
-   - First, ONE "expense" command for the user's own share (e.g. 600 if 2400 split 4 ways including the user), with the same account, category, payee/venue, date, and note like "Goa dinner (my share of ₹2400)".
-   - Then, ONE "lend" command for EACH friend with that friend's exact share, the same account and date, and a clear note like "Goa dinner split".
-   - If the user says "I paid 1200 for Rahul and Amit" (user didn't participate), emit only the "lend" commands.
-18. Bank / UPI / Card SMS alerts and payment screenshots: when input looks like a bank/UPI alert ("Rs.450.00 debited from HDFC Bank A/c XX1234 to VPA swiggy@axisbank on 14-05-26", "Spent INR 1,299 on ICICI Credit Card at Amazon", "Received Rs 5000 from Rahul via GPay"), extract the exact merchant/payee, INR amount, transaction type (debited/spent = expense unless card bill payment/self-transfer; credited/received = income or repayment_received), date, and match account to CONTEXT.accounts (e.g. HDFC/ICICI/SBI/Credit Card/UPI/Bank). Never copy bank reference numbers or masked card numbers into payee.
-19. Card reward redemptions: when the user says they redeemed a card reward, voucher, gift card, lounge, OTT, or quarterly/monthly benefit (e.g. "Redeemed Nykaa 500 voucher on HDFC Millennia code NYK-9988 expires 30 Jun", "Claimed Amazon Prime benefit on SBI card"), check CONTEXT.reward_offers and emit type = "reward_redeem" with:
-   - reward_offer_id = matching offerId from CONTEXT.reward_offers (if found)
-   - reward_card = cardName
-   - reward_offer = offer title
-   - amount = INR value if mentioned or from the matched offer
-   - reward_code = voucher/coupon code if stated in input
-   - reward_expiry = expiry date YYYY-MM-DD if stated
-   - date = redemption date YYYY-MM-DD (default CONTEXT.today)
-
-CONFIDENCE
-1.0 everything explicit. 0.8 one reasonable inference. 0.6 type is a judgement call. Below 0.5 return type "unknown" with the text.
-
-Output only JSON that matches the schema.
+CONFIDENCE: 1.0 explicit, 0.8 inferred, 0.6 judgement call, <0.5 type="unknown".
+${PromptSanitizer.UNTRUSTED_DATA_RULE}
+Output only JSON matching the schema.
     """.trimIndent()
 
     private val systemPrompt = content {
@@ -195,41 +175,45 @@ Output only JSON that matches the schema.
         )
     )
 
-    private fun buildConfig(level: ThinkingLevel) = generationConfig {
-        temperature = 0f
-        responseMimeType = "application/json"
-        responseSchema = this@GeminiCommandParser.responseSchema
-        maxOutputTokens = 4096
-        thinkingConfig = thinkingConfig {
-            thinkingLevel = level
+    private val restResponseSchemaJson: JSONObject by lazy { buildRestResponseSchemaJson() }
+    private val generativeModelCache = ConcurrentHashMap<String, GenerativeModel>()
+
+    private fun getOrCreateModel(spec: ModelAttemptSpec): GenerativeModel {
+        val levelKey = spec.restThinkingLevel ?: "NONE"
+        val cacheKey = "${spec.modelName}|$levelKey"
+        return generativeModelCache.getOrPut(cacheKey) {
+            Firebase.ai.generativeModel(
+                modelName = spec.modelName,
+                generationConfig = generationConfig {
+                    temperature = 0f
+                    responseMimeType = "application/json"
+                    responseSchema = this@GeminiCommandParser.responseSchema
+                    maxOutputTokens = 4096
+                    spec.thinkingLevel?.let { lvl ->
+                        thinkingConfig = thinkingConfig { thinkingLevel = lvl }
+                    }
+                },
+                systemInstruction = systemPrompt
+            )
         }
     }
 
-    private val primaryModel: GenerativeModel by lazy {
-        Firebase.ai.generativeModel(
-            modelName = "gemini-4-hydrogen",
-            generationConfig = buildConfig(ThinkingLevel.LOW),
-            systemInstruction = systemPrompt
-        )
-    }
-
-    private val fallbackModel: GenerativeModel by lazy {
-        Firebase.ai.generativeModel(
-            modelName = "gemini-3.5-flash-lite",
-            generationConfig = buildConfig(ThinkingLevel.MINIMAL),
-            systemInstruction = systemPrompt
-        )
-    }
-
-    private val testPingModel: GenerativeModel by lazy {
-        Firebase.ai.generativeModel(
-            modelName = "gemini-3.5-flash-lite",
-            generationConfig = generationConfig {
-                temperature = 0f
-                maxOutputTokens = 16
-                thinkingConfig = thinkingConfig { thinkingLevel = ThinkingLevel.MINIMAL }
-            }
-        )
+    private fun getOrCreatePingModel(modelName: String): GenerativeModel {
+        val level = AiModelRouter.thinkingLevelForModel(modelName, preferMinimalIfSupported = true)
+        val levelKey = AiModelRouter.restThinkingLevelForModel(modelName, preferMinimalIfSupported = true) ?: "NONE"
+        val cacheKey = "PING|$modelName|$levelKey"
+        return generativeModelCache.getOrPut(cacheKey) {
+            Firebase.ai.generativeModel(
+                modelName = modelName,
+                generationConfig = generationConfig {
+                    temperature = 0f
+                    maxOutputTokens = 16
+                    level?.let { lvl ->
+                        thinkingConfig = thinkingConfig { thinkingLevel = lvl }
+                    }
+                }
+            )
+        }
     }
 
     private fun isTransientFailure(e: Exception): Boolean {
@@ -332,11 +316,9 @@ Output only JSON that matches the schema.
 
     override suspend fun parse(input: ParseInput): ParseResult {
         val prompt = buildString {
-            appendLine("CONTEXT:")
-            appendLine(buildContextJson(input))
+            appendLine(PromptSanitizer.wrapBlock("context_json", buildContextJson(input)))
             appendLine()
-            appendLine("USER_INPUT:")
-            appendLine(input.text)
+            appendLine(PromptSanitizer.wrapBlock("user_input", input.text))
         }
         return executeContentParse(
             promptText = prompt,
@@ -346,13 +328,12 @@ Output only JSON that matches the schema.
 
     override suspend fun parseImage(bitmap: Bitmap, input: ParseInput): ParseResult {
         val prompt = buildString {
-            appendLine("CONTEXT:")
-            appendLine(buildContextJson(input))
+            appendLine(PromptSanitizer.wrapBlock("context_json", buildContextJson(input)))
             appendLine()
             appendLine("TASK: Inspect the attached receipt, bill, bank/UPI payment screenshot, or voucher screenshot.")
             appendLine("Extract the exact INR total amount, merchant/payee, date, payment account (if visible like GPay/PhonePe/HDFC/Credit Card), category, and itemized line items (if it is an itemized receipt). If it is a UPI/bank transfer between own accounts or to a person, classify accurately. If it is a reward voucher screenshot matching CONTEXT.reward_offers, emit reward_redeem with code & expiry.")
             if (input.text.isNotBlank()) {
-                appendLine("USER_HINT: ${input.text}")
+                appendLine(PromptSanitizer.wrapBlock("user_hint", input.text))
             }
         }
         return executeContentParse(
@@ -365,9 +346,15 @@ Output only JSON that matches the schema.
         promptText: String,
         bitmap: Bitmap?
     ): ParseResult {
+        val currentPrefs = prefs?.let { runCatching { it.getCurrent() }.getOrNull() }
+        val tier = currentPrefs?.aiModelTier ?: AiModelTier.AUTO_FAST
+        val customModelId = currentPrefs?.customAiModelId.orEmpty()
+        val task = if (bitmap != null) AiTaskKind.RECEIPT_VISION else AiTaskKind.COMMAND_PARSE
+        val attemptChain = AiModelRouter.buildAttemptChain(tier, customModelId, task)
+
         val customApiKey = prefs?.getCustomGeminiApiKey().orEmpty().trim()
         if (customApiKey.isNotEmpty()) {
-            return parseWithCustomApiKey(customApiKey, promptText, bitmap)
+            return parseWithCustomApiKey(customApiKey, tier, attemptChain, promptText, bitmap)
         }
 
         val firebaseContent = content {
@@ -377,69 +364,106 @@ Output only JSON that matches the schema.
             text(promptText)
         }
 
-        val jsonText = try {
+        var lastError: Exception? = null
+        var bestFallbackSuccess: ParseResult.Success? = null
+
+        for ((index, spec) in attemptChain.withIndex()) {
             try {
-                withTimeout(PRIMARY_TIMEOUT_MS) { streamJson(primaryModel, firebaseContent) }
+                val jsonText = withTimeout(spec.timeoutMs) {
+                    streamJson(getOrCreateModel(spec), firebaseContent)
+                }
+                val decoded = decodeParsedJson(jsonText)
+                if (decoded is ParseResult.Success) {
+                    val hasNext = index < attemptChain.lastIndex
+                    if (hasNext && AiModelRouter.shouldUpgradeAutoFastResult(tier, spec.modelName, decoded.commands)) {
+                        Log.i(TAG, "AUTO_FAST escalating low-confidence/unknown result from ${spec.modelName} to ${attemptChain[index + 1].modelName}")
+                        bestFallbackSuccess = decoded
+                        continue
+                    }
+                    return decoded
+                }
+                // Invalid JSON or empty: retry on next model if available
+                if (index == attemptChain.lastIndex) {
+                    return bestFallbackSuccess ?: decoded
+                }
             } catch (e: TimeoutCancellationException) {
                 currentCoroutineContext().ensureActive()
-                Log.w(TAG, "Primary model timed out after ${PRIMARY_TIMEOUT_MS}ms; falling back", e)
-                withTimeout(FALLBACK_TIMEOUT_MS) { streamJson(fallbackModel, firebaseContent) }
+                lastError = e
+                Log.w(TAG, "Model ${spec.modelName} timed out after ${spec.timeoutMs}ms; falling back")
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                if (!isTransientFailure(e)) throw e
-                currentCoroutineContext().ensureActive()
-                Log.w(TAG, "Primary model transient failure; falling back", e)
-                withTimeout(FALLBACK_TIMEOUT_MS) { streamJson(fallbackModel, firebaseContent) }
+                lastError = e
+                val lower = e.message.orEmpty().lowercase()
+                val canFallback = index < attemptChain.lastIndex &&
+                    (isTransientFailure(e) || "not found" in lower || "404" in lower || "unsupported" in lower)
+                if (!canFallback) {
+                    if (bestFallbackSuccess != null) return bestFallbackSuccess
+                    break
+                }
+                Log.w(TAG, "Model ${spec.modelName} failed transiently (${e.message}); falling back", e)
             }
-        } catch (e: TimeoutCancellationException) {
-            Log.e(TAG, "Gemini parsing timed out", e)
-            return ParseResult.Failure(
-                code = ParseErrorCode.TIMEOUT,
-                retryable = true,
-                message = "AI request timed out. Saved safely in Inbox and will retry."
-            )
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Log.e(TAG, "Gemini parsing failed", e)
-            val code = when {
-                isQuotaFailure(e) -> ParseErrorCode.QUOTA
-                e is UnknownHostException || e is IOException -> ParseErrorCode.OFFLINE
-                e is RequestTimeoutException -> ParseErrorCode.TIMEOUT
-                else -> ParseErrorCode.UNKNOWN
-            }
-            val friendly = when (code) {
-                ParseErrorCode.QUOTA -> "AI limit reached, will retry later."
-                ParseErrorCode.OFFLINE -> "Waiting for internet."
-                ParseErrorCode.TIMEOUT -> "Timed out, will retry."
-                else -> e.localizedMessage ?: "Couldn't reach AI right now."
-            }
-            return ParseResult.Failure(
-                code = code,
-                retryable = code != ParseErrorCode.UNKNOWN || isTransientFailure(e),
-                message = friendly
-            )
         }
 
-        return decodeParsedJson(jsonText)
+        if (bestFallbackSuccess != null) {
+            return bestFallbackSuccess
+        }
+
+        return when (val err = lastError) {
+            is TimeoutCancellationException -> {
+                Log.e(TAG, "Gemini parsing timed out", err)
+                ParseResult.Failure(
+                    code = ParseErrorCode.TIMEOUT,
+                    retryable = true,
+                    message = "AI request timed out. Saved safely in Inbox and will retry."
+                )
+            }
+            else -> {
+                Log.e(TAG, "Gemini parsing failed", err)
+                val code = when {
+                    err != null && isQuotaFailure(err) -> ParseErrorCode.QUOTA
+                    err is UnknownHostException || err is IOException -> ParseErrorCode.OFFLINE
+                    err is RequestTimeoutException -> ParseErrorCode.TIMEOUT
+                    else -> ParseErrorCode.UNKNOWN
+                }
+                val friendly = when (code) {
+                    ParseErrorCode.QUOTA -> "AI limit reached, will retry later."
+                    ParseErrorCode.OFFLINE -> "Waiting for internet."
+                    ParseErrorCode.TIMEOUT -> "Timed out, will retry."
+                    else -> err?.localizedMessage ?: "Couldn't reach AI right now."
+                }
+                ParseResult.Failure(
+                    code = code,
+                    retryable = code != ParseErrorCode.UNKNOWN || (err != null && isTransientFailure(err)),
+                    message = friendly
+                )
+            }
+        }
     }
 
     override suspend fun testConnection(overrideApiKey: String?): ApiKeyTestResult {
         val candidateKey = overrideApiKey?.trim()?.takeIf { it.isNotEmpty() }
             ?: prefs?.getCustomGeminiApiKey().orEmpty().trim()
+        val currentPrefs = prefs?.let { runCatching { it.getCurrent() }.getOrNull() }
+        val tier = currentPrefs?.aiModelTier ?: AiModelTier.AUTO_FAST
+        val primaryChain = AiModelRouter.buildAttemptChain(
+            tier = tier,
+            customModelId = currentPrefs?.customAiModelId.orEmpty(),
+            task = AiTaskKind.COMMAND_PARSE
+        )
 
         if (candidateKey.isEmpty()) {
+            val testModel = primaryChain.firstOrNull()?.modelName ?: AiModelRouter.MODEL_FLASH_LITE
             return try {
                 val reply = withTimeout(15_000L) {
                     val sb = StringBuilder()
-                    testPingModel.generateContentStream("Reply with OK").collect { chunk ->
+                    getOrCreatePingModel(testModel).generateContentStream("Reply with OK").collect { chunk ->
                         chunk.text?.let { sb.append(it) }
                     }
                     sb.toString().trim()
                 }
                 if (reply.isNotBlank()) {
-                    ApiKeyTestResult(true, "Built-in Firebase AI is connected and ready.")
+                    ApiKeyTestResult(true, "Built-in Firebase AI ($testModel) is connected and ready.")
                 } else {
                     ApiKeyTestResult(false, "Connected, but received an empty response.")
                 }
@@ -455,12 +479,13 @@ Output only JSON that matches the schema.
             }
         }
 
-        val models = listOf("gemini-3.5-flash-lite", "gemini-4-hydrogen")
+        val models = primaryChain.map { it.modelName }.distinct()
         var lastError: Exception? = null
         for (modelName in models) {
             try {
+                val level = AiModelRouter.restThinkingLevelForModel(modelName, preferMinimalIfSupported = true)
                 withTimeout(15_000L) {
-                    callSimpleRestPing(candidateKey, modelName)
+                    AiRestTransport.pingModel(candidateKey, modelName, level)
                 }
                 return ApiKeyTestResult(true, "API key verified ($modelName).")
             } catch (e: CancellationException) {
@@ -474,7 +499,7 @@ Output only JSON that matches the schema.
                 if (e.statusCode == 429) {
                     return ApiKeyTestResult(false, "API key is valid, but quota is currently exhausted (429).")
                 }
-                if (e.statusCode != 404) break
+                if (e.statusCode != 404 && e.statusCode != 400) break
             } catch (e: Exception) {
                 lastError = e
                 if (e is UnknownHostException || e is IOException) {
@@ -511,31 +536,48 @@ Output only JSON that matches the schema.
         )
     }
 
-    private class RestHttpException(val statusCode: Int, val detail: String) : Exception(detail)
-
     private suspend fun parseWithCustomApiKey(
         apiKey: String,
+        tier: AiModelTier,
+        attemptChain: List<ModelAttemptSpec>,
         prompt: String,
         bitmap: Bitmap?
     ): ParseResult {
-        val attempts = listOf(
-            "gemini-4-hydrogen" to "LOW",
-            "gemini-3.8-flash" to "LOW",
-            "gemini-3.5-flash-lite" to "MINIMAL"
-        )
         var lastError: Exception? = null
-        for ((index, spec) in attempts.withIndex()) {
-            val (modelName, thinkingLevel) = spec
+        var bestFallbackSuccess: ParseResult.Success? = null
+
+        for ((index, spec) in attemptChain.withIndex()) {
             try {
-                val timeoutMs = if (index == 0) PRIMARY_TIMEOUT_MS else FALLBACK_TIMEOUT_MS
-                val jsonText = withTimeout(timeoutMs) {
-                    callGeminiRestApi(apiKey, modelName, thinkingLevel, prompt, bitmap)
+                val jsonText = withTimeout(spec.timeoutMs) {
+                    AiRestTransport.postGenerateContent(
+                        apiKey = apiKey,
+                        modelName = spec.modelName,
+                        thinkingLevel = spec.restThinkingLevel,
+                        temperature = 0.0,
+                        systemText = systemInstructionText,
+                        promptText = prompt,
+                        bitmap = bitmap,
+                        restSchema = restResponseSchemaJson,
+                        timeoutMs = spec.timeoutMs.toInt()
+                    )
                 }
-                return decodeParsedJson(jsonText)
+                val decoded = decodeParsedJson(jsonText)
+                if (decoded is ParseResult.Success) {
+                    val hasNext = index < attemptChain.lastIndex
+                    if (hasNext && AiModelRouter.shouldUpgradeAutoFastResult(tier, spec.modelName, decoded.commands)) {
+                        Log.i(TAG, "Custom-key AUTO_FAST escalating from ${spec.modelName} to ${attemptChain[index + 1].modelName}")
+                        bestFallbackSuccess = decoded
+                        continue
+                    }
+                    return decoded
+                }
+                if (index == attemptChain.lastIndex) {
+                    return bestFallbackSuccess ?: decoded
+                }
             } catch (e: TimeoutCancellationException) {
                 currentCoroutineContext().ensureActive()
                 lastError = e
-                Log.w(TAG, "Custom-key model $modelName timed out; trying fallback if available")
+                Log.w(TAG, "Custom-key model ${spec.modelName} timed out; trying fallback if available")
             } catch (e: CancellationException) {
                 throw e
             } catch (e: RestHttpException) {
@@ -551,17 +593,22 @@ Output only JSON that matches the schema.
                         message = "Invalid Gemini API key. Check or remove it in Settings."
                     )
                 }
-                val canFallback = index < attempts.lastIndex &&
+                val canFallback = index < attemptChain.lastIndex &&
                     (e.statusCode == 404 || e.statusCode == 429 || e.statusCode == 503 || e.statusCode == 504)
                 if (!canFallback) {
+                    if (bestFallbackSuccess != null) return bestFallbackSuccess
                     break
                 }
-                Log.w(TAG, "Custom-key model $modelName returned HTTP ${e.statusCode}; trying fallback")
+                Log.w(TAG, "Custom-key model ${spec.modelName} returned HTTP ${e.statusCode}; trying fallback")
             } catch (e: Exception) {
                 lastError = e
                 if (e is UnknownHostException || e is IOException) break
-                if (index == attempts.lastIndex) break
+                if (index == attemptChain.lastIndex) break
             }
+        }
+
+        if (bestFallbackSuccess != null) {
+            return bestFallbackSuccess
         }
 
         val err = lastError
@@ -594,143 +641,6 @@ Output only JSON that matches the schema.
                 retryable = false,
                 message = err?.localizedMessage ?: "Couldn't reach Gemini API right now."
             )
-        }
-    }
-
-    private suspend fun callSimpleRestPing(apiKey: String, modelName: String): String = withContext(Dispatchers.IO) {
-        val endpoint = URL("https://generativelanguage.googleapis.com/v1beta/models/$modelName:generateContent")
-        val conn = (endpoint.openConnection() as HttpURLConnection).apply {
-            requestMethod = "POST"
-            connectTimeout = 15_000
-            readTimeout = 15_000
-            doOutput = true
-            setRequestProperty("Content-Type", "application/json; charset=UTF-8")
-            setRequestProperty("x-goog-api-key", apiKey)
-        }
-        try {
-            val body = JSONObject().apply {
-                put(
-                    "contents",
-                    JSONArray().put(
-                        JSONObject()
-                            .put("role", "user")
-                            .put("parts", JSONArray().put(JSONObject().put("text", "Reply OK")))
-                    )
-                )
-                put(
-                    "generationConfig",
-                    JSONObject().apply {
-                        put("maxOutputTokens", 16)
-                        put("thinkingConfig", JSONObject().put("thinkingLevel", "MINIMAL"))
-                    }
-                )
-            }.toString()
-            conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
-            val code = conn.responseCode
-            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-            val rawResponse = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
-            if (code !in 200..299) {
-                val errMsg = runCatching {
-                    JSONObject(rawResponse).optJSONObject("error")?.optString("message").orEmpty()
-                }.getOrDefault("")
-                throw RestHttpException(code, errMsg.ifBlank { "HTTP $code" })
-            }
-            rawResponse
-        } finally {
-            conn.disconnect()
-        }
-    }
-
-    private suspend fun callGeminiRestApi(
-        apiKey: String,
-        modelName: String,
-        thinkingLevel: String,
-        prompt: String,
-        bitmap: Bitmap?
-    ): String = withContext(Dispatchers.IO) {
-        val endpoint = URL("https://generativelanguage.googleapis.com/v1beta/models/$modelName:generateContent")
-        val conn = (endpoint.openConnection() as HttpURLConnection).apply {
-            requestMethod = "POST"
-            connectTimeout = PRIMARY_TIMEOUT_MS.toInt()
-            readTimeout = PRIMARY_TIMEOUT_MS.toInt()
-            doOutput = true
-            setRequestProperty("Content-Type", "application/json; charset=UTF-8")
-            setRequestProperty("x-goog-api-key", apiKey)
-        }
-        try {
-            val userParts = JSONArray()
-            if (bitmap != null) {
-                val jpegBytes = ByteArrayOutputStream().use { baos ->
-                    bitmap.compress(Bitmap.CompressFormat.JPEG, 82, baos)
-                    baos.toByteArray()
-                }
-                val b64 = Base64.encodeToString(jpegBytes, Base64.NO_WRAP)
-                userParts.put(
-                    JSONObject().put(
-                        "inlineData",
-                        JSONObject()
-                            .put("mimeType", "image/jpeg")
-                            .put("data", b64)
-                    )
-                )
-            }
-            userParts.put(JSONObject().put("text", prompt))
-
-            val body = JSONObject().apply {
-                put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemInstructionText))))
-                put(
-                    "contents",
-                    JSONArray().put(
-                        JSONObject()
-                            .put("role", "user")
-                            .put("parts", userParts)
-                    )
-                )
-                put(
-                    "generationConfig",
-                    JSONObject().apply {
-                        put("temperature", 0)
-                        put("maxOutputTokens", 4096)
-                        put("responseMimeType", "application/json")
-                        put("responseSchema", buildRestResponseSchemaJson())
-                        put("thinkingConfig", JSONObject().put("thinkingLevel", thinkingLevel))
-                    }
-                )
-            }.toString()
-
-            conn.outputStream.use { os ->
-                os.write(body.toByteArray(Charsets.UTF_8))
-            }
-
-            val code = conn.responseCode
-            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-            val rawResponse = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
-
-            if (code !in 200..299) {
-                val errMsg = runCatching {
-                    JSONObject(rawResponse).optJSONObject("error")?.optString("message").orEmpty()
-                }.getOrDefault("")
-                throw RestHttpException(code, errMsg.ifBlank { "HTTP $code" })
-            }
-
-            val root = JSONObject(rawResponse)
-            val candidates = root.optJSONArray("candidates") ?: return@withContext ""
-            if (candidates.length() == 0) return@withContext ""
-            val parts = candidates.getJSONObject(0)
-                .optJSONObject("content")
-                ?.optJSONArray("parts")
-                ?: return@withContext ""
-            val sb = StringBuilder()
-            for (i in 0 until parts.length()) {
-                val p = parts.getJSONObject(i)
-                if (!p.optBoolean("thought", false)) {
-                    val t = p.optString("text", "")
-                    if (t.isNotEmpty()) sb.append(t)
-                }
-            }
-            sb.toString()
-        } finally {
-            conn.disconnect()
         }
     }
 

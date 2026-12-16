@@ -38,6 +38,7 @@ import com.example.data.local.ReminderRepeat
 import com.example.data.local.TodoEntity
 import com.example.data.local.TransactionEntity
 import com.example.data.local.TransactionType
+import com.example.data.prefs.AiModelTier
 import com.example.data.prefs.AppTimeZoneMode
 import com.example.data.prefs.LockTimeout
 import com.example.data.prefs.UserPrefs
@@ -54,6 +55,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -95,6 +98,7 @@ sealed interface UiEvent {
 data class XTrackUiState(
     val isLoading: Boolean = true,
     val isOnline: Boolean = true,
+    val todayEpochDay: Long = DateUtils.todayEpochDay(),
     val prefs: UserPrefs = UserPrefs(),
     val accounts: List<AccountEntity> = emptyList(),
     val categories: List<CategoryEntity> = emptyList(),
@@ -164,7 +168,7 @@ class XTrackViewModel(application: Application) : AndroidViewModel(application) 
     private var lastTodayNotifSignature: String? = null
 
     init {
-        viewModelScope.launch {
+        viewModelScope.launch(Dispatchers.IO) {
             val initialPrefs = prefsRepo.getCurrent()
             DateUtils.setTimeZoneId(initialPrefs.timeZoneMode.zoneId)
             val cachedBrief = MonthlyBriefResult.fromJson(prefsRepo.getMonthlyBriefCacheJson())
@@ -195,7 +199,7 @@ class XTrackViewModel(application: Application) : AndroidViewModel(application) 
             }
         }
 
-        // Combine Room streams in two groups for type safety
+        // Combine Room streams in two groups and run balance + signature math on Dispatchers.Default
         viewModelScope.launch {
             combine(
                 repo.accounts,
@@ -219,28 +223,9 @@ class XTrackViewModel(application: Application) : AndroidViewModel(application) 
                 .combine(combine(repo.budgets, repo.inboxItems) { bud, inb -> bud to inb }) { (a, b), (bud, inb) ->
                     Triple(a, b, bud to inb)
                 }
-                .collect { (a, b, c) ->
+                .map { (a, b, c) ->
                     val accBalances = repo.computeAccountBalances(a.accounts, a.transactions, b.ledgerEntries)
                     val pplBalances = repo.computePersonBalances(a.people, b.ledgerEntries)
-                    _uiState.update {
-                        it.copy(
-                            isLoading = false,
-                            accounts = a.accounts,
-                            categories = a.categories,
-                            transactions = a.transactions,
-                            expenseItems = a.expenseItems,
-                            people = a.people,
-                            ledgerEntries = b.ledgerEntries,
-                            recurringRules = b.recurringRules,
-                            buyItems = b.buyItems,
-                            todos = b.todos,
-                            reminders = b.reminders,
-                            budgets = c.first,
-                            inboxItems = c.second,
-                            accountBalances = accBalances,
-                            personBalances = pplBalances
-                        )
-                    }
                     val today = DateUtils.todayEpochDay()
                     val sig = buildString {
                         append(today).append('#')
@@ -251,15 +236,51 @@ class XTrackViewModel(application: Application) : AndroidViewModel(application) 
                         b.buyItems.filter { !it.done && (it.dueType == BuyDueType.TODAY || (it.dueEpochDay != null && it.dueEpochDay <= today)) }
                             .forEach { append("b:${it.id}:${it.name}|") }
                     }
-                    if (sig != lastTodayNotifSignature) {
-                        lastTodayNotifSignature = sig
-                        container.notifications.updateTodayTasksNotification(
-                            reminders = b.reminders,
-                            todos = b.todos,
-                            buyItems = b.buyItems,
-                            alertUser = false,
-                            repeatEnabled = _uiState.value.prefs.repeatPendingAlertsEnabled
+                    CombinedSnapshot(
+                        a = a,
+                        b = b,
+                        budgets = c.first,
+                        inboxItems = c.second,
+                        accountBalances = accBalances,
+                        personBalances = pplBalances,
+                        today = today,
+                        notifSignature = sig
+                    )
+                }
+                .flowOn(Dispatchers.Default)
+                .collect { snap ->
+                    _uiState.update {
+                        it.copy(
+                            isLoading = false,
+                            todayEpochDay = snap.today,
+                            accounts = snap.a.accounts,
+                            categories = snap.a.categories,
+                            transactions = snap.a.transactions,
+                            expenseItems = snap.a.expenseItems,
+                            people = snap.a.people,
+                            ledgerEntries = snap.b.ledgerEntries,
+                            recurringRules = snap.b.recurringRules,
+                            buyItems = snap.b.buyItems,
+                            todos = snap.b.todos,
+                            reminders = snap.b.reminders,
+                            budgets = snap.budgets,
+                            inboxItems = snap.inboxItems,
+                            accountBalances = snap.accountBalances,
+                            personBalances = snap.personBalances
                         )
+                    }
+                    if (snap.notifSignature != lastTodayNotifSignature) {
+                        lastTodayNotifSignature = snap.notifSignature
+                        val repeatEnabled = _uiState.value.prefs.repeatPendingAlertsEnabled
+                        withContext(Dispatchers.IO) {
+                            container.notifications.updateTodayTasksNotification(
+                                reminders = snap.b.reminders,
+                                todos = snap.b.todos,
+                                buyItems = snap.b.buyItems,
+                                alertUser = false,
+                                repeatEnabled = repeatEnabled
+                            )
+                        }
                     }
                 }
         }
@@ -281,6 +302,17 @@ class XTrackViewModel(application: Application) : AndroidViewModel(application) 
         val reminders: List<ReminderEntity>
     )
 
+    private data class CombinedSnapshot(
+        val a: CoreDataA,
+        val b: CoreDataB,
+        val budgets: List<BudgetEntity>,
+        val inboxItems: List<InboxItemEntity>,
+        val accountBalances: Map<Long, Long>,
+        val personBalances: Map<Long, Long>,
+        val today: Long,
+        val notifSignature: String
+    )
+
     fun emitToast(
         message: String,
         actionLabel: String? = null,
@@ -288,6 +320,31 @@ class XTrackViewModel(application: Application) : AndroidViewModel(application) 
         onAction: (() -> Unit)? = null
     ) {
         _events.tryEmit(UiEvent.Toast(message, actionLabel, durationMs, onAction))
+    }
+
+    fun onAppResume() {
+        val currentPrefs = _uiState.value.prefs
+        DateUtils.setTimeZoneId(currentPrefs.timeZoneMode.zoneId)
+        val newToday = DateUtils.todayEpochDay()
+        val dayChanged = newToday != _uiState.value.todayEpochDay
+        if (dayChanged) {
+            _uiState.update { it.copy(todayEpochDay = newToday) }
+        }
+        viewModelScope.launch {
+            pipeline.processDueRecurringRules()
+            if (dayChanged) {
+                lastTodayNotifSignature = null
+                val s = _uiState.value
+                container.notifications.updateTodayTasksNotification(
+                    reminders = s.reminders,
+                    todos = s.todos,
+                    buyItems = s.buyItems,
+                    alertUser = false,
+                    repeatEnabled = s.prefs.repeatPendingAlertsEnabled
+                )
+                scheduler.rescheduleAll(container.db)
+            }
+        }
     }
 
     // ---- Capture & Inbox Pipeline ----
@@ -316,7 +373,8 @@ class XTrackViewModel(application: Application) : AndroidViewModel(application) 
                     rawText = clean,
                     accounts = _uiState.value.activeAccounts,
                     categories = _uiState.value.categories,
-                    habits = habits
+                    habits = habits,
+                    people = _uiState.value.people
                 )
                 if (localDraft != null) {
                     val readyItem = saved.copy(
@@ -1042,6 +1100,7 @@ class XTrackViewModel(application: Application) : AndroidViewModel(application) 
     fun setTimeZoneMode(mode: AppTimeZoneMode) = viewModelScope.launch {
         DateUtils.setTimeZoneId(mode.zoneId)
         prefsRepo.setTimeZoneMode(mode)
+        _uiState.update { it.copy(todayEpochDay = DateUtils.todayEpochDay()) }
         lastTodayNotifSignature = null
         scheduler.rescheduleAll(container.db)
         emitToast("Time zone set to ${DateUtils.appTimeZoneShortLabel()}")
@@ -1077,6 +1136,14 @@ class XTrackViewModel(application: Application) : AndroidViewModel(application) 
 
     fun setAiHybridLocalEnabled(enabled: Boolean) = viewModelScope.launch {
         prefsRepo.setAiHybridLocalEnabled(enabled)
+    }
+
+    fun setAiModelTier(tier: AiModelTier) = viewModelScope.launch {
+        prefsRepo.setAiModelTier(tier)
+    }
+
+    fun setCustomAiModelId(modelId: String) = viewModelScope.launch {
+        prefsRepo.setCustomAiModelId(modelId)
     }
 
     fun testGeminiApiKey(draftKey: String) {
@@ -1270,7 +1337,7 @@ class XTrackViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun exportJsonBackup(includeRewardCodes: Boolean = false) {
+    fun exportJsonBackup(includeRewardCodes: Boolean = true) {
         viewModelScope.launch {
             _uiState.update { it.copy(isExporting = true) }
             try {
@@ -1303,6 +1370,7 @@ class XTrackViewModel(application: Application) : AndroidViewModel(application) 
                 lastTodayNotifSignature = null
                 _uiState.update {
                     it.copy(
+                        todayEpochDay = DateUtils.todayEpochDay(),
                         selectedPersonId = null,
                         moneyFilterAccountId = null,
                         pendingCompleteReminder = null,
@@ -1310,6 +1378,7 @@ class XTrackViewModel(application: Application) : AndroidViewModel(application) 
                     )
                 }
                 scheduler.rescheduleAll(container.db)
+                container.rewardRepository.rescheduleAlarms()
                 val msg = when {
                     replaceAll -> "Restored ${result.importedCount} records from backup"
                     result.skippedDuplicates > 0 ->

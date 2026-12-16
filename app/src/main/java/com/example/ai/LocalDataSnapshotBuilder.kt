@@ -1,5 +1,6 @@
 package com.example.ai
 
+import androidx.room.InvalidationTracker
 import com.example.data.local.AccountType
 import com.example.data.local.BuyDueType
 import com.example.data.local.LedgerKind
@@ -8,8 +9,11 @@ import com.example.data.local.XTrackDatabase
 import com.example.domain.util.DateUtils
 import com.example.rewards.RewardCycleCalculator
 import com.example.rewards.RewardOfferStatus
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
 
 /**
@@ -22,8 +26,87 @@ import kotlin.math.abs
  */
 object LocalDataSnapshotBuilder {
 
+    private data class SnapshotCacheKey(
+        val dbIdentity: Int,
+        val dbVersion: Long,
+        val todayEpochDay: Long,
+        val rewardToday: Long
+    )
+
+    private val snapshotMutex = Mutex()
+    private val dbVersionCounter = AtomicLong(1L)
+
+    @Volatile
+    private var observedDbIdentity: Int = 0
+
+    @Volatile
+    private var cachedKey: SnapshotCacheKey? = null
+
+    @Volatile
+    private var cachedSnapshotJson: String? = null
+
+    private fun ensureObserverAttached(db: XTrackDatabase) {
+        val identity = System.identityHashCode(db)
+        if (observedDbIdentity == identity) return
+        synchronized(this) {
+            if (observedDbIdentity == identity) return
+            observedDbIdentity = identity
+            dbVersionCounter.incrementAndGet()
+            db.invalidationTracker.addObserver(
+                object : InvalidationTracker.Observer(
+                    "accounts",
+                    "categories",
+                    "budgets",
+                    "transactions",
+                    "people",
+                    "ledger_entries",
+                    "reminders",
+                    "todos",
+                    "buy_items",
+                    "recurring_rules",
+                    "reward_accounts",
+                    "reward_cards",
+                    "reward_offers",
+                    "reward_redemptions"
+                ) {
+                    override fun onInvalidated(tables: Set<String>) {
+                        dbVersionCounter.incrementAndGet()
+                    }
+                }
+            )
+        }
+    }
+
     suspend fun buildSnapshotJson(db: XTrackDatabase): String {
+        ensureObserverAttached(db)
         val today = DateUtils.todayEpochDay()
+        val rewardToday = RewardCycleCalculator.todayEpochDay()
+        val dbIdentity = System.identityHashCode(db)
+        val currentVersion = dbVersionCounter.get()
+        val key = SnapshotCacheKey(dbIdentity, currentVersion, today, rewardToday)
+        cachedKey?.let { ck ->
+            if (ck == key) {
+                cachedSnapshotJson?.let { return it }
+            }
+        }
+
+        return snapshotMutex.withLock {
+            val latestKey = SnapshotCacheKey(dbIdentity, dbVersionCounter.get(), today, rewardToday)
+            if (cachedKey == latestKey) {
+                cachedSnapshotJson?.let { return@withLock it }
+            }
+            val built = computeSnapshotJson(db, today, rewardToday)
+            cachedKey = latestKey
+            cachedSnapshotJson = built
+            built
+        }
+    }
+
+    private suspend fun computeSnapshotJson(
+        db: XTrackDatabase,
+        today: Long,
+        rewardToday: Long
+    ): String {
         val monthStart = DateUtils.startOfMonth(today)
         val monthEnd = DateUtils.endOfMonth(today)
         val prevMonthAnchor = DateUtils.addMonths(today, -1)
@@ -98,7 +181,9 @@ object LocalDataSnapshotBuilder {
                 .take(10)
             val payeeArr = JSONArray()
             topPayees.forEach { (_, list) ->
-                val label = list.firstOrNull()?.let { it.payee ?: it.note } ?: "Other"
+                val label = PromptSanitizer.sanitizeField(
+                    list.firstOrNull()?.let { it.payee ?: it.note } ?: "Other"
+                ) ?: "Other"
                 payeeArr.put(JSONObject().apply {
                     put("name", label)
                     put("spent_inr", paiseToRupees(list.sumOf { it.amountPaise }))
@@ -176,10 +261,10 @@ object LocalDataSnapshotBuilder {
                 put("date", DateUtils.formatIsoDate(tx.dateEpochDay))
                 put("type", tx.type.lowercase())
                 put("amount_inr", paiseToRupees(tx.amountPaise))
-                categoriesById[tx.categoryId]?.name?.let { put("category", it) }
-                accountsById[tx.accountId]?.name?.let { put("account", it) }
-                tx.payee?.let { put("payee", it) }
-                tx.note?.let { put("note", it) }
+                categoriesById[tx.categoryId]?.name?.let { put("category", PromptSanitizer.sanitizeField(it) ?: it) }
+                accountsById[tx.accountId]?.name?.let { put("account", PromptSanitizer.sanitizeField(it) ?: it) }
+                PromptSanitizer.sanitizeField(tx.payee)?.let { put("payee", it) }
+                PromptSanitizer.sanitizeField(tx.note)?.let { put("note", it) }
             })
         }
 
@@ -188,20 +273,20 @@ object LocalDataSnapshotBuilder {
             put("overdue_or_today_reminders", JSONArray().apply {
                 reminders.filter { it.epochDay <= today + 7L }.take(15).forEach { r ->
                     put(JSONObject().apply {
-                        put("title", r.title)
+                        put("title", PromptSanitizer.sanitizeField(r.title) ?: r.title)
                         put("date", DateUtils.formatIsoDate(r.epochDay))
                         put("repeat", r.repeat)
                     })
                 }
             })
             put("open_todos_count", todos.size)
-            put("open_todos_sample", JSONArray(todos.take(10).map { it.title }))
+            put("open_todos_sample", JSONArray(todos.take(10).mapNotNull { PromptSanitizer.sanitizeField(it.title) }))
             put("buy_list_count", buyItems.size)
-            put("buy_today", JSONArray(buyItems.filter { it.dueType == BuyDueType.TODAY || (it.dueEpochDay != null && it.dueEpochDay <= today) }.map { it.name }))
+            put("buy_today", JSONArray(buyItems.filter { it.dueType == BuyDueType.TODAY || (it.dueEpochDay != null && it.dueEpochDay <= today) }.mapNotNull { PromptSanitizer.sanitizeField(it.name) }))
             put("upcoming_recurring_bills", JSONArray().apply {
                 recurringRules.take(15).forEach { r ->
                     put(JSONObject().apply {
-                        put("title", r.title)
+                        put("title", PromptSanitizer.sanitizeField(r.title) ?: r.title)
                         put("amount_inr", paiseToRupees(r.amountPaise))
                         put("frequency", r.frequency)
                         put("next_due", DateUtils.formatIsoDate(r.nextDueEpochDay))
@@ -211,7 +296,6 @@ object LocalDataSnapshotBuilder {
         }
 
         // Rewards summary (STRICTLY ZERO CODES — metadata only!)
-        val rewardToday = RewardCycleCalculator.todayEpochDay()
         val (rYear, _, _) = RewardCycleCalculator.epochDayToYmd(rewardToday)
         val rYearStart = RewardCycleCalculator.ymdToEpochDay(rYear, 1, 1)
         val rYearEnd = RewardCycleCalculator.ymdToEpochDay(rYear, 12, 31)
@@ -242,9 +326,9 @@ object LocalDataSnapshotBuilder {
                     availableRewardsCount++
                     expiringValueInr += (offer.valueInr ?: 0L)
                     expiringRewardsArr.put(JSONObject().apply {
-                        put("title", offer.title)
-                        put("card", card.name)
-                        acc?.name?.let { put("account", it) }
+                        put("title", PromptSanitizer.sanitizeField(offer.title) ?: offer.title)
+                        put("card", PromptSanitizer.sanitizeField(card.name) ?: card.name)
+                        acc?.name?.let { put("account", PromptSanitizer.sanitizeField(it) ?: it) }
                         put("days_left", daysLeft)
                         offer.valueInr?.let { put("value_inr", it) }
                     })

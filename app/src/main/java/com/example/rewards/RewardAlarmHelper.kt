@@ -55,69 +55,19 @@ class RewardAlarmHelper(private val context: Context) {
         var earliestNextCycleStart: Long? = null
 
         allOffers.forEach { offer ->
-            cancelOfferAlarms(offer.id)
-            if (!offer.isActive) return@forEach
-
             val cardName = cardsById[offer.cardId]?.name ?: "Card"
             val redeemedKeys = redemptionsByOffer[offer.id].orEmpty().map { it.cycleKey }.toSet()
-            val cycle = RewardCycleCalculator.currentCycle(offer, today)
-            val nextStart = cycle.cycleEnd + 1L
-            if (earliestNextCycleStart == null || nextStart < earliestNextCycleStart!!) {
+            val nextStart = scheduleOfferAlarmsInternal(offer, cardName, redeemedKeys, today, now)
+            if (nextStart != null && (earliestNextCycleStart == null || nextStart < earliestNextCycleStart!!)) {
                 earliestNextCycleStart = nextStart
-            }
-
-            if (cycle.cycleKey !in redeemedKeys) {
-                val sevenDaysBefore = cycle.cycleEnd - 7L
-                val oneDayBefore = cycle.cycleEnd - 1L
-
-                val trigger7d = RewardCycleCalculator.triggerMillisInKolkata(sevenDaysBefore, 9, 0)
-                if (trigger7d > now) {
-                    scheduleAlert(
-                        requestCode = offerRequestCode(OFFER_7D_BASE, offer.id),
-                        notifId = offerRequestCode(OFFER_7D_BASE, offer.id),
-                        triggerAtMillis = trigger7d,
-                        title = "Reward expiring in 7 days",
-                        body = "${offer.title} ($cardName) ends in 7 days",
-                        offerId = offer.id,
-                        cycleKey = cycle.cycleKey
-                    )
-                }
-
-                val trigger1d = RewardCycleCalculator.triggerMillisInKolkata(oneDayBefore, 9, 0)
-                if (trigger1d > now) {
-                    scheduleAlert(
-                        requestCode = offerRequestCode(OFFER_1D_BASE, offer.id),
-                        notifId = offerRequestCode(OFFER_1D_BASE, offer.id),
-                        triggerAtMillis = trigger1d,
-                        title = "Last day tomorrow: ${offer.title}",
-                        body = "Redeem on $cardName before the cycle ends tomorrow",
-                        offerId = offer.id,
-                        cycleKey = cycle.cycleKey
-                    )
-                }
             }
         }
 
         // Schedule 3-day advance alerts for unused codes with an expiry date
         val offersById = allOffers.associateBy { it.id }
         redemptions.forEach { redemption ->
-            cancelCodeAlarm(redemption.id)
-            val expiry = redemption.codeExpiry
-            if (expiry != null && !redemption.isCodeUsed && !redemption.codeEncrypted.isNullOrBlank()) {
-                val threeDaysBefore = expiry - 3L
-                val trigger3d = RewardCycleCalculator.triggerMillisInKolkata(threeDaysBefore, 9, 0)
-                if (trigger3d > now) {
-                    val offerTitle = offersById[redemption.offerId]?.title ?: "Reward code"
-                    scheduleAlert(
-                        requestCode = codeRequestCode(redemption.id),
-                        notifId = codeRequestCode(redemption.id),
-                        triggerAtMillis = trigger3d,
-                        title = "Code expiring in 3 days",
-                        body = "$offerTitle code is still marked Not used",
-                        redemptionId = redemption.id
-                    )
-                }
-            }
+            val offerTitle = offersById[redemption.offerId]?.title ?: "Reward code"
+            scheduleRedemptionAlarmInternal(redemption, offerTitle, now)
         }
 
         // Arm a quiet rollover refresh on the earliest upcoming cycle start so newly reset cycles get scheduled
@@ -125,6 +75,108 @@ class RewardAlarmHelper(private val context: Context) {
             val rolloverTrigger = RewardCycleCalculator.triggerMillisInKolkata(nextStartDay, 0, 15)
             if (rolloverTrigger > now) {
                 scheduleCycleRolloverRefresh(rolloverTrigger)
+            }
+        }
+    }
+
+    /** Targeted reschedule for a single offer edit/redemption (avoids cancelling/re-registering unrelated alarms). */
+    suspend fun rescheduleOffer(db: XTrackDatabase, offerId: Long) {
+        val dao = db.rewardDao()
+        val offer = dao.getOfferById(offerId)
+        if (offer == null) {
+            cancelOfferAlarms(offerId)
+            return
+        }
+        val cardName = dao.getCardById(offer.cardId)?.name ?: "Card"
+        val redeemedKeys = dao.getRedemptionsForOffer(offerId).map { it.cycleKey }.toSet()
+        val today = RewardCycleCalculator.todayEpochDay()
+        val now = System.currentTimeMillis()
+        val nextStart = scheduleOfferAlarmsInternal(offer, cardName, redeemedKeys, today, now)
+        if (nextStart != null) {
+            val rolloverTrigger = RewardCycleCalculator.triggerMillisInKolkata(nextStart, 0, 15)
+            if (rolloverTrigger > now) {
+                scheduleCycleRolloverRefresh(rolloverTrigger)
+            }
+        }
+    }
+
+    /** Targeted reschedule for a single redemption code edit/toggle. */
+    suspend fun rescheduleRedemption(db: XTrackDatabase, redemptionId: Long) {
+        val dao = db.rewardDao()
+        val redemption = dao.getRedemptionById(redemptionId)
+        if (redemption == null) {
+            cancelCodeAlarm(redemptionId)
+            return
+        }
+        val offerTitle = dao.getOfferById(redemption.offerId)?.title ?: "Reward code"
+        scheduleRedemptionAlarmInternal(redemption, offerTitle, System.currentTimeMillis())
+    }
+
+    private fun scheduleOfferAlarmsInternal(
+        offer: RewardOfferEntity,
+        cardName: String,
+        redeemedKeys: Set<String>,
+        today: Long,
+        now: Long
+    ): Long? {
+        cancelOfferAlarms(offer.id)
+        if (!offer.isActive) return null
+
+        val cycle = RewardCycleCalculator.currentCycle(offer, today)
+        val nextStart = cycle.cycleEnd + 1L
+
+        if (cycle.cycleKey !in redeemedKeys) {
+            val sevenDaysBefore = cycle.cycleEnd - 7L
+            val oneDayBefore = cycle.cycleEnd - 1L
+
+            val trigger7d = RewardCycleCalculator.triggerMillisInKolkata(sevenDaysBefore, 9, 0)
+            if (trigger7d > now) {
+                scheduleAlert(
+                    requestCode = offerRequestCode(OFFER_7D_BASE, offer.id),
+                    notifId = offerRequestCode(OFFER_7D_BASE, offer.id),
+                    triggerAtMillis = trigger7d,
+                    title = "Reward expiring in 7 days",
+                    body = "${offer.title} ($cardName) ends in 7 days",
+                    offerId = offer.id,
+                    cycleKey = cycle.cycleKey
+                )
+            }
+
+            val trigger1d = RewardCycleCalculator.triggerMillisInKolkata(oneDayBefore, 9, 0)
+            if (trigger1d > now) {
+                scheduleAlert(
+                    requestCode = offerRequestCode(OFFER_1D_BASE, offer.id),
+                    notifId = offerRequestCode(OFFER_1D_BASE, offer.id),
+                    triggerAtMillis = trigger1d,
+                    title = "Last day tomorrow: ${offer.title}",
+                    body = "Redeem on $cardName before the cycle ends tomorrow",
+                    offerId = offer.id,
+                    cycleKey = cycle.cycleKey
+                )
+            }
+        }
+        return nextStart
+    }
+
+    private fun scheduleRedemptionAlarmInternal(
+        redemption: RewardRedemptionEntity,
+        offerTitle: String,
+        now: Long
+    ) {
+        cancelCodeAlarm(redemption.id)
+        val expiry = redemption.codeExpiry
+        if (expiry != null && !redemption.isCodeUsed && !redemption.codeEncrypted.isNullOrBlank()) {
+            val threeDaysBefore = expiry - 3L
+            val trigger3d = RewardCycleCalculator.triggerMillisInKolkata(threeDaysBefore, 9, 0)
+            if (trigger3d > now) {
+                scheduleAlert(
+                    requestCode = codeRequestCode(redemption.id),
+                    notifId = codeRequestCode(redemption.id),
+                    triggerAtMillis = trigger3d,
+                    title = "Code expiring in 3 days",
+                    body = "$offerTitle code is still marked Not used",
+                    redemptionId = redemption.id
+                )
             }
         }
     }
