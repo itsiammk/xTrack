@@ -32,6 +32,7 @@ import com.example.rewards.RewardFrequency
 import com.example.rewards.RewardOfferEntity
 import com.example.rewards.RewardRedemptionEntity
 import com.example.ui.theme.AppFont
+import com.example.ui.theme.AppFontSize
 import com.example.ui.theme.ThemeMode
 import org.json.JSONArray
 import org.json.JSONObject
@@ -136,6 +137,7 @@ class JsonBackupManager(
         root.put("preferences", JSONObject().apply {
             put("themeMode", currentPrefs.themeMode.name)
             put("appFont", currentPrefs.appFont.name)
+            put("appFontSize", currentPrefs.appFontSize.name)
             put("defaultAccountId", currentPrefs.defaultAccountId)
             put("defaultReminderTime", currentPrefs.defaultReminderTime)
             put("defaultNotifyDayBefore", currentPrefs.defaultNotifyDayBefore)
@@ -1110,6 +1112,9 @@ class JsonBackupManager(
             }
             importedPrefsObj.optNullableString("appFont")?.let { fontName ->
                 runCatching { AppFont.valueOf(fontName) }.getOrNull()?.let { prefs.setAppFont(it) }
+            }
+            importedPrefsObj.optNullableString("appFontSize")?.let { sizeName ->
+                runCatching { AppFontSize.valueOf(sizeName) }.getOrNull()?.let { prefs.setAppFontSize(it) }
             }
             if (importedPrefsObj.has("aiQuickSaveEnabled") && !importedPrefsObj.isNull("aiQuickSaveEnabled")) {
                 prefs.setAiQuickSaveEnabled(importedPrefsObj.optBoolean("aiQuickSaveEnabled", false))

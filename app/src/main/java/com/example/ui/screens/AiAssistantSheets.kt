@@ -31,8 +31,10 @@ import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -47,6 +49,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.ai.AiQueryAnswer
 import com.example.ai.MonthlyBriefResult
@@ -304,7 +307,7 @@ fun MonthlyBriefCard(
     modifier: Modifier = Modifier
 ) {
     val colors = XTheme.colors
-    var expanded by rememberSaveable { mutableStateOf(true) }
+    var expanded by rememberSaveable { mutableStateOf(false) }
 
     XCard(contentPadding = 14.dp, modifier = modifier.fillMaxWidth().testTag("monthly_brief_card")) {
         Row(
@@ -317,6 +320,7 @@ fun MonthlyBriefCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier
                     .weight(1f)
+                    .minimumInteractiveComponentSize()
                     .clickable(enabled = brief != null) { expanded = !expanded }
             ) {
                 Icon(
@@ -332,6 +336,7 @@ fun MonthlyBriefCard(
                         color = colors.foreground
                     )
                     val subtitle = when {
+                        brief != null && !expanded -> brief.headline
                         brief != null && brief.generatedAtMillis > 0L ->
                             "${brief.monthKey} · Updated ${DateUtils.formatDateTimeMillis(brief.generatedAtMillis)}"
                         brief != null -> brief.monthKey
@@ -340,13 +345,15 @@ fun MonthlyBriefCard(
                     Text(
                         text = subtitle,
                         style = MaterialTheme.typography.labelSmall,
-                        color = colors.mutedForeground
+                        color = colors.mutedForeground,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 XButton(
                     onClick = onRefresh,
@@ -371,14 +378,17 @@ fun MonthlyBriefCard(
                     Text(if (brief == null) "Generate" else "Refresh")
                 }
                 if (brief != null) {
-                    Icon(
-                        imageVector = if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
-                        contentDescription = if (expanded) "Collapse brief" else "Expand brief",
-                        tint = colors.mutedForeground,
-                        modifier = Modifier
-                            .size(22.dp)
-                            .clickable { expanded = !expanded }
-                    )
+                    IconButton(
+                        onClick = { expanded = !expanded },
+                        modifier = Modifier.size(48.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                            contentDescription = if (expanded) "Collapse brief" else "Expand brief",
+                            tint = colors.mutedForeground,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
                 }
             }
         }

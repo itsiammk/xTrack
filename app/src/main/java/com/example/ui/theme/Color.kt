@@ -92,6 +92,54 @@ val GradientSuccessMuted = Color(0x4D064E3B)
 val GradientWarning = Color(0xFFFBBF24)
 val GradientWarningMuted = Color(0x4D78350F)
 
+// OLED (AMOLED Emerald — pure #000000 black canvas + crisp fintech emerald mint) tokens
+val OledBackground = Color(0xFF000000)
+val OledForeground = Color(0xFFFAFAFA)
+val OledCard = Color(0xFF060A08)
+val OledSheet = Color(0xFF050807)
+val OledNavBar = Color(0xFF000000)
+val OledInputBg = Color(0xFF0A100D)
+val OledBorder = Color(0xFF1B2B24)
+val OledInputBorder = Color(0xFF23392F)
+val OledMuted = Color(0xFF101915)
+val OledMutedForeground = Color(0xFF93A89F)
+val OledPrimary = Color(0xFF10B981)
+val OledPrimaryForeground = Color(0xFF02140C)
+val OledSecondary = Color(0xFF0D1512)
+val OledSecondaryForeground = Color(0xFFECFDF5)
+val OledDestructive = Color(0xFFFB7185)
+val OledDestructiveForeground = Color(0xFF140206)
+val OledDestructiveMuted = Color(0x3D9F1239)
+val OledRing = Color(0xFF34D399)
+val OledSuccess = Color(0xFF34D399)
+val OledSuccessMuted = Color(0x33065F46)
+val OledWarning = Color(0xFFFBBF24)
+val OledWarningMuted = Color(0x3378350F)
+
+// Aurora (Aurora Dusk — obsidian plum canvas with violet, rose & warm amber glow) tokens
+val AuroraBackground = Color(0xFF0B0716)
+val AuroraForeground = Color(0xFFFAF7FF)
+val AuroraCard = Color(0xD9161028)
+val AuroraSheet = Color(0xF5110B22)
+val AuroraNavBar = Color(0xED0B0716)
+val AuroraInputBg = Color(0xB8181130)
+val AuroraBorder = Color(0x47A78BFA)
+val AuroraInputBorder = Color(0x578B5CF6)
+val AuroraMuted = Color(0x8A1F1638)
+val AuroraMutedForeground = Color(0xFFC4B5FD)
+val AuroraPrimary = Color(0xFFC084FC)
+val AuroraPrimaryForeground = Color(0xFF110722)
+val AuroraSecondary = Color(0x9E21183B)
+val AuroraSecondaryForeground = Color(0xFFF5F3FF)
+val AuroraDestructive = Color(0xFFFB7185)
+val AuroraDestructiveForeground = Color(0xFF140308)
+val AuroraDestructiveMuted = Color(0x479F1239)
+val AuroraRing = Color(0xFFF472B6)
+val AuroraSuccess = Color(0xFF34D399)
+val AuroraSuccessMuted = Color(0x42064E3B)
+val AuroraWarning = Color(0xFFFBBF24)
+val AuroraWarningMuted = Color(0x4278350F)
+
 // Chart palettes
 val ChartPaletteLight = listOf(
     Color(0xFF18181B),
@@ -137,6 +185,28 @@ val ChartPaletteGradient = listOf(
     Color(0xFFCBD5E1)
 )
 
+val ChartPaletteOled = listOf(
+    Color(0xFF10B981),
+    Color(0xFF22D3EE),
+    Color(0xFF6EE7B7),
+    Color(0xFFFBBF24),
+    Color(0xFFFB7185),
+    Color(0xFF818CF8),
+    Color(0xFF2DD4BF),
+    Color(0xFFCBD5E1)
+)
+
+val ChartPaletteAurora = listOf(
+    Color(0xFFC084FC),
+    Color(0xFFF472B6),
+    Color(0xFFFBBF24),
+    Color(0xFF34D399),
+    Color(0xFF38BDF8),
+    Color(0xFFFB7185),
+    Color(0xFF818CF8),
+    Color(0xFFE9D5FF)
+)
+
 @Immutable
 data class XColors(
     val background: Color,
@@ -167,7 +237,9 @@ data class XColors(
     val cardBrush: Brush? = null,
     val cardBorderBrush: Brush? = null,
     val isGlass: Boolean = false,
-    val isGradient: Boolean = false
+    val isGradient: Boolean = false,
+    val isOled: Boolean = false,
+    val isAurora: Boolean = false
 )
 
 val LightXColors = XColors(
@@ -305,4 +377,83 @@ val GradientXColors = XColors(
         )
     ),
     isGradient = true
+)
+
+val OledXColors = XColors(
+    background = OledBackground,
+    foreground = OledForeground,
+    card = OledCard,
+    border = OledBorder,
+    input = OledInputBorder,
+    muted = OledMuted,
+    mutedForeground = OledMutedForeground,
+    primary = OledPrimary,
+    primaryForeground = OledPrimaryForeground,
+    secondary = OledSecondary,
+    secondaryForeground = OledSecondaryForeground,
+    accent = OledSecondary,
+    destructive = OledDestructive,
+    destructiveForeground = OledDestructiveForeground,
+    destructiveMuted = OledDestructiveMuted,
+    ring = OledRing,
+    success = OledSuccess,
+    successMuted = OledSuccessMuted,
+    warning = OledWarning,
+    warningMuted = OledWarningMuted,
+    chartPalette = ChartPaletteOled,
+    isDark = true,
+    sheetBackground = OledSheet,
+    navBarBackground = OledNavBar,
+    inputBackground = OledInputBg,
+    cardBorderBrush = Brush.linearGradient(
+        colors = listOf(
+            Color(0x6610B981),
+            Color(0xFF1B2B24),
+            Color(0x4534D399)
+        )
+    ),
+    isOled = true
+)
+
+val AuroraXColors = XColors(
+    background = AuroraBackground,
+    foreground = AuroraForeground,
+    card = AuroraCard,
+    border = AuroraBorder,
+    input = AuroraInputBorder,
+    muted = AuroraMuted,
+    mutedForeground = AuroraMutedForeground,
+    primary = AuroraPrimary,
+    primaryForeground = AuroraPrimaryForeground,
+    secondary = AuroraSecondary,
+    secondaryForeground = AuroraSecondaryForeground,
+    accent = AuroraSecondary,
+    destructive = AuroraDestructive,
+    destructiveForeground = AuroraDestructiveForeground,
+    destructiveMuted = AuroraDestructiveMuted,
+    ring = AuroraRing,
+    success = AuroraSuccess,
+    successMuted = AuroraSuccessMuted,
+    warning = AuroraWarning,
+    warningMuted = AuroraWarningMuted,
+    chartPalette = ChartPaletteAurora,
+    isDark = true,
+    sheetBackground = AuroraSheet,
+    navBarBackground = AuroraNavBar,
+    inputBackground = AuroraInputBg,
+    cardBrush = Brush.linearGradient(
+        colors = listOf(
+            Color(0xE01B1333),
+            Color(0xCC120C24),
+            Color(0xD61E1334)
+        )
+    ),
+    cardBorderBrush = Brush.linearGradient(
+        colors = listOf(
+            Color(0x70F472B6),
+            Color(0x33A78BFA),
+            Color(0x52FBBF24)
+        )
+    ),
+    isAurora = true
 )

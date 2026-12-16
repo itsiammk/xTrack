@@ -11,6 +11,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.ai.UserHabits
 import com.example.ui.theme.AppFont
+import com.example.ui.theme.AppFontSize
 import com.example.ui.theme.ThemeMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -64,6 +65,7 @@ enum class AiModelTier(
 data class UserPrefs(
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val appFont: AppFont = AppFont.MACBOOK,
+    val appFontSize: AppFontSize = AppFontSize.M,
     val appLockEnabled: Boolean = false,
     val lockTimeout: LockTimeout = LockTimeout.ONE_MIN,
     val defaultAccountId: Long = 0L,
@@ -93,6 +95,7 @@ class PreferencesRepository(private val context: Context) {
     private object Keys {
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val APP_FONT = stringPreferencesKey("app_font")
+        val APP_FONT_SIZE = stringPreferencesKey("app_font_size")
         val APP_LOCK_ENABLED = booleanPreferencesKey("app_lock_enabled")
         val LOCK_TIMEOUT = stringPreferencesKey("lock_timeout")
         val DEFAULT_ACCOUNT_ID = longPreferencesKey("default_account_id")
@@ -133,6 +136,8 @@ class PreferencesRepository(private val context: Context) {
                 .getOrDefault(ThemeMode.SYSTEM),
             appFont = runCatching { AppFont.valueOf(prefs[Keys.APP_FONT] ?: AppFont.MACBOOK.name) }
                 .getOrDefault(AppFont.MACBOOK),
+            appFontSize = runCatching { AppFontSize.valueOf(prefs[Keys.APP_FONT_SIZE] ?: AppFontSize.M.name) }
+                .getOrDefault(AppFontSize.M),
             appLockEnabled = lockEnabled,
             lockTimeout = runCatching { LockTimeout.valueOf(prefs[Keys.LOCK_TIMEOUT] ?: "ONE_MIN") }
                 .getOrDefault(LockTimeout.ONE_MIN),
@@ -167,6 +172,10 @@ class PreferencesRepository(private val context: Context) {
 
     suspend fun setAppFont(font: AppFont) {
         context.xTrackDataStore.edit { it[Keys.APP_FONT] = font.name }
+    }
+
+    suspend fun setAppFontSize(fontSize: AppFontSize) {
+        context.xTrackDataStore.edit { it[Keys.APP_FONT_SIZE] = fontSize.name }
     }
 
     suspend fun setAppLockEnabled(enabled: Boolean) {

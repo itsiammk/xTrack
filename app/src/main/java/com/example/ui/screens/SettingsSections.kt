@@ -71,6 +71,7 @@ import com.example.ui.components.XSegmentedControl
 import com.example.ui.components.XSeparator
 import com.example.ui.components.XSwitch
 import com.example.ui.theme.AppFont
+import com.example.ui.theme.AppFontSize
 import com.example.ui.theme.ThemeMode
 import com.example.ui.theme.XTheme
 import com.example.ui.theme.fontFamilyFor
@@ -197,7 +198,8 @@ internal fun SettingsLinkRow(title: String, trailing: String, onClick: () -> Uni
 internal fun SettingsAppearanceContent(
     state: XTrackUiState,
     onSetThemeMode: (ThemeMode) -> Unit,
-    onSetAppFont: (AppFont) -> Unit
+    onSetAppFont: (AppFont) -> Unit,
+    onSetAppFontSize: (AppFontSize) -> Unit = {}
 ) {
     val colors = XTheme.colors
     Text(
@@ -212,6 +214,55 @@ internal fun SettingsAppearanceContent(
         onSelect = { onSetThemeMode(ThemeMode.entries[it]) },
         modifier = Modifier.fillMaxWidth().testTag("settings_theme_selector")
     )
+
+    Spacer(Modifier.height(14.dp))
+    XSeparator()
+    Spacer(Modifier.height(12.dp))
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(
+            text = "Font size",
+            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+            color = colors.foreground
+        )
+        Text(
+            text = "${state.prefs.appFontSize.label} · ${state.prefs.appFontSize.subtitle}",
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.mutedForeground
+        )
+    }
+    Spacer(Modifier.height(10.dp))
+    XSegmentedControl(
+        options = AppFontSize.entries.map { it.label },
+        selectedIndex = state.prefs.appFontSize.ordinal,
+        onSelect = { onSetAppFontSize(AppFontSize.entries[it]) },
+        modifier = Modifier.fillMaxWidth().testTag("settings_font_size_selector")
+    )
+    Spacer(Modifier.height(10.dp))
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(colors.secondary.copy(alpha = 0.55f))
+            .border(1.dp, colors.border, RoundedCornerShape(10.dp))
+            .padding(horizontal = 12.dp, vertical = 10.dp)
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                text = "₹12,450 · Spent today",
+                style = MaterialTheme.typography.titleMedium,
+                color = colors.foreground
+            )
+            Text(
+                text = "Coffee, groceries & monthly budget overview",
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.mutedForeground
+            )
+        }
+    }
 
     Spacer(Modifier.height(14.dp))
     XSeparator()

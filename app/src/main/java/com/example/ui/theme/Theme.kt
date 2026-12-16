@@ -34,7 +34,9 @@ enum class ThemeMode(val label: String, val subtitle: String) {
     LIGHT("Light", "Clean bright neutral canvas"),
     DARK("Dark", "Deep charcoal minimal dark mode"),
     GLASS("Glass", "Translucent frosted liquid glass surfaces"),
-    GRADIENT("Gradient", "Sleek minimal midnight slate gradient")
+    GRADIENT("Gradient", "Sleek minimal midnight slate gradient"),
+    OLED("AMOLED", "Pitch-black OLED with crisp emerald mint"),
+    AURORA("Aurora", "Obsidian-plum dusk with violet, rose & amber glow")
 }
 
 private val XLightMaterialScheme = lightColorScheme(
@@ -149,6 +151,62 @@ private val XGradientMaterialScheme = darkColorScheme(
     surfaceContainerHighest = GradientMuted
 )
 
+private val XOledMaterialScheme = darkColorScheme(
+    primary = OledPrimary,
+    onPrimary = OledPrimaryForeground,
+    primaryContainer = OledMuted,
+    onPrimaryContainer = OledForeground,
+    secondary = OledSecondary,
+    onSecondary = OledSecondaryForeground,
+    secondaryContainer = OledMuted,
+    onSecondaryContainer = OledForeground,
+    background = OledBackground,
+    onBackground = OledForeground,
+    surface = OledSheet,
+    onSurface = OledForeground,
+    surfaceVariant = OledMuted,
+    onSurfaceVariant = OledMutedForeground,
+    outline = OledInputBorder,
+    outlineVariant = OledBorder,
+    error = OledDestructive,
+    onError = OledDestructiveForeground,
+    errorContainer = OledDestructiveMuted,
+    onErrorContainer = OledDestructive,
+    surfaceContainerLowest = OledBackground,
+    surfaceContainerLow = OledBackground,
+    surfaceContainer = OledCard,
+    surfaceContainerHigh = OledMuted,
+    surfaceContainerHighest = OledMuted
+)
+
+private val XAuroraMaterialScheme = darkColorScheme(
+    primary = AuroraPrimary,
+    onPrimary = AuroraPrimaryForeground,
+    primaryContainer = AuroraMuted,
+    onPrimaryContainer = AuroraForeground,
+    secondary = AuroraSecondary,
+    onSecondary = AuroraSecondaryForeground,
+    secondaryContainer = AuroraMuted,
+    onSecondaryContainer = AuroraForeground,
+    background = AuroraBackground,
+    onBackground = AuroraForeground,
+    surface = AuroraSheet,
+    onSurface = AuroraForeground,
+    surfaceVariant = AuroraMuted,
+    onSurfaceVariant = AuroraMutedForeground,
+    outline = AuroraInputBorder,
+    outlineVariant = AuroraBorder,
+    error = AuroraDestructive,
+    onError = AuroraDestructiveForeground,
+    errorContainer = AuroraDestructiveMuted,
+    onErrorContainer = AuroraDestructive,
+    surfaceContainerLowest = AuroraBackground,
+    surfaceContainerLow = AuroraBackground,
+    surfaceContainer = AuroraSheet,
+    surfaceContainerHigh = AuroraMuted,
+    surfaceContainerHighest = AuroraMuted
+)
+
 val XShapes = Shapes(
     extraSmall = RoundedCornerShape(4.dp),
     small = RoundedCornerShape(8.dp),
@@ -260,6 +318,51 @@ fun XThemeBackdrop(
                         }
                 )
             }
+            colors.isAurora -> {
+                Spacer(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .drawWithCache {
+                            val baseBrush = Brush.linearGradient(
+                                colors = listOf(
+                                    Color(0xFF080512),
+                                    Color(0xFF120A24),
+                                    Color(0xFF160B29),
+                                    Color(0xFF0A0614)
+                                ),
+                                start = Offset.Zero,
+                                end = Offset(size.width, size.height)
+                            )
+                            val c1 = Offset(size.width * 0.14f, size.height * 0.10f)
+                            val r1 = size.width * 0.85f
+                            val b1 = Brush.radialGradient(
+                                colors = listOf(Color(0x668B5CF6), Color(0x26C084FC), Color.Transparent),
+                                center = c1,
+                                radius = r1.coerceAtLeast(1f)
+                            )
+                            val c2 = Offset(size.width * 0.90f, size.height * 0.42f)
+                            val r2 = size.width * 0.78f
+                            val b2 = Brush.radialGradient(
+                                colors = listOf(Color(0x52EC4899), Color(0x24F472B6), Color.Transparent),
+                                center = c2,
+                                radius = r2.coerceAtLeast(1f)
+                            )
+                            val c3 = Offset(size.width * 0.18f, size.height * 0.85f)
+                            val r3 = size.width * 0.76f
+                            val b3 = Brush.radialGradient(
+                                colors = listOf(Color(0x42F59E0B), Color(0x1FFBBF24), Color.Transparent),
+                                center = c3,
+                                radius = r3.coerceAtLeast(1f)
+                            )
+                            onDrawBehind {
+                                drawRect(brush = baseBrush)
+                                drawCircle(brush = b1, radius = r1, center = c1)
+                                drawCircle(brush = b2, radius = r2, center = c2)
+                                drawCircle(brush = b3, radius = r3, center = c3)
+                            }
+                        }
+                )
+            }
             else -> {
                 Box(modifier = Modifier.fillMaxSize().background(colors.background))
             }
@@ -272,6 +375,7 @@ fun XThemeBackdrop(
 fun XTrackTheme(
     themeMode: ThemeMode = ThemeMode.SYSTEM,
     appFont: AppFont = AppFont.MACBOOK,
+    appFontSize: AppFontSize = AppFontSize.M,
     content: @Composable () -> Unit
 ) {
     val systemDark = isSystemInDarkTheme()
@@ -281,6 +385,8 @@ fun XTrackTheme(
         ThemeMode.DARK -> DarkXColors
         ThemeMode.GLASS -> GlassXColors
         ThemeMode.GRADIENT -> GradientXColors
+        ThemeMode.OLED -> OledXColors
+        ThemeMode.AURORA -> AuroraXColors
     }
     val materialScheme = when (themeMode) {
         ThemeMode.SYSTEM -> if (systemDark) XDarkMaterialScheme else XLightMaterialScheme
@@ -288,8 +394,10 @@ fun XTrackTheme(
         ThemeMode.DARK -> XDarkMaterialScheme
         ThemeMode.GLASS -> XGlassMaterialScheme
         ThemeMode.GRADIENT -> XGradientMaterialScheme
+        ThemeMode.OLED -> XOledMaterialScheme
+        ThemeMode.AURORA -> XAuroraMaterialScheme
     }
-    val typography = remember(appFont) { typographyFor(appFont) }
+    val typography = remember(appFont, appFontSize) { typographyFor(appFont, appFontSize) }
 
     val view = LocalView.current
     if (!view.isInEditMode) {

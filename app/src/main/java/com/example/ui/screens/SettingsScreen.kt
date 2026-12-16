@@ -57,6 +57,7 @@ import com.example.ui.components.XButtonVariant
 import com.example.ui.components.XCard
 import com.example.ui.components.XSeparator
 import com.example.ui.theme.AppFont
+import com.example.ui.theme.AppFontSize
 import com.example.ui.theme.ThemeMode
 import com.example.ui.theme.XTheme
 
@@ -67,6 +68,7 @@ fun SettingsScreen(
     canScheduleExactAlarms: Boolean,
     onSetThemeMode: (ThemeMode) -> Unit,
     onSetAppFont: (AppFont) -> Unit,
+    onSetAppFontSize: (AppFontSize) -> Unit = {},
     onSetAppLockEnabled: (Boolean) -> Unit,
     onSetLockTimeout: (LockTimeout) -> Unit,
     onSetReminderTime: (String) -> Unit,
@@ -175,8 +177,8 @@ fun SettingsScreen(
             modifier = Modifier
                 .widthIn(max = 840.dp)
                 .fillMaxSize(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 104.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             item(key = "settings_header") {
                 Row(
@@ -198,12 +200,12 @@ fun SettingsScreen(
                 }
             }
 
-            // 1. Appearance (Theme & Font)
+            // 1. Appearance (Theme, Font & Size)
             item(key = "sec_appearance") {
                 CollapsibleSettingsSection(
                     icon = Icons.Outlined.Palette,
                     title = "Appearance",
-                    summary = "${state.prefs.themeMode.label} · ${state.prefs.appFont.label}",
+                    summary = "${state.prefs.themeMode.label} · ${state.prefs.appFont.label} (${state.prefs.appFontSize.label})",
                     expanded = "appearance" in expandedSections,
                     onToggle = { toggleSection("appearance") },
                     testTag = "settings_section_appearance"
@@ -211,7 +213,8 @@ fun SettingsScreen(
                     SettingsAppearanceContent(
                         state = state,
                         onSetThemeMode = onSetThemeMode,
-                        onSetAppFont = onSetAppFont
+                        onSetAppFont = onSetAppFont,
+                        onSetAppFontSize = onSetAppFontSize
                     )
                 }
             }

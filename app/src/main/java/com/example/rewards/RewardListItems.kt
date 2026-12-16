@@ -5,7 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,7 +17,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AccountBalance
@@ -82,6 +84,8 @@ fun ExpiringSoonCarousel(
     onOpenDetail: (RewardOfferUi) -> Unit
 ) {
     val colors = XTheme.colors
+    val rowState = rememberLazyListState()
+    val snapFling = rememberSnapFlingBehavior(lazyListState = rowState)
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(
             text = "Expiring soon (${offers.size})",
@@ -89,13 +93,13 @@ fun ExpiringSoonCarousel(
             color = colors.warning,
             modifier = Modifier.padding(top = 2.dp)
         )
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
+        LazyRow(
+            state = rowState,
+            flingBehavior = snapFling,
+            modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            offers.forEach { offerUi ->
+            items(offers, key = { it.offer.id }) { offerUi ->
                 val daysText = when (offerUi.daysLeft) {
                     0 -> "Ends today"
                     1 -> "1d left"

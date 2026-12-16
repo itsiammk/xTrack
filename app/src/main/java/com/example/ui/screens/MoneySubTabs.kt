@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -23,20 +24,30 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.FilterList
 import androidx.compose.material.icons.outlined.ReceiptLong
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.SwapHoriz
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SwipeToDismissBox
+import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -47,6 +58,7 @@ import com.example.data.local.AccountType
 import com.example.data.local.BudgetEntity
 import com.example.data.local.CategoryEntity
 import com.example.data.local.CategoryKind
+import com.example.data.local.ExpenseItemEntity
 import com.example.data.local.TransactionEntity
 import com.example.data.local.TransactionType
 import com.example.domain.util.CreditCardCycleUtils
@@ -64,6 +76,7 @@ import com.example.ui.components.XEmptyState
 import com.example.ui.components.XInput
 import com.example.ui.components.XProgress
 import com.example.ui.components.XSeparator
+import com.example.ui.components.xSurfaceBackgroundAndSheen
 import com.example.ui.theme.TabularNumberStyle
 import com.example.ui.theme.XTheme
 
@@ -86,7 +99,10 @@ internal fun LazyListScope.moneyTransactionsTab(
     groupedTx: List<Map.Entry<Long, List<TransactionEntity>>>,
     categoriesById: Map<Long, CategoryEntity>,
     accountsById: Map<Long, AccountEntity>,
+    itemsByTxId: Map<Long, List<ExpenseItemEntity>> = emptyMap(),
     onSelectTransaction: (TransactionEntity) -> Unit,
+    onDeleteTransaction: (TransactionEntity) -> Unit = {},
+    onDuplicateTransaction: (TransactionEntity, List<ExpenseItemEntity>) -> Unit = { _, _ -> },
     onOpenAdd: (AddSheetRequest) -> Unit
 ) {
     item {
@@ -234,67 +250,138 @@ internal fun LazyListScope.moneyTransactionsTab(
                     isLast -> RoundedCornerShape(bottomStart = 12.dp, bottomEnd = 12.dp)
                     else -> RoundedCornerShape(0.dp)
                 }
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(rowShape)
-                        .background(colors.card)
-                        .border(width = 1.dp, color = colors.border, shape = rowShape)
-                ) {
-                    if (idx > 0) XSeparator()
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .defaultMinSize(minHeight = 56.dp)
-                            .clickable { onSelectTransaction(tx) }
-                            .padding(horizontal = 14.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
+                val haptics = LocalHapticFeedback.current
+                val dismissState = rememberSwipeToDismissBoxState(
+                    confirmValueChange = { target ->
+                        when (target) {
+                            SwipeToDismissBoxValue.EndToStart -> {
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                onDeleteTransaction(tx)
+                                true
+                            }
+                            SwipeToDismissBoxValue.StartToEnd -> {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onDuplicateTransaction(tx, itemsByTxId[tx.id].orEmpty())
+                                false
+                            }
+                            else -> false
+                        }
+                    },
+                    positionalThreshold = { totalDistance -> totalDistance * 0.45f }
+                )
+
+                SwipeToDismissBox(
+                    state = dismissState,
+                    backgroundContent = {
+                        val isDelete = dismissState.dismissDirection == SwipeToDismissBoxValue.EndToStart ||
+                            dismissState.targetValue == SwipeToDismissBoxValue.EndToStart
+                        val isDuplicate = dismissState.dismissDirection == SwipeToDismissBoxValue.StartToEnd ||
+                            dismissState.targetValue == SwipeToDismissBoxValue.StartToEnd
                         Box(
                             modifier = Modifier
-                                .size(38.dp)
-                                .clip(CircleShape)
-                                .background(colors.muted),
-                            contentAlignment = Alignment.Center
+                                .fillMaxSize()
+                                .clip(rowShape)
+                                .background(
+                                    when {
+                                        isDelete -> colors.destructiveMuted
+                                        isDuplicate -> colors.successMuted
+                                        else -> Color.Transparent
+                                    }
+                                )
+                                .padding(horizontal = 20.dp),
+                            contentAlignment = if (isDuplicate) Alignment.CenterStart else Alignment.CenterEnd
                         ) {
-                            Icon(
-                                imageVector = if (tx.type == TransactionType.TRANSFER) Icons.Outlined.SwapHoriz
-                                else CategoryIcons.iconFor(cat?.icon),
-                                contentDescription = null,
-                                tint = colors.foreground,
-                                modifier = Modifier.size(18.dp)
-                            )
+                            if (isDelete) {
+                                Icon(
+                                    Icons.Outlined.DeleteOutline,
+                                    contentDescription = "Delete transaction",
+                                    tint = colors.destructive
+                                )
+                            } else if (isDuplicate) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Outlined.ContentCopy,
+                                        contentDescription = "Duplicate transaction",
+                                        tint = colors.success
+                                    )
+                                    Text(
+                                        text = "Duplicate",
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        color = colors.success
+                                    )
+                                }
+                            }
                         }
-                        Column(modifier = Modifier.weight(1f)) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    }
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(rowShape)
+                            .xSurfaceBackgroundAndSheen(colors)
+                            .then(
+                                if (colors.cardBorderBrush != null) Modifier.border(1.dp, colors.cardBorderBrush, rowShape)
+                                else Modifier.border(1.dp, colors.border, rowShape)
+                            )
+                    ) {
+                        if (idx > 0) XSeparator()
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 56.dp)
+                                .clickable { onSelectTransaction(tx) }
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .clip(CircleShape)
+                                    .background(colors.muted),
+                                contentAlignment = Alignment.Center
                             ) {
+                                Icon(
+                                    imageVector = if (tx.type == TransactionType.TRANSFER) Icons.Outlined.SwapHoriz
+                                    else CategoryIcons.iconFor(cat?.icon),
+                                    contentDescription = null,
+                                    tint = colors.foreground,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = title,
+                                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                        color = colors.foreground,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    if (tx.dateEpochDay > today) {
+                                        XBadge("Future", variant = XBadgeVariant.Outline)
+                                    }
+                                }
                                 Text(
-                                    text = title,
-                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                                    color = colors.foreground,
+                                    text = caption,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.mutedForeground,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
-                                if (tx.dateEpochDay > today) {
-                                    XBadge("Future", variant = XBadgeVariant.Outline)
-                                }
                             }
                             Text(
-                                text = caption,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.mutedForeground,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                text = amountDisplay,
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold).merge(TabularNumberStyle),
+                                color = amountColor
                             )
                         }
-                        Text(
-                            text = amountDisplay,
-                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold).merge(TabularNumberStyle),
-                            color = amountColor
-                        )
                     }
                 }
             }
@@ -513,18 +600,25 @@ internal fun LazyListScope.moneyAccountsTab(
 @Composable
 private fun DismissibleFilterBadge(text: String, onDismiss: () -> Unit) {
     val colors = XTheme.colors
-    Row(
+    Box(
         modifier = Modifier
-            .defaultMinSize(minHeight = 40.dp)
+            .minimumInteractiveComponentSize()
             .clip(CircleShape)
-            .background(colors.muted)
-            .border(1.dp, colors.border, CircleShape)
-            .clickable(onClick = onDismiss)
-            .padding(horizontal = 12.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp)
+            .clickable(onClick = onDismiss),
+        contentAlignment = Alignment.Center
     ) {
-        Text(text, style = MaterialTheme.typography.labelSmall, color = colors.foreground)
-        Icon(Icons.Outlined.Close, contentDescription = "Remove filter", tint = colors.mutedForeground, modifier = Modifier.size(14.dp))
+        Row(
+            modifier = Modifier
+                .defaultMinSize(minHeight = 36.dp)
+                .clip(CircleShape)
+                .background(colors.muted)
+                .border(1.dp, colors.border, CircleShape)
+                .padding(horizontal = 12.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Text(text, style = MaterialTheme.typography.labelSmall, color = colors.foreground)
+            Icon(Icons.Outlined.Close, contentDescription = "Remove filter", tint = colors.mutedForeground, modifier = Modifier.size(14.dp))
+        }
     }
 }

@@ -4,8 +4,10 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -41,6 +43,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -55,6 +58,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
@@ -63,32 +67,22 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.example.ui.theme.XColors
 import com.example.ui.theme.XTheme
 
-@Composable
-fun XCard(
-    modifier: Modifier = Modifier,
-    onClick: (() -> Unit)? = null,
-    contentPadding: Dp = 16.dp,
-    header: (@Composable () -> Unit)? = null,
-    footer: (@Composable () -> Unit)? = null,
-    content: @Composable ColumnScope.() -> Unit
-) {
-    val colors = XTheme.colors
-    val shape = RoundedCornerShape(if (colors.isGlass) 20.dp else 12.dp)
+fun Modifier.xSurfaceBackgroundAndSheen(colors: XColors): Modifier {
     val bgMod = if (colors.cardBrush != null) {
         Modifier.background(colors.cardBrush)
     } else {
         Modifier.background(colors.card)
     }
-    val sheenMod = if (colors.isGlass) {
+    val sheenMod = if (colors.isGlass || colors.isAurora) {
         Modifier.drawWithContent {
-            // Subtle optical top-edge liquid glass reflection
             drawRect(
                 brush = Brush.verticalGradient(
                     colors = listOf(
-                        Color(0x28FFFFFF),
-                        Color(0x08FFFFFF),
+                        Color(if (colors.isGlass) 0x28FFFFFF else 0x1AFFFFFF),
+                        Color(if (colors.isGlass) 0x08FFFFFF else 0x05FFFFFF),
                         Color.Transparent
                     ),
                     startY = 0f,
@@ -98,15 +92,28 @@ fun XCard(
             drawContent()
         }
     } else Modifier
+    return this.then(bgMod).then(sheenMod)
+}
+
+@Composable
+fun XCard(
+    modifier: Modifier = Modifier,
+    onClick: (() -> Unit)? = null,
+    contentPadding: Dp = 14.dp,
+    header: (@Composable () -> Unit)? = null,
+    footer: (@Composable () -> Unit)? = null,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    val colors = XTheme.colors
+    val shape = RoundedCornerShape(if (colors.isGlass || colors.isAurora) 18.dp else 12.dp)
     val borderMod = if (colors.cardBorderBrush != null) {
-        Modifier.border(if (colors.isGlass) 1.dp else 1.dp, colors.cardBorderBrush, shape)
+        Modifier.border(1.dp, colors.cardBorderBrush, shape)
     } else {
         Modifier.border(1.dp, colors.border, shape)
     }
     val baseMod = modifier
         .clip(shape)
-        .then(bgMod)
-        .then(sheenMod)
+        .xSurfaceBackgroundAndSheen(colors)
         .then(borderMod)
         .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
 
@@ -210,7 +217,8 @@ fun XInput(
     enabled: Boolean = true,
     textStyle: TextStyle = MaterialTheme.typography.bodyLarge,
     keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
-    keyboardActions: KeyboardActions = KeyboardActions.Default
+    keyboardActions: KeyboardActions = KeyboardActions.Default,
+    inputModifier: Modifier = Modifier
 ) {
     val colors = XTheme.colors
     var focused by remember { mutableStateOf(false) }
@@ -265,7 +273,7 @@ fun XInput(
                     cursorBrush = SolidColor(colors.foreground),
                     keyboardOptions = keyboardOptions,
                     keyboardActions = keyboardActions,
-                    modifier = Modifier
+                    modifier = inputModifier
                         .fillMaxWidth()
                         .onFocusChanged { focused = it.isFocused }
                 )
@@ -300,7 +308,10 @@ fun XTextarea(
     minHeight: Dp = 84.dp,
     maxLines: Int = 5,
     errorText: String? = null,
-    borderless: Boolean = false
+    borderless: Boolean = false,
+    keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
+    keyboardActions: KeyboardActions = KeyboardActions.Default,
+    inputModifier: Modifier = Modifier
 ) {
     val colors = XTheme.colors
     var focused by remember { mutableStateOf(false) }
@@ -350,9 +361,11 @@ fun XTextarea(
                 maxLines = maxLines,
                 textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.foreground),
                 cursorBrush = SolidColor(colors.foreground),
-                modifier = Modifier
+                keyboardOptions = keyboardOptions,
+                keyboardActions = keyboardActions,
+                modifier = inputModifier
                     .fillMaxWidth()
-                    .heightIn(min = minHeight - 24.dp)
+                    .heightIn(min = (minHeight - 24.dp).coerceAtLeast(22.dp))
                     .onFocusChanged { focused = it.isFocused }
             )
         }
@@ -478,13 +491,19 @@ fun XCheckbox(
         animationSpec = tween(150),
         label = "xcheckbox_border"
     )
+    val boxScale by animateFloatAsState(
+        targetValue = if (checked) 1.05f else 1f,
+        animationSpec = spring(dampingRatio = 0.55f, stiffness = 500f),
+        label = "xcheckbox_scale"
+    )
 
     Box(
         modifier = modifier
             .size(48.dp)
+            .clip(CircleShape)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
-                indication = null,
+                indication = ripple(bounded = false, radius = 22.dp),
                 role = Role.Checkbox,
                 onClickLabel = contentDescription,
                 onClick = { onCheckedChange(!checked) }
@@ -493,6 +512,10 @@ fun XCheckbox(
     ) {
         Box(
             modifier = Modifier
+                .graphicsLayer {
+                    scaleX = boxScale
+                    scaleY = boxScale
+                }
                 .size(20.dp)
                 .clip(RoundedCornerShape(5.dp))
                 .background(bg)
@@ -585,6 +608,11 @@ fun XProgress(
     trackColor: Color = XTheme.colors.muted
 ) {
     val clamped = progress.coerceIn(0f, 1f)
+    val animatedProgress by animateFloatAsState(
+        targetValue = clamped,
+        animationSpec = tween(durationMillis = 420),
+        label = "xprogress"
+    )
     Box(
         modifier = modifier
             .fillMaxWidth()
@@ -592,10 +620,10 @@ fun XProgress(
             .clip(CircleShape)
             .background(trackColor)
     ) {
-        if (clamped > 0f) {
+        if (animatedProgress > 0.002f) {
             Box(
                 modifier = Modifier
-                    .fillMaxWidth(clamped)
+                    .fillMaxWidth(animatedProgress)
                     .height(6.dp)
                     .clip(CircleShape)
                     .background(color)
@@ -699,33 +727,40 @@ fun XChip(
     leadingIcon: ImageVector? = null
 ) {
     val colors = XTheme.colors
-    val shape = RoundedCornerShape(8.dp)
+    val shape = RoundedCornerShape(10.dp)
     val bg = if (selected) colors.primary else colors.inputBackground
     val fg = if (selected) colors.primaryForeground else colors.foreground
-    Row(
+    Box(
         modifier = modifier
             .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
             .clip(shape)
-            .background(bg)
-            .border(1.dp, if (selected) colors.primary else colors.border, shape)
-            .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp)
+            .clickable(role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center
     ) {
-        if (leadingIcon != null) {
-            Icon(
-                imageVector = leadingIcon,
-                contentDescription = null,
-                tint = if (selected) fg else colors.mutedForeground,
-                modifier = Modifier.size(16.dp)
+        Row(
+            modifier = Modifier
+                .defaultMinSize(minHeight = 36.dp)
+                .clip(shape)
+                .background(bg)
+                .border(1.dp, if (selected) colors.primary else colors.border, shape)
+                .padding(horizontal = 11.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            if (leadingIcon != null) {
+                Icon(
+                    imageVector = leadingIcon,
+                    contentDescription = null,
+                    tint = if (selected) fg else colors.mutedForeground,
+                    modifier = Modifier.size(15.dp)
+                )
+            }
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                color = fg,
+                maxLines = 1
             )
         }
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelMedium,
-            color = fg,
-            maxLines = 1
-        )
     }
 }

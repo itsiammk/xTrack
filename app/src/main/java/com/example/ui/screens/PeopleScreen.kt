@@ -1,6 +1,15 @@
 package com.example.ui.screens
 
+import android.content.Intent
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -25,9 +34,12 @@ import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.CalendarToday
 import androidx.compose.material.icons.outlined.CheckCircleOutline
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.PeopleOutline
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -35,13 +47,16 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -65,6 +80,7 @@ import com.example.ui.components.XDatePickerSheet
 import com.example.ui.components.XDialog
 import com.example.ui.components.XEmptyState
 import com.example.ui.components.XInput
+import com.example.ui.components.XSegmentedControl
 import com.example.ui.components.XSelectSheet
 import com.example.ui.components.XSelectTrigger
 import com.example.ui.components.XSeparator
@@ -121,11 +137,12 @@ fun PeopleScreen(
                                 onDeletePerson(selectedPerson)
                                 onSelectPerson(null)
                             },
-                            onOpenAddLedger = {
+                            onOpenAddLedger = { editEntry ->
                                 onOpenAddLedger(
                                     AddSheetRequest(
                                         initialTab = RuleParser.ManualTab.LEND_BORROW,
-                                        preselectedPersonId = selectedPerson.id
+                                        preselectedPersonId = selectedPerson.id,
+                                        editLedgerEntry = editEntry
                                     )
                                 )
                             },
@@ -146,35 +163,52 @@ fun PeopleScreen(
                     }
                 }
             }
-        } else if (selectedPerson != null) {
-            PersonDetailView(
-                person = selectedPerson,
-                state = state,
-                showBackButton = true,
-                onBack = { onSelectPerson(null) },
-                onUpdatePerson = { name, aliases -> onUpdatePerson(selectedPerson, name, aliases) },
-                onDeletePerson = {
-                    onDeletePerson(selectedPerson)
-                    onSelectPerson(null)
-                },
-                onOpenAddLedger = {
-                    onOpenAddLedger(
-                        AddSheetRequest(
-                            initialTab = RuleParser.ManualTab.LEND_BORROW,
-                            preselectedPersonId = selectedPerson.id
-                        )
-                    )
-                },
-                onSaveLedgerEntry = onSaveLedgerEntry,
-                onDeleteLedgerEntry = onDeleteLedgerEntry
-            )
         } else {
-            PeopleListPane(
-                state = state,
-                selectedPersonId = null,
-                onSelectPerson = onSelectPerson,
-                onOpenAddLedger = onOpenAddLedger
-            )
+            AnimatedContent(
+                targetState = selectedPerson,
+                transitionSpec = {
+                    if (targetState != null) {
+                        (slideInHorizontally(tween(220)) { it / 5 } + fadeIn(tween(200))) togetherWith
+                            (slideOutHorizontally(tween(180)) { -it / 6 } + fadeOut(tween(150)))
+                    } else {
+                        (slideInHorizontally(tween(220)) { -it / 5 } + fadeIn(tween(200))) togetherWith
+                            (slideOutHorizontally(tween(180)) { it / 6 } + fadeOut(tween(150)))
+                    }.using(SizeTransform(clip = false))
+                },
+                label = "people_pane_transition"
+            ) { currentPerson ->
+                if (currentPerson != null) {
+                    PersonDetailView(
+                        person = currentPerson,
+                        state = state,
+                        showBackButton = true,
+                        onBack = { onSelectPerson(null) },
+                        onUpdatePerson = { name, aliases -> onUpdatePerson(currentPerson, name, aliases) },
+                        onDeletePerson = {
+                            onDeletePerson(currentPerson)
+                            onSelectPerson(null)
+                        },
+                        onOpenAddLedger = { editEntry ->
+                            onOpenAddLedger(
+                                AddSheetRequest(
+                                    initialTab = RuleParser.ManualTab.LEND_BORROW,
+                                    preselectedPersonId = currentPerson.id,
+                                    editLedgerEntry = editEntry
+                                )
+                            )
+                        },
+                        onSaveLedgerEntry = onSaveLedgerEntry,
+                        onDeleteLedgerEntry = onDeleteLedgerEntry
+                    )
+                } else {
+                    PeopleListPane(
+                        state = state,
+                        selectedPersonId = null,
+                        onSelectPerson = onSelectPerson,
+                        onOpenAddLedger = onOpenAddLedger
+                    )
+                }
+            }
         }
     }
 
@@ -207,17 +241,33 @@ private fun PeopleListPane(
     onOpenAddLedger: (AddSheetRequest) -> Unit
 ) {
     val colors = XTheme.colors
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    var filterMode by rememberSaveable { mutableIntStateOf(0) } // 0=All, 1=Owes you, 2=You owe
     val totalOwedToMe = remember(state.personBalances) {
         state.personBalances.values.filter { it > 0L }.sum()
     }
     val totalIOwe = remember(state.personBalances) {
         state.personBalances.values.filter { it < 0L }.sumOf { -it }
     }
+    val filteredPeople = remember(state.people, state.personBalances, searchQuery, filterMode) {
+        val q = searchQuery.trim().lowercase()
+        state.people.filter { p ->
+            val bal = state.personBalances[p.id] ?: 0L
+            val matchesFilter = when (filterMode) {
+                1 -> bal > 0L
+                2 -> bal < 0L
+                else -> true
+            }
+            if (!matchesFilter) return@filter false
+            if (q.isEmpty()) return@filter true
+            q in p.name.lowercase() || q in p.aliases.lowercase()
+        }
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 104.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 72.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         item {
             Text("People", style = MaterialTheme.typography.titleLarge, color = colors.foreground)
@@ -251,6 +301,34 @@ private fun PeopleListPane(
             }
         }
 
+        if (state.people.isNotEmpty()) {
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    XInput(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        placeholder = "Search people or nicknames…",
+                        leadingContent = {
+                            Icon(Icons.Outlined.Search, contentDescription = null, tint = colors.mutedForeground, modifier = Modifier.size(18.dp))
+                        },
+                        trailingContent = if (searchQuery.isNotEmpty()) {
+                            {
+                                IconButton(onClick = { searchQuery = "" }, modifier = Modifier.size(48.dp)) {
+                                    Icon(Icons.Outlined.Close, contentDescription = "Clear search", tint = colors.mutedForeground, modifier = Modifier.size(16.dp))
+                                }
+                            }
+                        } else null,
+                        modifier = Modifier.testTag("people_search_input")
+                    )
+                    XSegmentedControl(
+                        options = listOf("All", "Owes you", "You owe"),
+                        selectedIndex = filterMode,
+                        onSelect = { filterMode = it }
+                    )
+                }
+            }
+        }
+
         if (state.people.isEmpty()) {
             item {
                 XEmptyState(
@@ -263,17 +341,25 @@ private fun PeopleListPane(
                     }
                 )
             }
+        } else if (filteredPeople.isEmpty()) {
+            item {
+                XEmptyState(
+                    icon = Icons.Outlined.PeopleOutline,
+                    title = "No matching people",
+                    description = "Try clearing your search or switching the balance filter."
+                )
+            }
         } else {
-            items(state.people, key = { it.id }) { person ->
+            items(filteredPeople, key = { it.id }) { person ->
                 val bal = state.personBalances[person.id] ?: 0L
                 val isSelected = selectedPersonId == person.id
                 val initials = person.name.split(" ").filter { it.isNotBlank() }.take(2)
                     .joinToString("") { it.first().uppercase() }.ifBlank { "?" }
                 XCard(
                     onClick = { onSelectPerson(person.id) },
-                    contentPadding = 14.dp,
+                    contentPadding = 12.dp,
                     modifier = if (isSelected) {
-                        Modifier.border(1.5.dp, colors.primary, androidx.compose.foundation.shape.RoundedCornerShape(if (colors.isGlass) 20.dp else 12.dp))
+                        Modifier.border(1.5.dp, colors.primary, androidx.compose.foundation.shape.RoundedCornerShape(if (colors.isGlass || colors.isAurora) 18.dp else 12.dp))
                     } else Modifier
                 ) {
                     Row(
@@ -336,7 +422,7 @@ private fun PersonDetailView(
     onBack: () -> Unit,
     onUpdatePerson: (String, String) -> Unit,
     onDeletePerson: () -> Unit,
-    onOpenAddLedger: () -> Unit,
+    onOpenAddLedger: (LedgerEntryEntity?) -> Unit,
     onSaveLedgerEntry: (LedgerEntryEntity) -> Unit,
     onDeleteLedgerEntry: (LedgerEntryEntity) -> Unit
 ) {
@@ -344,6 +430,7 @@ private fun PersonDetailView(
         BackHandler(onBack = onBack)
     }
     val colors = XTheme.colors
+    val context = LocalContext.current
     val balance = state.personBalances[person.id] ?: 0L
     val entries = remember(state.ledgerEntries, person.id) {
         state.ledgerEntries.filter { it.personId == person.id }
@@ -353,6 +440,7 @@ private fun PersonDetailView(
     var showSettleSheet by remember { mutableStateOf(false) }
     var showEditPersonSheet by remember { mutableStateOf(false) }
     var showDeletePersonDialog by remember { mutableStateOf(false) }
+    var pendingDeleteEntry by remember { mutableStateOf<LedgerEntryEntity?>(null) }
 
     Column(modifier = Modifier.fillMaxSize()) {
         Row(
@@ -401,8 +489,8 @@ private fun PersonDetailView(
 
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 104.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 10.dp, bottom = 72.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             item {
                 XCard {
@@ -428,7 +516,7 @@ private fun PersonDetailView(
                     Spacer(Modifier.height(14.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                         XButton(
-                            onClick = onOpenAddLedger,
+                            onClick = { onOpenAddLedger(null) },
                             variant = XButtonVariant.Outline,
                             size = XButtonSize.Sm,
                             modifier = Modifier.weight(1f)
@@ -444,6 +532,26 @@ private fun PersonDetailView(
                             ) {
                                 Icon(Icons.Outlined.CheckCircleOutline, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Text("Settle up")
+                            }
+                        }
+                        if (balance > 0L) {
+                            XButton(
+                                onClick = {
+                                    val msg = "Hi ${person.name}, friendly reminder about ${MoneyUtils.formatInr(balance)} balance pending."
+                                    val share = Intent(Intent.ACTION_SEND).apply {
+                                        type = "text/plain"
+                                        putExtra(Intent.EXTRA_TEXT, msg)
+                                    }
+                                    runCatching {
+                                        context.startActivity(Intent.createChooser(share, "Send reminder"))
+                                    }
+                                },
+                                variant = XButtonVariant.Outline,
+                                size = XButtonSize.Sm,
+                                modifier = Modifier.testTag("person_remind_button")
+                            ) {
+                                Icon(Icons.Outlined.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Text("Remind")
                             }
                         }
                     }
@@ -471,7 +579,10 @@ private fun PersonDetailView(
                         LedgerKind.LEND, LedgerKind.REPAY_RECEIVED -> colors.success
                         else -> colors.destructive
                     }
-                    XCard(contentPadding = 12.dp) {
+                    XCard(
+                        onClick = { onOpenAddLedger(le) },
+                        contentPadding = 12.dp
+                    ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically
@@ -493,7 +604,10 @@ private fun PersonDetailView(
                                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold).merge(TabularNumberStyle),
                                 color = amtColor
                             )
-                            IconButton(onClick = { onDeleteLedgerEntry(le) }) {
+                            IconButton(
+                                onClick = { pendingDeleteEntry = le },
+                                modifier = Modifier.size(48.dp)
+                            ) {
                                 Icon(Icons.Outlined.DeleteOutline, contentDescription = "Delete entry", tint = colors.mutedForeground, modifier = Modifier.size(18.dp))
                             }
                         }
@@ -635,6 +749,21 @@ private fun PersonDetailView(
                 onDeletePerson()
             },
             onDismiss = { showDeletePersonDialog = false }
+        )
+    }
+
+    pendingDeleteEntry?.let { entry ->
+        XDialog(
+            title = "Delete ledger entry?",
+            description = "Remove this ${MoneyUtils.formatInr(entry.amountPaise)} entry with ${person.name}? You can undo from the confirmation bar right after.",
+            confirmLabel = "Delete",
+            destructive = true,
+            onConfirm = {
+                val target = entry
+                pendingDeleteEntry = null
+                onDeleteLedgerEntry(target)
+            },
+            onDismiss = { pendingDeleteEntry = null }
         )
     }
 }

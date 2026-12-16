@@ -20,6 +20,17 @@ enum class AppFont(
     ELEGANT("Elegant", "Sculpted geometric beauty (Outfit)", "₹12,450 · Soft & stylish")
 }
 
+enum class AppFontSize(
+    val label: String,
+    val subtitle: String,
+    val scale: Float
+) {
+    XS("XS", "Compact & dense", 0.85f),
+    S("S", "Slightly smaller", 0.93f),
+    M("M", "Standard balanced", 1.0f),
+    L("L", "Larger & easier to read", 1.12f)
+}
+
 private fun singleFileFontFamily(resId: Int): FontFamily = FontFamily(
     Font(resId, FontWeight.Normal),
     Font(resId, FontWeight.Medium),
@@ -46,19 +57,28 @@ val TabularNumberStyle = TextStyle(
     fontFeatureSettings = "tnum"
 )
 
-fun typographyFor(appFont: AppFont): Typography {
+fun typographyFor(appFont: AppFont, fontSize: AppFontSize = AppFontSize.M): Typography {
     val family = fontFamilyFor(appFont)
     val isMono = appFont == AppFont.CONSOLE
-    val scale = if (isMono) 0.94f else 1f
+    val sizeScale = fontSize.scale
+    val scale = (if (isMono) 0.94f else 1f) * sizeScale
     val tightTracking = if (isMono) (-0.2).sp else (-0.4).sp
     val mediumTracking = if (isMono) (-0.1).sp else (-0.3).sp
 
     return Typography(
+        displaySmall = TextStyle(
+            fontFamily = family,
+            fontWeight = FontWeight.Bold,
+            fontSize = (28f * scale).sp,
+            lineHeight = (34f * sizeScale).sp,
+            letterSpacing = if (isMono) (-0.3).sp else (-0.6).sp,
+            fontFeatureSettings = "tnum"
+        ),
         headlineLarge = TextStyle(
             fontFamily = family,
             fontWeight = FontWeight.SemiBold,
             fontSize = (24f * scale).sp,
-            lineHeight = 32.sp,
+            lineHeight = (32f * sizeScale).sp,
             letterSpacing = tightTracking,
             fontFeatureSettings = "tnum"
         ),
@@ -66,59 +86,59 @@ fun typographyFor(appFont: AppFont): Typography {
             fontFamily = family,
             fontWeight = FontWeight.SemiBold,
             fontSize = (20f * scale).sp,
-            lineHeight = 28.sp,
+            lineHeight = (28f * sizeScale).sp,
             letterSpacing = mediumTracking
         ),
         titleMedium = TextStyle(
             fontFamily = family,
             fontWeight = FontWeight.SemiBold,
             fontSize = (16f * scale).sp,
-            lineHeight = 24.sp,
+            lineHeight = (24f * sizeScale).sp,
             letterSpacing = (-0.15).sp
         ),
         titleSmall = TextStyle(
             fontFamily = family,
             fontWeight = FontWeight.Medium,
             fontSize = (14f * scale).sp,
-            lineHeight = 20.sp
+            lineHeight = (20f * sizeScale).sp
         ),
         bodyLarge = TextStyle(
             fontFamily = family,
             fontWeight = FontWeight.Normal,
             fontSize = (14f * scale).sp,
-            lineHeight = 20.sp
+            lineHeight = (20f * sizeScale).sp
         ),
         bodyMedium = TextStyle(
             fontFamily = family,
             fontWeight = FontWeight.Normal,
             fontSize = (14f * scale).sp,
-            lineHeight = 20.sp
+            lineHeight = (20f * sizeScale).sp
         ),
         bodySmall = TextStyle(
             fontFamily = family,
             fontWeight = FontWeight.Normal,
             fontSize = (12f * scale).sp,
-            lineHeight = 16.sp
+            lineHeight = (16f * sizeScale).sp
         ),
         labelLarge = TextStyle(
             fontFamily = family,
             fontWeight = FontWeight.Medium,
             fontSize = (14f * scale).sp,
-            lineHeight = 20.sp
+            lineHeight = (20f * sizeScale).sp
         ),
         labelMedium = TextStyle(
             fontFamily = family,
             fontWeight = FontWeight.Medium,
             fontSize = (12f * scale).sp,
-            lineHeight = 16.sp
+            lineHeight = (16f * sizeScale).sp
         ),
         labelSmall = TextStyle(
             fontFamily = family,
             fontWeight = FontWeight.Medium,
             fontSize = (11f * scale).sp,
-            lineHeight = 14.sp
+            lineHeight = (14f * sizeScale).sp
         )
     )
 }
 
-val XTypography: Typography = typographyFor(AppFont.MACBOOK)
+val XTypography: Typography = typographyFor(AppFont.MACBOOK, AppFontSize.M)

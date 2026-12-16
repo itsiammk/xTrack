@@ -1,14 +1,24 @@
 package com.example.ui.screens
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
@@ -20,7 +30,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -30,10 +42,19 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
 import com.example.data.local.BuyDueType
 import com.example.data.local.BuyItemEntity
 import com.example.data.local.CategoryKind
@@ -79,9 +100,12 @@ fun AddSheet(
 ) {
     val colors = XTheme.colors
     val haptics = LocalHapticFeedback.current
+    val focusManager = LocalFocusManager.current
+    val amountFocusRequester = remember { FocusRequester() }
+    val titleFocusRequester = remember { FocusRequester() }
     val tabs = listOf("Expense", "Income", "Transfer", "Lend/Borrow", "Buy", "To-do", "Reminder")
     val isEditingExisting = request.editTransaction != null || request.editBuyItem != null ||
-        request.editTodo != null || request.editReminder != null
+        request.editTodo != null || request.editReminder != null || request.editLedgerEntry != null
 
     val defaultTabIndex = remember(request) {
         when {
@@ -90,6 +114,7 @@ fun AddSheet(
                 TransactionType.TRANSFER -> 2
                 else -> 0
             }
+            request.editLedgerEntry != null -> 3
             request.editBuyItem != null -> 4
             request.editTodo != null -> 5
             request.editReminder != null -> 6
@@ -111,6 +136,7 @@ fun AddSheet(
     var amountText by rememberSaveable(request) {
         mutableStateOf(
             request.editTransaction?.amountPaise?.let { MoneyUtils.formatRupeesPlain(it) }
+                ?: request.editLedgerEntry?.amountPaise?.let { MoneyUtils.formatRupeesPlain(it) }
                 ?: request.prefill?.amountText.orEmpty()
         )
     }
@@ -118,7 +144,7 @@ fun AddSheet(
         val hintAcc = request.prefill?.fromAccountTypeHint?.let { hintType ->
             state.activeAccounts.firstOrNull { it.type == hintType }?.id
         }
-        mutableLongStateOf(request.editTransaction?.accountId ?: hintAcc ?: defaultAccId)
+        mutableLongStateOf(request.editTransaction?.accountId ?: request.editLedgerEntry?.accountId ?: hintAcc ?: defaultAccId)
     }
     var toAccountId by rememberSaveable(request) {
         val hintToAcc = request.prefill?.toAccountTypeHint?.let { hintType ->
@@ -135,6 +161,7 @@ fun AddSheet(
     var dateEpochDay by rememberSaveable(request) {
         mutableLongStateOf(
             request.editTransaction?.dateEpochDay
+                ?: request.editLedgerEntry?.dateEpochDay
                 ?: request.editReminder?.epochDay
                 ?: request.editTodo?.dueEpochDay
                 ?: request.editBuyItem?.dueEpochDay
@@ -145,6 +172,7 @@ fun AddSheet(
     var noteOrTitle by rememberSaveable(request) {
         mutableStateOf(
             request.editTransaction?.note
+                ?: request.editLedgerEntry?.note
                 ?: request.editBuyItem?.name
                 ?: request.editTodo?.title
                 ?: request.editReminder?.title
@@ -155,13 +183,20 @@ fun AddSheet(
         mutableStateOf(request.editTransaction?.payee.orEmpty())
     }
     var lendSubKind by rememberSaveable(request) {
-        mutableIntStateOf(request.prefill?.lendSubKind ?: 0)
+        val editSub = when (request.editLedgerEntry?.kind) {
+            LedgerKind.BORROW -> 1
+            LedgerKind.REPAY_RECEIVED -> 2
+            LedgerKind.REPAY_PAID -> 3
+            LedgerKind.LEND -> 0
+            else -> null
+        }
+        mutableIntStateOf(editSub ?: request.prefill?.lendSubKind ?: 0)
     }
     var personId by rememberSaveable(request) {
         val hintMatch = request.prefill?.personHint?.takeIf { it.isNotBlank() }?.let { hint ->
             state.people.firstOrNull { it.name.equals(hint, true) }?.id
         }
-        mutableLongStateOf(request.preselectedPersonId ?: hintMatch ?: 0L)
+        mutableLongStateOf(request.editLedgerEntry?.personId ?: request.preselectedPersonId ?: hintMatch ?: 0L)
     }
     var buyDueType by rememberSaveable(request) {
         mutableStateOf(request.editBuyItem?.dueType ?: request.prefill?.dueType ?: BuyDueType.NONE)
@@ -295,12 +330,14 @@ fun AddSheet(
                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                 onSaveLedger(
                     LedgerEntryEntity(
+                        id = request.editLedgerEntry?.id ?: 0L,
                         personId = p.id,
                         kind = kind,
                         amountPaise = paise,
                         accountId = acc.id,
                         dateEpochDay = dateEpochDay,
                         note = noteOrTitle.trim().ifBlank { null },
+                        createdAt = request.editLedgerEntry?.createdAt ?: System.currentTimeMillis(),
                         sourceInboxId = request.sourceInboxId
                     ),
                     request.sourceInboxId
@@ -373,6 +410,19 @@ fun AddSheet(
         }
     }
 
+    LaunchedEffect(request) {
+        if (!isEditingExisting) {
+            delay(140)
+            runCatching {
+                if (selectedTab in 0..3) {
+                    amountFocusRequester.requestFocus()
+                } else {
+                    titleFocusRequester.requestFocus()
+                }
+            }
+        }
+    }
+
     XSheet(
         onDismiss = onDismiss,
         title = if (isEditingExisting) "Edit ${tabs[selectedTab]}" else "Add entry"
@@ -408,7 +458,14 @@ fun AddSheet(
                             Text("₹", style = MaterialTheme.typography.titleLarge, color = colors.mutedForeground)
                         },
                         textStyle = MaterialTheme.typography.headlineLarge.merge(TabularNumberStyle),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text, imeAction = ImeAction.Next),
+                        keyboardActions = KeyboardActions(onNext = { focusManager.moveFocus(FocusDirection.Down) }),
+                        inputModifier = Modifier.focusRequester(amountFocusRequester),
                         modifier = Modifier.testTag("add_amount_input")
+                    )
+                    QuickAmountHelpersRow(
+                        amountText = amountText,
+                        onAmountChange = { amountText = it; amountError = null }
                     )
 
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -442,7 +499,9 @@ fun AddSheet(
                             value = payeeText,
                             onValueChange = { payeeText = it },
                             label = "Payee (optional)",
-                            placeholder = "e.g. Tiles shop, BigBasket"
+                            placeholder = "e.g. Tiles shop, BigBasket",
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                            keyboardActions = KeyboardActions(onNext = { focusManager.moveFocus(FocusDirection.Down) })
                         )
                     }
 
@@ -450,7 +509,9 @@ fun AddSheet(
                         value = noteOrTitle,
                         onValueChange = { noteOrTitle = it },
                         label = "Note (optional)",
-                        placeholder = "Add details…"
+                        placeholder = "Add details…",
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                        keyboardActions = KeyboardActions(onDone = { handleSave() })
                     )
 
                     if (selectedTab == 0) {
@@ -530,7 +591,14 @@ fun AddSheet(
                         errorText = amountError,
                         helperText = parsedPreview?.let { "= ${MoneyUtils.formatInr(it)} (not counted in Spent)" },
                         leadingContent = { Text("₹", style = MaterialTheme.typography.titleLarge, color = colors.mutedForeground) },
-                        textStyle = MaterialTheme.typography.headlineLarge.merge(TabularNumberStyle)
+                        textStyle = MaterialTheme.typography.headlineLarge.merge(TabularNumberStyle),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text, imeAction = ImeAction.Next),
+                        keyboardActions = KeyboardActions(onNext = { focusManager.moveFocus(FocusDirection.Down) }),
+                        inputModifier = Modifier.focusRequester(amountFocusRequester)
+                    )
+                    QuickAmountHelpersRow(
+                        amountText = amountText,
+                        onAmountChange = { amountText = it; amountError = null }
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         XSelectTrigger(
@@ -581,7 +649,14 @@ fun AddSheet(
                         errorText = amountError,
                         helperText = parsedPreview?.let { "= ${MoneyUtils.formatInr(it)}" },
                         leadingContent = { Text("₹", style = MaterialTheme.typography.titleLarge, color = colors.mutedForeground) },
-                        textStyle = MaterialTheme.typography.headlineLarge.merge(TabularNumberStyle)
+                        textStyle = MaterialTheme.typography.headlineLarge.merge(TabularNumberStyle),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text, imeAction = ImeAction.Next),
+                        keyboardActions = KeyboardActions(onNext = { focusManager.moveFocus(FocusDirection.Down) }),
+                        inputModifier = Modifier.focusRequester(amountFocusRequester)
+                    )
+                    QuickAmountHelpersRow(
+                        amountText = amountText,
+                        onAmountChange = { amountText = it; amountError = null }
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         XSelectTrigger(
@@ -610,6 +685,9 @@ fun AddSheet(
                         label = "Item to buy",
                         placeholder = "e.g. Black pant, AAA batteries",
                         errorText = titleError,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                        keyboardActions = KeyboardActions(onDone = { handleSave() }),
+                        inputModifier = Modifier.focusRequester(titleFocusRequester),
                         modifier = Modifier.testTag("add_buy_input")
                     )
                     Text("When", style = MaterialTheme.typography.labelMedium, color = colors.foreground)
@@ -644,6 +722,9 @@ fun AddSheet(
                         label = "To-do",
                         placeholder = "e.g. Renew vehicle insurance",
                         errorText = titleError,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                        keyboardActions = KeyboardActions(onDone = { handleSave() }),
+                        inputModifier = Modifier.focusRequester(titleFocusRequester),
                         modifier = Modifier.testTag("add_todo_input")
                     )
                     Row(
@@ -679,6 +760,9 @@ fun AddSheet(
                         label = "Reminder title",
                         placeholder = "e.g. Pay credit card bill",
                         errorText = titleError,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                        keyboardActions = KeyboardActions(onDone = { handleSave() }),
+                        inputModifier = Modifier.focusRequester(titleFocusRequester),
                         modifier = Modifier.testTag("add_reminder_input")
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -803,3 +887,84 @@ fun AddSheet(
         onDismissTimePicker = { showTimePicker = false }
     )
 }
+
+@Composable
+private fun QuickAmountHelpersRow(
+    amountText: String,
+    onAmountChange: (String) -> Unit
+) {
+    val colors = XTheme.colors
+    val haptics = LocalHapticFeedback.current
+    val addDeltas = listOf("+100" to 100L, "+500" to 500L, "+1k" to 1000L)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        addDeltas.forEach { (label, deltaRupees) ->
+            QuickAmountPill(
+                label = label,
+                onClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    val curPaise = MoneyUtils.parseHinglishAmountToPaise(amountText) ?: 0L
+                    onAmountChange(MoneyUtils.formatRupeesPlain(curPaise + deltaRupees * 100L))
+                }
+            )
+        }
+        QuickAmountPill(
+            label = "k",
+            onClick = {
+                val trimmed = amountText.trim()
+                if (trimmed.isNotEmpty() && trimmed.last().isDigit()) {
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onAmountChange("${trimmed}k")
+                }
+            }
+        )
+        QuickAmountPill(
+            label = "L",
+            onClick = {
+                val trimmed = amountText.trim()
+                if (trimmed.isNotEmpty() && trimmed.last().isDigit()) {
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onAmountChange("$trimmed lakh")
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun QuickAmountPill(
+    label: String,
+    onClick: () -> Unit
+) {
+    val colors = XTheme.colors
+    Box(
+        modifier = Modifier
+            .minimumInteractiveComponentSize()
+            .clip(RoundedCornerShape(999.dp))
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Box(
+            modifier = Modifier
+                .defaultMinSize(minWidth = 44.dp, minHeight = 32.dp)
+                .clip(RoundedCornerShape(999.dp))
+                .background(colors.secondary.copy(alpha = 0.72f))
+                .border(1.dp, colors.border, RoundedCornerShape(999.dp))
+                .padding(horizontal = 12.dp, vertical = 5.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold).merge(TabularNumberStyle),
+                color = colors.foreground,
+                maxLines = 1
+            )
+        }
+    }
+}
+

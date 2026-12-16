@@ -1,5 +1,8 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -30,9 +33,15 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
@@ -40,6 +49,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import com.example.ai.RuleParser
 import com.example.data.local.AccountEntity
 import com.example.data.local.BuyDueType
@@ -95,10 +106,22 @@ internal fun HomeDueSoonSection(
 ) {
     val colors = XTheme.colors
     val haptics = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
+    val completingKeys = remember { mutableStateListOf<String>() }
     val overdueCount = dueSoon.count { it.dueEpochDay < today }
     val totalDueSoon = dueSoon.size + dueSoonCards.size + expiringRewards.size
 
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    LaunchedEffect(dueSoon) {
+        val activeKeys = dueSoon.map { item ->
+            when (item) {
+                is DueSoonItem.Rem -> "r_${item.entity.id}"
+                is DueSoonItem.Td -> "t_${item.entity.id}"
+            }
+        }.toSet()
+        completingKeys.removeAll { it !in activeKeys }
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -110,7 +133,7 @@ internal fun HomeDueSoonSection(
             ) {
                 Box(
                     modifier = Modifier
-                        .size(28.dp)
+                        .size(26.dp)
                         .clip(RoundedCornerShape(8.dp))
                         .background(
                             when {
@@ -129,12 +152,12 @@ internal fun HomeDueSoonSection(
                             totalDueSoon > 0 -> colors.warning
                             else -> colors.success
                         },
-                        modifier = Modifier.size(16.dp)
+                        modifier = Modifier.size(15.dp)
                     )
                 }
                 Text(
                     text = "Due soon",
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                     color = colors.foreground
                 )
                 if (overdueCount > 0) {
@@ -148,7 +171,7 @@ internal fun HomeDueSoonSection(
                     .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                     .clip(RoundedCornerShape(999.dp))
                     .clickable(onClick = onViewAllPlan)
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(2.dp)
             ) {
@@ -167,15 +190,15 @@ internal fun HomeDueSoonSection(
         }
 
         if (totalDueSoon == 0) {
-            XCard(contentPadding = 14.dp) {
+            XCard(contentPadding = 10.dp) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(38.dp)
+                            .size(30.dp)
                             .clip(CircleShape)
                             .background(colors.successMuted),
                         contentAlignment = Alignment.Center
@@ -184,27 +207,37 @@ internal fun HomeDueSoonSection(
                             imageVector = Icons.Outlined.CheckCircleOutline,
                             contentDescription = null,
                             tint = colors.success,
-                            modifier = Modifier.size(20.dp)
+                            modifier = Modifier.size(16.dp)
                         )
                     }
-                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(
-                            text = "All caught up",
-                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                            color = colors.foreground
-                        )
-                        Text(
-                            text = "No tasks, bills, or reward perks due soon.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.mutedForeground
-                        )
-                    }
+                    Text(
+                        text = "All caught up · No bills or tasks due soon",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.mutedForeground,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
                 }
             }
         } else {
             XCard(contentPadding = 6.dp) {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Column(
+                    modifier = Modifier.animateContentSize(animationSpec = tween(220)),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
                     dueSoon.forEach { item ->
+                        val itemKey = when (item) {
+                            is DueSoonItem.Rem -> "r_${item.entity.id}"
+                            is DueSoonItem.Td -> "t_${item.entity.id}"
+                        }
+                        val isCompleting = itemKey in completingKeys
+                        val visualChecked = item.done || isCompleting
+                        val rowAlpha by animateFloatAsState(
+                            targetValue = if (isCompleting) 0.42f else 1f,
+                            animationSpec = tween(190),
+                            label = "due_row_alpha"
+                        )
                         val accentColor = when {
                             item.dueEpochDay < today -> colors.destructive
                             item.dueEpochDay == today -> colors.warning
@@ -227,6 +260,7 @@ internal fun HomeDueSoonSection(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .graphicsLayer { alpha = rowAlpha }
                                 .clip(RoundedCornerShape(10.dp))
                                 .background(colors.secondary.copy(alpha = 0.35f))
                                 .clickable {
@@ -250,12 +284,18 @@ internal fun HomeDueSoonSection(
                                     .background(accentColor)
                             )
                             XCheckbox(
-                                checked = item.done,
+                                checked = visualChecked,
                                 onCheckedChange = {
+                                    if (isCompleting) return@XCheckbox
                                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    when (item) {
-                                        is DueSoonItem.Rem -> onToggleReminder(item.entity)
-                                        is DueSoonItem.Td -> onToggleTodo(item.entity)
+                                    completingKeys.add(itemKey)
+                                    scope.launch {
+                                        delay(210)
+                                        when (item) {
+                                            is DueSoonItem.Rem -> onToggleReminder(item.entity)
+                                            is DueSoonItem.Td -> onToggleTodo(item.entity)
+                                        }
+                                        completingKeys.remove(itemKey)
                                     }
                                 },
                                 contentDescription = "Mark ${item.title} done"
@@ -268,9 +308,9 @@ internal fun HomeDueSoonSection(
                                     text = item.title,
                                     style = MaterialTheme.typography.bodyMedium.copy(
                                         fontWeight = FontWeight.Medium,
-                                        textDecoration = if (item.done) TextDecoration.LineThrough else TextDecoration.None
+                                        textDecoration = if (visualChecked) TextDecoration.LineThrough else TextDecoration.None
                                     ),
-                                    color = colors.foreground,
+                                    color = if (visualChecked) colors.mutedForeground else colors.foreground,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
@@ -428,8 +468,15 @@ internal fun HomeBuyListSection(
 ) {
     val colors = XTheme.colors
     val haptics = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
+    val completingBuyIds = remember { mutableStateListOf<Long>() }
 
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    LaunchedEffect(buyPreview) {
+        val visibleIds = buyPreview.map { it.id }.toSet()
+        completingBuyIds.removeAll { it !in visibleIds }
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -441,7 +488,7 @@ internal fun HomeBuyListSection(
             ) {
                 Box(
                     modifier = Modifier
-                        .size(28.dp)
+                        .size(26.dp)
                         .clip(RoundedCornerShape(8.dp))
                         .background(colors.primary.copy(alpha = 0.14f)),
                     contentAlignment = Alignment.Center
@@ -450,12 +497,12 @@ internal fun HomeBuyListSection(
                         imageVector = Icons.Outlined.ShoppingBag,
                         contentDescription = null,
                         tint = colors.primary,
-                        modifier = Modifier.size(16.dp)
+                        modifier = Modifier.size(15.dp)
                     )
                 }
                 Text(
                     text = "Buy list",
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                     color = colors.foreground
                 )
                 if (activeBuyItems.isNotEmpty()) {
@@ -464,31 +511,38 @@ internal fun HomeBuyListSection(
             }
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 Box(
                     modifier = Modifier
                         .size(48.dp)
                         .clip(RoundedCornerShape(10.dp))
-                        .background(colors.secondary)
-                        .border(1.dp, colors.border, RoundedCornerShape(10.dp))
                         .clickable { onOpenAdd(AddSheetRequest(RuleParser.ManualTab.BUY)) }
                         .testTag("home_buy_quick_add"),
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Add,
-                        contentDescription = "Add buy item",
-                        tint = colors.foreground,
-                        modifier = Modifier.size(18.dp)
-                    )
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(RoundedCornerShape(9.dp))
+                            .background(colors.secondary)
+                            .border(1.dp, colors.border, RoundedCornerShape(9.dp)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Add,
+                            contentDescription = "Add buy item",
+                            tint = colors.foreground,
+                            modifier = Modifier.size(17.dp)
+                        )
+                    }
                 }
                 Row(
                     modifier = Modifier
                         .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                         .clip(RoundedCornerShape(999.dp))
                         .clickable(onClick = onViewAllBuy)
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
@@ -508,15 +562,15 @@ internal fun HomeBuyListSection(
         }
 
         if (buyPreview.isEmpty()) {
-            XCard(contentPadding = 14.dp) {
+            XCard(contentPadding = 10.dp) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(38.dp)
+                            .size(30.dp)
                             .clip(CircleShape)
                             .background(colors.muted),
                         contentAlignment = Alignment.Center
@@ -525,21 +579,17 @@ internal fun HomeBuyListSection(
                             imageVector = Icons.Outlined.AddShoppingCart,
                             contentDescription = null,
                             tint = colors.mutedForeground,
-                            modifier = Modifier.size(19.dp)
+                            modifier = Modifier.size(16.dp)
                         )
                     }
-                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(
-                            text = "Nothing to pick up",
-                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                            color = colors.foreground
-                        )
-                        Text(
-                            text = "Jot down groceries or things to buy later.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.mutedForeground
-                        )
-                    }
+                    Text(
+                        text = "Nothing to pick up right now",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.mutedForeground,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
                     XButton(
                         onClick = { onOpenAdd(AddSheetRequest(RuleParser.ManualTab.BUY)) },
                         variant = XButtonVariant.Outline,
@@ -551,8 +601,18 @@ internal fun HomeBuyListSection(
             }
         } else {
             XCard(contentPadding = 6.dp) {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Column(
+                    modifier = Modifier.animateContentSize(animationSpec = tween(220)),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
                     buyPreview.forEach { buy ->
+                        val isCompleting = buy.id in completingBuyIds
+                        val visualChecked = buy.done || isCompleting
+                        val rowAlpha by animateFloatAsState(
+                            targetValue = if (isCompleting) 0.42f else 1f,
+                            animationSpec = tween(190),
+                            label = "buy_row_alpha"
+                        )
                         val (dueLabel, dueVariant) = when (buy.dueType) {
                             BuyDueType.TODAY -> "Today" to XBadgeVariant.Warning
                             BuyDueType.WEEK -> "This week" to XBadgeVariant.Secondary
@@ -563,6 +623,7 @@ internal fun HomeBuyListSection(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .graphicsLayer { alpha = rowAlpha }
                                 .clip(RoundedCornerShape(10.dp))
                                 .background(colors.secondary.copy(alpha = 0.35f))
                                 .clickable {
@@ -572,17 +633,26 @@ internal fun HomeBuyListSection(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             XCheckbox(
-                                checked = buy.done,
+                                checked = visualChecked,
                                 onCheckedChange = {
+                                    if (isCompleting) return@XCheckbox
                                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onToggleBuy(buy)
+                                    completingBuyIds.add(buy.id)
+                                    scope.launch {
+                                        delay(210)
+                                        onToggleBuy(buy)
+                                        completingBuyIds.remove(buy.id)
+                                    }
                                 },
                                 contentDescription = "Mark ${buy.name} bought"
                             )
                             Text(
                                 text = buy.name,
-                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                                color = colors.foreground,
+                                style = MaterialTheme.typography.bodyMedium.copy(
+                                    fontWeight = FontWeight.Medium,
+                                    textDecoration = if (visualChecked) TextDecoration.LineThrough else TextDecoration.None
+                                ),
+                                color = if (visualChecked) colors.mutedForeground else colors.foreground,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f).padding(end = 8.dp)

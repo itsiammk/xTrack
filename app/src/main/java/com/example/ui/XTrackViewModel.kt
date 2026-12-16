@@ -80,7 +80,16 @@ data class AddSheetRequest(
     val editBuyItem: BuyItemEntity? = null,
     val editTodo: TodoEntity? = null,
     val editReminder: ReminderEntity? = null,
+    val editLedgerEntry: LedgerEntryEntity? = null,
     val preselectedPersonId: Long? = null
+)
+
+data class MoneyNavRequest(
+    val subTab: Int = 0,
+    val dayFilter: Long? = null,
+    val typeFilter: String? = null,
+    val rangeIndex: Int? = null,
+    val nonce: Long = System.nanoTime()
 )
 
 sealed interface UiEvent {
@@ -121,6 +130,7 @@ data class XTrackUiState(
     val showExportSheet: Boolean = false,
     val selectedPersonId: Long? = null,
     val moneyFilterAccountId: Long? = null,
+    val moneyNavRequest: MoneyNavRequest? = null,
     val pendingCompleteReminder: ReminderEntity? = null,
     val importGeneration: Int = 0,
     val showAskDataSheet: Boolean = false,
@@ -782,6 +792,8 @@ class XTrackViewModel(application: Application) : AndroidViewModel(application) 
 
     fun saveLedgerEntry(entry: LedgerEntryEntity, sourceInboxId: Long?) {
         viewModelScope.launch {
+            val isEdit = entry.id != 0L
+            val previous = if (isEdit) _uiState.value.ledgerEntries.firstOrNull { it.id == entry.id } else null
             val id = repo.saveLedgerEntry(entry)
             prefsRepo.setDefaultAccountId(entry.accountId)
             if (sourceInboxId != null) {
@@ -790,8 +802,17 @@ class XTrackViewModel(application: Application) : AndroidViewModel(application) 
                 }
             }
             closeAddSheet()
-            emitToast("Ledger entry saved", actionLabel = "Undo") {
-                viewModelScope.launch { repo.deleteLedgerEntry(id) }
+            emitToast(
+                if (isEdit) "Ledger entry updated" else "Ledger entry saved",
+                actionLabel = "Undo"
+            ) {
+                viewModelScope.launch {
+                    if (isEdit && previous != null) {
+                        repo.saveLedgerEntry(previous)
+                    } else {
+                        repo.deleteLedgerEntry(id)
+                    }
+                }
             }
         }
     }
@@ -1092,6 +1113,7 @@ class XTrackViewModel(application: Application) : AndroidViewModel(application) 
 
     fun setThemeMode(mode: ThemeMode) = viewModelScope.launch { prefsRepo.setThemeMode(mode) }
     fun setAppFont(font: com.example.ui.theme.AppFont) = viewModelScope.launch { prefsRepo.setAppFont(font) }
+    fun setAppFontSize(fontSize: com.example.ui.theme.AppFontSize) = viewModelScope.launch { prefsRepo.setAppFontSize(fontSize) }
     fun setAppLockEnabled(enabled: Boolean) = viewModelScope.launch { prefsRepo.setAppLockEnabled(enabled) }
     fun setLockTimeout(timeout: LockTimeout) = viewModelScope.launch { prefsRepo.setLockTimeout(timeout) }
     fun setDefaultReminderTime(time: String) = viewModelScope.launch { prefsRepo.setDefaultReminderTime(time) }
@@ -1312,6 +1334,22 @@ class XTrackViewModel(application: Application) : AndroidViewModel(application) 
     fun openExportSheet(open: Boolean) = _uiState.update { it.copy(showExportSheet = open) }
     fun selectPerson(personId: Long?) = _uiState.update { it.copy(selectedPersonId = personId) }
     fun setMoneyAccountFilter(accountId: Long?) = _uiState.update { it.copy(moneyFilterAccountId = accountId) }
+    fun requestMoneyView(
+        subTab: Int = 0,
+        dayFilter: Long? = null,
+        typeFilter: String? = null,
+        rangeIndex: Int? = null
+    ) = _uiState.update {
+        it.copy(
+            moneyNavRequest = MoneyNavRequest(
+                subTab = subTab,
+                dayFilter = dayFilter,
+                typeFilter = typeFilter,
+                rangeIndex = rangeIndex
+            )
+        )
+    }
+    fun clearMoneyNavRequest() = _uiState.update { it.copy(moneyNavRequest = null) }
 
     // ---- Export & Backup ----
 

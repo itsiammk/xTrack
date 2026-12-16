@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -34,6 +36,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -67,6 +70,7 @@ enum class MoneyRange(val label: String) {
     DAY("Day"), WEEK("Week"), MONTH("Month"), YEAR("Year"), CUSTOM("Custom")
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun MoneyScreen(
     state: XTrackUiState,
@@ -78,7 +82,8 @@ fun MoneyScreen(
     onDuplicateTransaction: (TransactionEntity, List<ExpenseItemEntity>) -> Unit,
     onSetBudget: (Long, Long) -> Unit,
     onSaveAccount: (AccountEntity) -> Unit,
-    onClearExternalAccountFilter: () -> Unit
+    onClearExternalAccountFilter: () -> Unit,
+    onClearMoneyNavRequest: () -> Unit = {}
 ) {
     val colors = XTheme.colors
     val today = state.todayEpochDay
@@ -114,6 +119,20 @@ fun MoneyScreen(
             subTab = 0
             onClearExternalAccountFilter()
         }
+    }
+
+    LaunchedEffect(state.moneyNavRequest) {
+        val req = state.moneyNavRequest ?: return@LaunchedEffect
+        subTab = req.subTab
+        filterDay = req.dayFilter
+        filterType = req.typeFilter
+        filterAccountId = null
+        filterCategoryId = null
+        if (req.dayFilter != null) {
+            rangeIndex = req.rangeIndex ?: MoneyRange.MONTH.ordinal
+            anchorDay = req.dayFilter
+        }
+        onClearMoneyNavRequest()
     }
 
     var lastResetImportGen by rememberSaveable { mutableIntStateOf(state.importGeneration) }
@@ -288,8 +307,8 @@ fun MoneyScreen(
                 .widthIn(max = 960.dp)
                 .align(Alignment.TopCenter)
                 .fillMaxSize(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 104.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+            contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 72.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             // Top header
             item {
@@ -529,13 +548,20 @@ fun MoneyScreen(
                 }
             }
 
-            // Sub-tabs: Transactions | Categories | Accounts
-            item {
-                XSegmentedControl(
-                    options = listOf("Transactions", "Categories", "Accounts"),
-                    selectedIndex = subTab,
-                    onSelect = { subTab = it }
-                )
+            // Pinned Sub-tabs: Transactions | Categories | Accounts
+            stickyHeader(key = "money_sub_tabs") {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(if (colors.isGlass) Color(0xD9081428) else colors.background)
+                        .padding(vertical = 4.dp)
+                ) {
+                    XSegmentedControl(
+                        options = listOf("Transactions", "Categories", "Accounts"),
+                        selectedIndex = subTab,
+                        onSelect = { subTab = it }
+                    )
+                }
             }
 
             when (subTab) {
@@ -558,7 +584,10 @@ fun MoneyScreen(
                     groupedTx = groupedTx,
                     categoriesById = categoriesById,
                     accountsById = accountsById,
+                    itemsByTxId = itemsByTxId,
                     onSelectTransaction = { detailTx = it },
+                    onDeleteTransaction = { onDeleteTransaction(it.id) },
+                    onDuplicateTransaction = onDuplicateTransaction,
                     onOpenAdd = onOpenAdd
                 )
 

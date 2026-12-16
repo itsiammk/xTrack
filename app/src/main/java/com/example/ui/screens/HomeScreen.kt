@@ -11,11 +11,13 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
@@ -27,7 +29,6 @@ import androidx.compose.material.icons.outlined.ArrowDownward
 import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.CheckBox
-import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.Inbox
 import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.Search
@@ -35,23 +36,28 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.R
 import com.example.ai.RuleParser
 import com.example.data.local.AccountType
 import com.example.data.local.BuyDueType
@@ -59,12 +65,14 @@ import com.example.data.local.BuyItemEntity
 import com.example.data.local.ReminderEntity
 import com.example.data.local.TodoEntity
 import com.example.data.local.TransactionType
+import com.example.data.prefs.AiModelTier
 import com.example.domain.util.CreditCardCycleUtils
 import com.example.domain.util.DateUtils
 import com.example.domain.util.MoneyUtils
 import com.example.rewards.ExpiringRewardSummary
 import com.example.ui.AddSheetRequest
 import com.example.ui.XTrackUiState
+import com.example.ui.components.TrendSparkline
 import com.example.ui.components.XBadge
 import com.example.ui.components.XBadgeVariant
 import com.example.ui.components.XCard
@@ -87,16 +95,18 @@ fun HomeScreen(
     onViewAllBuy: () -> Unit,
     onViewAllPlan: () -> Unit = onViewAllBuy,
     onOpenMoney: () -> Unit = {},
+    onOpenMoneyDrilldown: (subTab: Int, dayFilter: Long?, typeFilter: String?) -> Unit = { _, _, _ -> onOpenMoney() },
     onToast: (String) -> Unit,
     expiringRewards: List<ExpiringRewardSummary> = emptyList(),
     onOpenRewards: () -> Unit = {}
 ) {
     val today = state.todayEpochDay
 
-    // Derived Today metrics in a single pass
-    val (spentToday, receivedToday) = remember(state.transactions, today) {
+    val (spentToday, receivedToday, last7DaysSpend) = remember(state.transactions, today) {
         var spent = 0L
         var received = 0L
+        val windowStart = today - 6L
+        val dailySums = LongArray(7)
         state.transactions.forEach { tx ->
             if (tx.dateEpochDay == today) {
                 when (tx.type) {
@@ -104,12 +114,24 @@ fun HomeScreen(
                     TransactionType.INCOME -> received += tx.amountPaise
                 }
             }
+            if (tx.type == TransactionType.EXPENSE && tx.dateEpochDay in windowStart..today) {
+                val idx = (tx.dateEpochDay - windowStart).toInt().coerceIn(0, 6)
+                dailySums[idx] += tx.amountPaise
+            }
         }
-        spent to received
+        Triple(spent, received, dailySums.toList())
     }
     val accountsTotal = remember(state.activeAccounts, state.accountBalances) {
         state.activeAccounts.filter { it.type != AccountType.CREDIT_CARD }
             .sumOf { state.accountBalances[it.id] ?: 0L }
+    }
+
+    val activeModelLabel = remember(state.prefs.aiModelTier, state.prefs.customAiModelId) {
+        if (state.prefs.aiModelTier == AiModelTier.CUSTOM && state.prefs.customAiModelId.isNotBlank()) {
+            state.prefs.customAiModelId
+        } else {
+            state.prefs.aiModelTier.primaryModelId ?: state.prefs.aiModelTier.label
+        }
     }
 
     // Due soon: overdue + today + tomorrow reminders and todos
@@ -150,8 +172,8 @@ fun HomeScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .widthIn(max = 840.dp),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 104.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+            contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 72.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             item {
                 HomeHeaderRow(
@@ -165,7 +187,12 @@ fun HomeScreen(
             item {
                 HomeVoiceComposerCard(
                     onSubmitComposer = onSubmitComposer,
-                    onToast = onToast
+                    onToast = onToast,
+                    isParsingInForeground = state.isParsingInForeground,
+                    waitingInboxCount = state.waitingInboxCount,
+                    isOnline = state.isOnline,
+                    activeModelLabel = activeModelLabel,
+                    onOpenInbox = onOpenInbox
                 )
             }
 
@@ -181,7 +208,11 @@ fun HomeScreen(
                     isLoading = state.isLoading,
                     spentToday = spentToday,
                     receivedToday = receivedToday,
-                    accountsTotal = accountsTotal
+                    accountsTotal = accountsTotal,
+                    last7DaysSpend = last7DaysSpend,
+                    onTapSpent = { onOpenMoneyDrilldown(0, today, TransactionType.EXPENSE) },
+                    onTapReceived = { onOpenMoneyDrilldown(0, today, TransactionType.INCOME) },
+                    onTapAccounts = { onOpenMoneyDrilldown(2, null, null) }
                 )
             }
 
@@ -225,29 +256,29 @@ private fun HomeHeaderRow(
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         Row(
             modifier = Modifier.weight(1f),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(11.dp)
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Box(
                 modifier = Modifier
-                    .size(38.dp)
-                    .clip(RoundedCornerShape(11.dp))
+                    .size(34.dp)
+                    .clip(RoundedCornerShape(10.dp))
                     .background(
                         Brush.linearGradient(
                             colors = listOf(colors.primary, colors.primary.copy(alpha = 0.72f))
                         )
                     )
-                    .border(1.dp, colors.foreground.copy(alpha = 0.16f), RoundedCornerShape(11.dp)),
+                    .border(1.dp, colors.foreground.copy(alpha = 0.16f), RoundedCornerShape(10.dp)),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
                     text = "x",
                     style = MaterialTheme.typography.titleLarge.copy(
-                        fontSize = 21.sp,
+                        fontSize = 19.sp,
                         fontWeight = FontWeight.Black,
                         letterSpacing = (-1).sp
                     ),
@@ -264,12 +295,12 @@ private fun HomeHeaderRow(
                             append("Track")
                         }
                     },
-                    style = MaterialTheme.typography.titleLarge.copy(fontSize = 22.sp),
+                    style = MaterialTheme.typography.titleLarge.copy(fontSize = 20.sp),
                     modifier = Modifier.testTag("home_brand_wordmark")
                 )
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
                     Box(
                         modifier = Modifier
@@ -277,65 +308,77 @@ private fun HomeHeaderRow(
                             .clip(CircleShape)
                             .background(if (state.isOnline) colors.success else colors.warning)
                     )
+                    val dateLabel = DateUtils.formatHeaderDate(today)
                     Text(
-                        text = DateUtils.formatHeaderDate(today),
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium, letterSpacing = 0.2.sp),
-                        color = colors.mutedForeground
+                        text = if (state.isOnline) dateLabel else "$dateLabel · Offline",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium, letterSpacing = 0.2.sp),
+                        color = if (state.isOnline) colors.mutedForeground else colors.warning,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
         }
-        if (!state.isOnline) {
-            XBadge(
-                text = stringResource(R.string.offline_badge),
-                variant = XBadgeVariant.Warning,
-                leadingIcon = Icons.Outlined.CloudOff
-            )
-        }
         Box(
             modifier = Modifier
                 .size(48.dp)
-                .clip(RoundedCornerShape(8.dp))
-                .border(1.dp, colors.border, RoundedCornerShape(8.dp))
+                .clip(RoundedCornerShape(10.dp))
                 .clickable(onClick = onOpenSearch)
                 .testTag("home_search_button"),
             contentAlignment = Alignment.Center
         ) {
-            Icon(
-                imageVector = Icons.Outlined.Search,
-                contentDescription = "Search xTrack",
-                tint = colors.foreground,
-                modifier = Modifier.size(20.dp)
-            )
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(colors.inputBackground)
+                    .border(1.dp, colors.border, RoundedCornerShape(10.dp)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Search,
+                    contentDescription = "Search xTrack",
+                    tint = colors.foreground,
+                    modifier = Modifier.size(19.dp)
+                )
+            }
         }
         Box(
             modifier = Modifier
                 .size(48.dp)
-                .clip(RoundedCornerShape(8.dp))
-                .border(1.dp, colors.border, RoundedCornerShape(8.dp))
+                .clip(RoundedCornerShape(10.dp))
                 .clickable(onClick = onOpenInbox)
                 .testTag("inbox_button"),
             contentAlignment = Alignment.Center
         ) {
-            if (state.isParsingInForeground) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(18.dp),
-                    strokeWidth = 2.dp,
-                    color = colors.foreground
-                )
-            } else {
-                Icon(
-                    imageVector = Icons.Outlined.Inbox,
-                    contentDescription = "Open Inbox",
-                    tint = colors.foreground,
-                    modifier = Modifier.size(20.dp)
-                )
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(colors.inputBackground)
+                    .border(1.dp, colors.border, RoundedCornerShape(10.dp)),
+                contentAlignment = Alignment.Center
+            ) {
+                if (state.isParsingInForeground) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(17.dp),
+                        strokeWidth = 2.dp,
+                        color = colors.foreground
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Outlined.Inbox,
+                        contentDescription = "Open Inbox",
+                        tint = colors.foreground,
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
             }
             if (state.pendingInboxCount > 0) {
                 Box(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
-                        .padding(4.dp)
+                        .padding(2.dp)
                         .clip(CircleShape)
                         .background(colors.primary)
                         .padding(horizontal = 5.dp, vertical = 1.dp)
@@ -356,18 +399,61 @@ private fun HomeQuickChipsRow(
     onOpenAskAi: () -> Unit,
     onOpenAdd: (AddSheetRequest) -> Unit
 ) {
+    val colors = XTheme.colors
+    val scrollState = rememberScrollState()
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
+            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+            .drawWithContent {
+                drawContent()
+                if (scrollState.canScrollForward) {
+                    val fadePx = 28.dp.toPx()
+                    drawRect(
+                        brush = Brush.horizontalGradient(
+                            colors = listOf(Color.Black, Color.Transparent),
+                            startX = (size.width - fadePx).coerceAtLeast(0f),
+                            endX = size.width
+                        ),
+                        blendMode = BlendMode.DstIn
+                    )
+                }
+            }
+            .horizontalScroll(scrollState),
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        XChip(
-            label = "Ask AI",
-            leadingIcon = Icons.Outlined.AutoAwesome,
-            onClick = onOpenAskAi,
-            modifier = Modifier.testTag("quick_chip_ask_ai")
-        )
+        Box(
+            modifier = Modifier
+                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .clickable(role = Role.Button, onClick = onOpenAskAi)
+                .testTag("quick_chip_ask_ai"),
+            contentAlignment = Alignment.Center
+        ) {
+            Row(
+                modifier = Modifier
+                    .defaultMinSize(minHeight = 36.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(colors.primary.copy(alpha = 0.14f))
+                    .border(1.dp, colors.primary.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+                    .padding(horizontal = 11.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.AutoAwesome,
+                    contentDescription = null,
+                    tint = colors.primary,
+                    modifier = Modifier.size(15.dp)
+                )
+                Text(
+                    text = "Ask AI",
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = colors.primary,
+                    maxLines = 1
+                )
+            }
+        }
         XChip(
             label = "Expense",
             leadingIcon = Icons.Outlined.ArrowUpward,
@@ -406,73 +492,141 @@ private fun HomeTodaySummaryCard(
     isLoading: Boolean,
     spentToday: Long,
     receivedToday: Long,
-    accountsTotal: Long
+    accountsTotal: Long,
+    last7DaysSpend: List<Long>,
+    onTapSpent: () -> Unit,
+    onTapReceived: () -> Unit,
+    onTapAccounts: () -> Unit
 ) {
     val colors = XTheme.colors
-    val fontScale = LocalDensity.current.fontScale
 
     if (isLoading) {
-        XCard {
+        XCard(contentPadding = 12.dp) {
             XSkeleton(Modifier.fillMaxWidth(0.4f), height = 14.dp)
-            Spacer(Modifier.height(12.dp))
-            XSkeleton(Modifier.fillMaxWidth(), height = 36.dp)
+            Spacer(Modifier.height(10.dp))
+            XSkeleton(Modifier.fillMaxWidth(), height = 42.dp)
         }
     } else {
-        XCard {
-            Text(
-                text = "Today",
-                style = MaterialTheme.typography.titleMedium,
-                color = colors.foreground
-            )
-            Spacer(Modifier.height(12.dp))
-            if (fontScale > 1.3f) {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        TodayMetricCell(
-                            label = "Spent",
-                            value = if (spentToday > 0L) MoneyUtils.formatExpense(spentToday) else "₹0",
-                            valueColor = colors.foreground,
-                            modifier = Modifier.weight(1f)
-                        )
-                        TodayMetricCell(
-                            label = "Received",
-                            value = if (receivedToday > 0L) MoneyUtils.formatIncome(receivedToday) else "₹0",
-                            valueColor = if (receivedToday > 0L) colors.success else colors.foreground,
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                    TodayMetricCell(
-                        label = "Accounts",
-                        value = MoneyUtils.formatInr(accountsTotal),
-                        valueColor = colors.foreground,
-                        modifier = Modifier.fillMaxWidth()
-                    )
+        val avg7d = remember(last7DaysSpend) {
+            val activeDays = last7DaysSpend.dropLast(1).filter { it > 0L }
+            if (activeDays.isNotEmpty()) activeDays.average().toLong() else 0L
+        }
+        val paceText = remember(spentToday, avg7d) {
+            when {
+                avg7d <= 0L -> "7-day pulse"
+                spentToday == 0L -> "Avg ${MoneyUtils.formatInr(avg7d)}/d"
+                spentToday <= avg7d -> {
+                    val pct = (((avg7d - spentToday) * 100L) / avg7d).coerceAtLeast(1L)
+                    "$pct% under avg"
                 }
-            } else {
+                else -> {
+                    val pct = (((spentToday - avg7d) * 100L) / avg7d).coerceAtLeast(1L)
+                    "$pct% over avg"
+                }
+            }
+        }
+        val paceVariant = when {
+            avg7d <= 0L || spentToday == 0L -> XBadgeVariant.Secondary
+            spentToday <= avg7d -> XBadgeVariant.Success
+            else -> XBadgeVariant.Warning
+        }
+
+        XCard(contentPadding = 0.dp) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(
+                        Brush.linearGradient(
+                            colors = listOf(
+                                colors.primary.copy(alpha = if (colors.isDark) 0.14f else 0.06f),
+                                Color.Transparent
+                            )
+                        )
+                    )
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                // Hero top row: Spent today + 7d sparkline & pace badge
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .minimumInteractiveComponentSize()
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable(role = Role.Button, onClick = onTapSpent)
+                            .padding(end = 8.dp)
+                            .testTag("home_today_spent_cell"),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = "Spent today",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                            color = colors.mutedForeground
+                        )
+                        Text(
+                            text = if (spentToday > 0L) MoneyUtils.formatExpense(spentToday) else "₹0",
+                            style = MaterialTheme.typography.displaySmall.merge(TabularNumberStyle),
+                            color = colors.foreground,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    Column(
+                        horizontalAlignment = Alignment.End,
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        XBadge(text = paceText, variant = paceVariant)
+                        if (last7DaysSpend.any { it > 0L }) {
+                            TrendSparkline(
+                                values = last7DaysSpend,
+                                lineColor = colors.primary,
+                                modifier = Modifier
+                                    .width(88.dp)
+                                    .height(24.dp)
+                            )
+                        }
+                    }
+                }
+
+                // Compact Bento bottom strip: Received | Accounts Balance
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(colors.secondary.copy(alpha = 0.45f))
+                        .border(1.dp, colors.border.copy(alpha = 0.7f), RoundedCornerShape(10.dp)),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     TodayMetricCell(
-                        label = "Spent",
-                        value = if (spentToday > 0L) MoneyUtils.formatExpense(spentToday) else "₹0",
-                        valueColor = colors.foreground,
-                        modifier = Modifier.weight(1f)
-                    )
-                    TodayMetricCell(
-                        label = "Received",
+                        label = "Received today",
                         value = if (receivedToday > 0L) MoneyUtils.formatIncome(receivedToday) else "₹0",
                         valueColor = if (receivedToday > 0L) colors.success else colors.foreground,
-                        modifier = Modifier.weight(1f)
+                        valueStyle = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold).merge(TabularNumberStyle),
+                        onClick = onTapReceived,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("home_today_received_cell")
+                    )
+                    Box(
+                        modifier = Modifier
+                            .width(1.dp)
+                            .height(28.dp)
+                            .background(colors.border)
                     )
                     TodayMetricCell(
-                        label = "Accounts",
+                        label = "Accounts balance",
                         value = MoneyUtils.formatInr(accountsTotal),
                         valueColor = colors.foreground,
-                        modifier = Modifier.weight(1f)
+                        valueStyle = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold).merge(TabularNumberStyle),
+                        onClick = onTapAccounts,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("home_today_accounts_cell")
                     )
                 }
             }
@@ -484,24 +638,34 @@ private fun HomeTodaySummaryCard(
 private fun TodayMetricCell(
     label: String,
     value: String,
-    valueColor: androidx.compose.ui.graphics.Color,
+    valueColor: Color,
+    valueStyle: TextStyle,
+    onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Column(modifier = modifier) {
+    val colors = XTheme.colors
+    Column(
+        modifier = modifier
+            .defaultMinSize(minHeight = 48.dp)
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 7.dp),
+        verticalArrangement = Arrangement.Center
+    ) {
         Text(
             text = label,
-            style = MaterialTheme.typography.bodySmall,
-            color = XTheme.colors.mutedForeground,
+            style = MaterialTheme.typography.labelSmall,
+            color = colors.mutedForeground,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
-        Spacer(Modifier.height(2.dp))
+        Spacer(Modifier.height(1.dp))
         Text(
             text = value,
-            style = MaterialTheme.typography.titleMedium.merge(TabularNumberStyle),
+            style = valueStyle,
             color = valueColor,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
     }
 }
+

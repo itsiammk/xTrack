@@ -162,7 +162,12 @@ class XTrackRepository(val db: XTrackDatabase) {
         }
     }
 
-    suspend fun saveLedgerEntry(entry: LedgerEntryEntity): Long = db.ledgerEntryDao().insert(entry)
+    suspend fun saveLedgerEntry(entry: LedgerEntryEntity): Long {
+        return if (entry.id == 0L) db.ledgerEntryDao().insert(entry) else {
+            db.ledgerEntryDao().update(entry)
+            entry.id
+        }
+    }
     suspend fun deleteLedgerEntry(id: Long) = db.ledgerEntryDao().deleteById(id)
 
     suspend fun saveBuyItem(item: BuyItemEntity): Long {

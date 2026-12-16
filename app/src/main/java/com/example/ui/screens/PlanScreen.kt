@@ -42,6 +42,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SwipeToDismissBox
 import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -50,6 +51,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -127,8 +129,14 @@ fun PlanScreen(
 
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
-    var collapsedAccounts by remember { mutableStateOf(emptySet<Long>()) }
-    var collapsedCards by remember { mutableStateOf(emptySet<Long>()) }
+    val longSetSaver = remember {
+        listSaver<Set<Long>, Long>(
+            save = { it.toList() },
+            restore = { it.toSet() }
+        )
+    }
+    var collapsedAccounts by rememberSaveable(stateSaver = longSetSaver) { mutableStateOf(emptySet()) }
+    var collapsedCards by rememberSaveable(stateSaver = longSetSaver) { mutableStateOf(emptySet()) }
 
     val effectiveQuery = if (searchOpen) searchQuery.trim() else ""
     val queryLower = effectiveQuery.lowercase()
@@ -143,8 +151,8 @@ fun PlanScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .widthIn(max = 840.dp),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 104.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 72.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
         item(key = "plan_header") {
             Row(
@@ -210,10 +218,19 @@ fun PlanScreen(
         }
 
         item(key = "plan_tabs") {
+            val buyPending = state.buyItems.count { !it.done }
+            val todoPending = state.todos.count { !it.done }
+            val remPending = state.reminders.count { !it.done }
             XSegmentedControl(
-                options = listOf("Buy", "To-do", "Reminders", "Rewards"),
+                options = listOf(
+                    if (buyPending > 0) "Buy ($buyPending)" else "Buy",
+                    if (todoPending > 0) "To-do ($todoPending)" else "To-do",
+                    if (remPending > 0) "Reminders ($remPending)" else "Reminders",
+                    "Rewards"
+                ),
                 selectedIndex = selectedTab,
-                onSelect = { selectedTab = it; doneExpanded = false }
+                onSelect = { selectedTab = it; doneExpanded = false },
+                scrollable = true
             )
         }
 
@@ -243,20 +260,27 @@ fun PlanScreen(
                             trailingContent = {
                                 Box(
                                     modifier = Modifier
-                                        .defaultMinSize(minWidth = 48.dp, minHeight = 36.dp)
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .background(colors.secondary)
-                                        .border(1.dp, colors.border, RoundedCornerShape(6.dp))
+                                        .minimumInteractiveComponentSize()
+                                        .clip(RoundedCornerShape(8.dp))
                                         .clickable { quickBuyWindowIdx = (quickBuyWindowIdx + 1) % 3 }
-                                        .padding(horizontal = 10.dp, vertical = 6.dp)
                                         .testTag("plan_buy_quick_window_toggle"),
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    Text(
-                                        text = windowLabels[quickBuyWindowIdx],
-                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-                                        color = colors.foreground
-                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .defaultMinSize(minWidth = 48.dp, minHeight = 36.dp)
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(colors.secondary)
+                                            .border(1.dp, colors.border, RoundedCornerShape(6.dp))
+                                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = windowLabels[quickBuyWindowIdx],
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                            color = colors.foreground
+                                        )
+                                    }
                                 }
                             },
                             modifier = Modifier.weight(1f).testTag("plan_buy_quick_add_input")
@@ -359,24 +383,31 @@ fun PlanScreen(
                             trailingContent = {
                                 Box(
                                     modifier = Modifier
-                                        .defaultMinSize(minWidth = 48.dp, minHeight = 36.dp)
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .background(if (quickTodoToday) colors.primary.copy(alpha = 0.14f) else colors.secondary)
-                                        .border(
-                                            1.dp,
-                                            if (quickTodoToday) colors.primary.copy(alpha = 0.4f) else colors.border,
-                                            RoundedCornerShape(6.dp)
-                                        )
+                                        .minimumInteractiveComponentSize()
+                                        .clip(RoundedCornerShape(8.dp))
                                         .clickable { quickTodoToday = !quickTodoToday }
-                                        .padding(horizontal = 10.dp, vertical = 6.dp)
                                         .testTag("plan_todo_quick_today_toggle"),
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    Text(
-                                        text = if (quickTodoToday) "Today" else "No date",
-                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-                                        color = if (quickTodoToday) colors.primary else colors.mutedForeground
-                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .defaultMinSize(minWidth = 48.dp, minHeight = 36.dp)
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(if (quickTodoToday) colors.primary.copy(alpha = 0.14f) else colors.secondary)
+                                            .border(
+                                                1.dp,
+                                                if (quickTodoToday) colors.primary.copy(alpha = 0.4f) else colors.border,
+                                                RoundedCornerShape(6.dp)
+                                            )
+                                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = if (quickTodoToday) "Today" else "No date",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                            color = if (quickTodoToday) colors.primary else colors.mutedForeground
+                                        )
+                                    }
                                 }
                             },
                             modifier = Modifier.weight(1f).testTag("plan_todo_quick_add_input")
@@ -661,7 +692,8 @@ private fun PlanSwipeRow(
                 onDelete()
                 true
             } else false
-        }
+        },
+        positionalThreshold = { totalDistance -> totalDistance * 0.45f }
     )
 
     SwipeToDismissBox(

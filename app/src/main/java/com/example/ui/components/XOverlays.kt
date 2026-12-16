@@ -1,26 +1,38 @@
 package com.example.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -28,10 +40,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
@@ -52,6 +63,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TimeInput
 import androidx.compose.material3.TimePicker
 import androidx.compose.material3.TimePickerDefaults
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
@@ -61,20 +73,29 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.domain.util.DateUtils
 import com.example.ui.theme.XTheme
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -88,7 +109,13 @@ fun XSheet(
     content: @Composable ColumnScope.() -> Unit
 ) {
     val colors = XTheme.colors
-    val shape = RoundedCornerShape(16.dp)
+    val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
+    val dismissThresholdPx = with(density) { 110.dp.toPx() }
+    val dragOffsetY = remember { Animatable(0f) }
+    var visible by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { visible = true }
+
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(
@@ -96,10 +123,10 @@ fun XSheet(
             decorFitsSystemWindows = false
         )
     ) {
-        Box(
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.52f))
+                .background(Color.Black.copy(alpha = 0.54f))
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -108,75 +135,139 @@ fun XSheet(
                 .statusBarsPadding()
                 .navigationBarsPadding()
                 .imePadding()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            contentAlignment = Alignment.TopCenter
+                .padding(horizontal = 8.dp, vertical = 8.dp)
         ) {
-            Surface(
-                modifier = modifier
-                    .fillMaxWidth()
-                    .widthIn(max = 560.dp)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = {}
-                    ),
-                shape = shape,
-                color = colors.sheetBackground,
-                contentColor = colors.foreground,
-                tonalElevation = 4.dp,
-                shadowElevation = 10.dp
+            val isWide = maxWidth >= 600.dp
+            val shape = if (isWide) RoundedCornerShape(20.dp)
+            else RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp, bottomStart = 16.dp, bottomEnd = 16.dp)
+
+            AnimatedVisibility(
+                visible = visible,
+                enter = fadeIn(tween(180)) + slideInVertically(
+                    animationSpec = spring(dampingRatio = 0.86f, stiffness = 420f),
+                    initialOffsetY = { it / 5 }
+                ),
+                exit = fadeOut(tween(140)) + slideOutVertically { it / 5 },
+                modifier = Modifier.align(if (isWide) Alignment.Center else Alignment.BottomCenter)
             ) {
-                Column(
-                    modifier = Modifier
+                Surface(
+                    modifier = modifier
                         .fillMaxWidth()
-                        .then(
-                            if (colors.cardBorderBrush != null) Modifier.border(1.dp, colors.cardBorderBrush, shape)
-                            else Modifier.border(1.dp, colors.border, shape)
+                        .widthIn(max = 560.dp)
+                        .offset { IntOffset(0, dragOffsetY.value.roundToInt()) }
+                        .draggable(
+                            orientation = Orientation.Vertical,
+                            state = rememberDraggableState { delta ->
+                                val next = (dragOffsetY.value + delta).coerceAtLeast(0f)
+                                scope.launch { dragOffsetY.snapTo(next) }
+                            },
+                            onDragStopped = { velocity ->
+                                if (dragOffsetY.value > dismissThresholdPx || velocity > 900f) {
+                                    onDismiss()
+                                } else {
+                                    scope.launch {
+                                        dragOffsetY.animateTo(0f, spring(dampingRatio = 0.78f, stiffness = 450f))
+                                    }
+                                }
+                            }
                         )
-                        .padding(horizontal = 16.dp, vertical = 14.dp)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = {}
+                        ),
+                    shape = shape,
+                    color = colors.sheetBackground,
+                    contentColor = colors.foreground,
+                    tonalElevation = 4.dp,
+                    shadowElevation = 12.dp
                 ) {
-                    Row(
+                    val sheenMod = if (colors.isGlass) {
+                        Modifier.drawWithContent {
+                            drawRect(
+                                brush = Brush.verticalGradient(
+                                    colors = listOf(Color(0x26FFFFFF), Color.Transparent),
+                                    startY = 0f,
+                                    endY = size.height * 0.25f
+                                )
+                            )
+                            drawContent()
+                        }
+                    } else Modifier
+
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(bottom = if (!subtitle.isNullOrBlank()) 8.dp else 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            .then(sheenMod)
+                            .then(
+                                if (colors.cardBorderBrush != null) Modifier.border(1.dp, colors.cardBorderBrush, shape)
+                                else Modifier.border(1.dp, colors.border, shape)
+                            )
+                            .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 14.dp)
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            if (!title.isNullOrBlank()) {
-                                Text(
-                                    text = title,
-                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                                    color = colors.foreground
-                                )
-                            }
-                            if (!subtitle.isNullOrBlank()) {
-                                Spacer(Modifier.height(2.dp))
-                                Text(
-                                    text = subtitle,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = colors.mutedForeground
-                                )
-                            }
-                        }
-                        IconButton(
-                            onClick = onDismiss,
+                        Box(
                             modifier = Modifier
-                                .size(40.dp)
-                                .clip(CircleShape)
-                                .background(colors.muted)
-                                .border(1.dp, colors.border, CircleShape)
-                                .testTag("popup_close_button")
+                                .fillMaxWidth()
+                                .padding(bottom = 6.dp),
+                            contentAlignment = Alignment.Center
                         ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Close,
-                                contentDescription = "Close popup",
-                                tint = colors.foreground,
-                                modifier = Modifier.size(20.dp)
+                            Box(
+                                modifier = Modifier
+                                    .width(36.dp)
+                                    .height(4.dp)
+                                    .clip(CircleShape)
+                                    .background(colors.mutedForeground.copy(alpha = 0.35f))
                             )
                         }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = if (!subtitle.isNullOrBlank()) 8.dp else 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                if (!title.isNullOrBlank()) {
+                                    Text(
+                                        text = title,
+                                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        color = colors.foreground
+                                    )
+                                }
+                                if (!subtitle.isNullOrBlank()) {
+                                    Spacer(Modifier.height(2.dp))
+                                    Text(
+                                        text = subtitle,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.mutedForeground
+                                    )
+                                }
+                            }
+                            IconButton(
+                                onClick = onDismiss,
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("popup_close_button")
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .clip(CircleShape)
+                                        .background(colors.muted)
+                                        .border(1.dp, colors.border, CircleShape),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Close,
+                                        contentDescription = "Close popup",
+                                        tint = colors.foreground,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        }
+                        content()
                     }
-                    content()
                 }
             }
         }
@@ -194,7 +285,10 @@ fun XDialog(
     destructive: Boolean = false
 ) {
     val colors = XTheme.colors
-    val shape = RoundedCornerShape(16.dp)
+    val shape = RoundedCornerShape(18.dp)
+    var visible by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { visible = true }
+
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(
@@ -205,86 +299,99 @@ fun XDialog(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.52f))
+                .background(Color.Black.copy(alpha = 0.54f))
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
                     onClick = onDismiss
                 )
                 .statusBarsPadding()
+                .navigationBarsPadding()
                 .imePadding()
                 .padding(horizontal = 16.dp, vertical = 14.dp),
-            contentAlignment = Alignment.TopCenter
+            contentAlignment = Alignment.Center
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .widthIn(max = 460.dp)
-                    .clip(shape)
-                    .background(colors.sheetBackground)
-                    .then(
-                        if (colors.cardBorderBrush != null) Modifier.border(1.dp, colors.cardBorderBrush, shape)
-                        else Modifier.border(1.dp, colors.border, shape)
-                    )
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = {}
-                    )
-                    .padding(18.dp)
+            AnimatedVisibility(
+                visible = visible,
+                enter = fadeIn(tween(170)) + scaleIn(initialScale = 0.94f, animationSpec = tween(180)),
+                exit = fadeOut(tween(130)) + scaleOut(targetScale = 0.94f)
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text(
-                        text = title,
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                        color = colors.foreground,
-                        modifier = Modifier.weight(1f)
-                    )
-                    IconButton(
-                        onClick = onDismiss,
-                        modifier = Modifier
-                            .size(38.dp)
-                            .clip(CircleShape)
-                            .background(colors.muted)
-                            .border(1.dp, colors.border, CircleShape)
-                            .testTag("dialog_close_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Close,
-                            contentDescription = "Close dialog",
-                            tint = colors.foreground,
-                            modifier = Modifier.size(18.dp)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .widthIn(max = 460.dp)
+                        .clip(shape)
+                        .background(colors.sheetBackground)
+                        .then(
+                            if (colors.cardBorderBrush != null) Modifier.border(1.dp, colors.cardBorderBrush, shape)
+                            else Modifier.border(1.dp, colors.border, shape)
                         )
-                    }
-                }
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    text = description,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = colors.mutedForeground
-                )
-                Spacer(Modifier.height(18.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = {}
+                        )
+                        .padding(18.dp)
                 ) {
-                    XButton(
-                        onClick = onDismiss,
-                        variant = XButtonVariant.Outline,
-                        size = XButtonSize.Sm
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Text(dismissLabel)
+                        Text(
+                            text = title,
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.foreground,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(
+                            onClick = onDismiss,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("dialog_close_button")
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                                    .background(colors.muted)
+                                    .border(1.dp, colors.border, CircleShape),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Close,
+                                    contentDescription = "Close dialog",
+                                    tint = colors.foreground,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
                     }
-                    XButton(
-                        onClick = onConfirm,
-                        variant = if (destructive) XButtonVariant.Destructive else XButtonVariant.Default,
-                        size = XButtonSize.Sm
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = description,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.mutedForeground
+                    )
+                    Spacer(Modifier.height(18.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)
                     ) {
-                        Text(confirmLabel)
+                        XButton(
+                            onClick = onDismiss,
+                            variant = XButtonVariant.Outline,
+                            size = XButtonSize.Sm
+                        ) {
+                            Text(dismissLabel)
+                        }
+                        XButton(
+                            onClick = onConfirm,
+                            variant = if (destructive) XButtonVariant.Destructive else XButtonVariant.Default,
+                            size = XButtonSize.Sm
+                        ) {
+                            Text(confirmLabel)
+                        }
                     }
                 }
             }
@@ -349,55 +456,86 @@ fun XToastHost(
     ) {
         if (msg != null) {
             val shape = RoundedCornerShape(12.dp)
+            val scope = rememberCoroutineScope()
+            val swipeX = remember(msg.id) { Animatable(0f) }
+            val dismissDistPx = with(LocalDensity.current) { 90.dp.toPx() }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp)
+                    .offset { IntOffset(swipeX.value.roundToInt(), 0) }
+                    .alpha((1f - abs(swipeX.value) / (dismissDistPx * 2f)).coerceIn(0.25f, 1f))
+                    .draggable(
+                        orientation = Orientation.Horizontal,
+                        state = rememberDraggableState { delta ->
+                            scope.launch { swipeX.snapTo(swipeX.value + delta) }
+                        },
+                        onDragStopped = { velocity ->
+                            if (abs(swipeX.value) > dismissDistPx || abs(velocity) > 700f) {
+                                toastState.dismiss()
+                            } else {
+                                scope.launch { swipeX.animateTo(0f, spring()) }
+                            }
+                        }
+                    )
                     .clip(shape)
                     .background(colors.foreground)
                     .border(1.dp, colors.border.copy(alpha = 0.28f), shape)
-                    .padding(start = 14.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+                    .padding(start = 14.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 Text(
                     text = msg.message,
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.background,
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.weight(1f).padding(vertical = 6.dp)
                 )
                 if (msg.actionLabel != null && msg.onAction != null) {
-                    Text(
-                        text = msg.actionLabel,
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                        color = colors.background,
+                    Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(colors.background.copy(alpha = 0.16f))
+                            .minimumInteractiveComponentSize()
+                            .clip(RoundedCornerShape(8.dp))
                             .clickable {
                                 val act = msg.onAction
                                 toastState.dismiss()
                                 act()
                             }
-                            .padding(horizontal = 10.dp, vertical = 6.dp)
-                            .testTag("toast_action_button")
-                    )
+                            .padding(horizontal = 4.dp, vertical = 4.dp)
+                            .testTag("toast_action_button"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = msg.actionLabel,
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.background,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(colors.background.copy(alpha = 0.16f))
+                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                        )
+                    }
                 }
-                Box(
+                IconButton(
+                    onClick = { toastState.dismiss() },
                     modifier = Modifier
-                        .size(34.dp)
-                        .clip(CircleShape)
-                        .background(colors.background.copy(alpha = 0.14f))
-                        .clickable { toastState.dismiss() }
-                        .testTag("toast_close_button"),
-                    contentAlignment = Alignment.Center
+                        .size(48.dp)
+                        .testTag("toast_close_button")
                 ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Close,
-                        contentDescription = "Close notification",
-                        tint = colors.background,
-                        modifier = Modifier.size(16.dp)
-                    )
+                    Box(
+                        modifier = Modifier
+                            .size(30.dp)
+                            .clip(CircleShape)
+                            .background(colors.background.copy(alpha = 0.14f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Close,
+                            contentDescription = "Close notification",
+                            tint = colors.background,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
                 }
             }
         }
@@ -656,7 +794,8 @@ fun XDatePickerSheet(
                             Box(
                                 modifier = Modifier
                                     .weight(1f)
-                                    .height(40.dp)
+                                    .minimumInteractiveComponentSize()
+                                    .height(48.dp)
                                     .clip(RoundedCornerShape(8.dp))
                                     .background(if (isSelected) colors.primary else Color.Transparent)
                                     .then(
@@ -678,7 +817,7 @@ fun XDatePickerSheet(
                                 )
                             }
                         } else {
-                            Spacer(modifier = Modifier.weight(1f).height(40.dp))
+                            Spacer(modifier = Modifier.weight(1f).height(48.dp))
                         }
                     }
                 }

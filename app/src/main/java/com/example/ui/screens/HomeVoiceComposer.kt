@@ -13,35 +13,63 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Send
+import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.Stop
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
@@ -54,10 +82,21 @@ import com.example.ui.components.XSeparator
 import com.example.ui.components.XTextarea
 import com.example.ui.theme.XTheme
 
+private val sampleComposerPrompts = listOf(
+    "Tea 20 cash",
+    "Paid 500 to Aman",
+    "Rent reminder 5th"
+)
+
 @Composable
 internal fun HomeVoiceComposerCard(
     onSubmitComposer: (String, Boolean) -> Unit,
-    onToast: (String) -> Unit
+    onToast: (String) -> Unit,
+    isParsingInForeground: Boolean = false,
+    waitingInboxCount: Int = 0,
+    isOnline: Boolean = true,
+    activeModelLabel: String = "Gemini 3.5 Flash Lite",
+    onOpenInbox: () -> Unit = {}
 ) {
     val colors = XTheme.colors
     val context = LocalContext.current
@@ -65,9 +104,26 @@ internal fun HomeVoiceComposerCard(
 
     var composerText by rememberSaveable { mutableStateOf("") }
     var capturedViaVoice by rememberSaveable { mutableStateOf(false) }
+    var isFocused by remember { mutableStateOf(false) }
     var isListeningInline by remember { mutableStateOf(false) }
     var partialSpeech by remember { mutableStateOf("") }
+    var rawRms by remember { mutableFloatStateOf(0f) }
+    val smoothedRms by animateFloatAsState(
+        targetValue = if (isListeningInline) rawRms else 0f,
+        animationSpec = spring(dampingRatio = 0.7f, stiffness = 420f),
+        label = "mic_rms_pulse"
+    )
     val activeRecognizer = remember { mutableStateOf<SpeechRecognizer?>(null) }
+
+    fun submitCurrent() {
+        val txt = composerText.trim()
+        if (txt.isNotEmpty()) {
+            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            onSubmitComposer(txt, capturedViaVoice)
+            composerText = ""
+            capturedViaVoice = false
+        }
+    }
 
     fun appendSpokenText(spoken: String) {
         val clean = spoken.trim()
@@ -83,6 +139,7 @@ internal fun HomeVoiceComposerCard(
         activeRecognizer.value = null
         isListeningInline = false
         partialSpeech = ""
+        rawRms = 0f
         if (rec != null) {
             runCatching { rec.stopListening() }
             runCatching { rec.cancel() }
@@ -156,9 +213,14 @@ internal fun HomeVoiceComposerCard(
                 isListeningInline = true
             }
 
-            override fun onRmsChanged(rmsdB: Float) = Unit
+            override fun onRmsChanged(rmsdB: Float) {
+                rawRms = ((rmsdB + 2f) / 10f).coerceIn(0f, 1f)
+            }
+
             override fun onBufferReceived(buffer: ByteArray?) = Unit
-            override fun onEndOfSpeech() = Unit
+            override fun onEndOfSpeech() {
+                rawRms = 0f
+            }
 
             override fun onError(error: Int) {
                 stopInlineRecognizer()
@@ -272,75 +334,199 @@ internal fun HomeVoiceComposerCard(
         startVoiceCapture()
     }
 
-    XCard(contentPadding = 12.dp) {
-        XTextarea(
-            value = composerText,
-            onValueChange = {
-                composerText = it
-                if (it.isBlank()) capturedViaVoice = false
-            },
-            placeholder = stringResource(R.string.composer_placeholder),
-            minHeight = 76.dp,
-            borderless = true,
-            modifier = Modifier.testTag("composer_input")
-        )
-        XSeparator(modifier = Modifier.padding(vertical = 8.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
+    val isExpanded = isFocused || composerText.isNotBlank() || isListeningInline
+
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        XCard(contentPadding = 10.dp) {
             Row(
+                modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.weight(1f)
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
+                Box(contentAlignment = Alignment.Center) {
+                    if (isListeningInline) {
+                        Box(
+                            modifier = Modifier
+                                .size(44.dp)
+                                .graphicsLayer {
+                                    val pulse = 1.0f + smoothedRms * 0.28f
+                                    scaleX = pulse
+                                    scaleY = pulse
+                                }
+                                .clip(CircleShape)
+                                .background(colors.destructive.copy(alpha = 0.14f + smoothedRms * 0.18f))
+                                .border(
+                                    1.5.dp,
+                                    colors.destructive.copy(alpha = 0.45f + smoothedRms * 0.35f),
+                                    CircleShape
+                                )
+                        )
+                    }
+                    XButton(
+                        onClick = { launchVoiceInput() },
+                        variant = if (isListeningInline) XButtonVariant.Destructive else XButtonVariant.Outline,
+                        size = XButtonSize.Icon,
+                        modifier = Modifier.testTag("mic_button")
+                    ) {
+                        Icon(
+                            imageVector = if (isListeningInline) Icons.Outlined.Stop else Icons.Outlined.Mic,
+                            contentDescription = if (isListeningInline) "Stop listening" else "Start voice input",
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+
+                XTextarea(
+                    value = composerText,
+                    onValueChange = {
+                        composerText = it
+                        if (it.isBlank()) capturedViaVoice = false
+                    },
+                    placeholder = when {
+                        isListeningInline && partialSpeech.isNotBlank() -> partialSpeech
+                        isListeningInline -> "Listening…"
+                        else -> stringResource(R.string.composer_placeholder)
+                    },
+                    minHeight = if (isExpanded) 48.dp else 28.dp,
+                    maxLines = if (isExpanded) 5 else 2,
+                    borderless = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                    keyboardActions = KeyboardActions(onSend = { submitCurrent() }),
+                    inputModifier = Modifier.onFocusChanged { isFocused = it.isFocused },
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("composer_input")
+                )
+
                 XButton(
-                    onClick = { launchVoiceInput() },
-                    variant = if (isListeningInline) XButtonVariant.Destructive else XButtonVariant.Outline,
-                    size = XButtonSize.Icon,
-                    modifier = Modifier.testTag("mic_button")
+                    onClick = { submitCurrent() },
+                    enabled = composerText.isNotBlank(),
+                    size = XButtonSize.Sm,
+                    modifier = Modifier.testTag("send_button")
                 ) {
                     Icon(
-                        imageVector = if (isListeningInline) Icons.Outlined.Stop else Icons.Outlined.Mic,
-                        contentDescription = if (isListeningInline) "Stop listening" else "Start voice input",
-                        modifier = Modifier.size(19.dp)
+                        imageVector = Icons.AutoMirrored.Outlined.Send,
+                        contentDescription = "Send to Inbox",
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
+
+            AnimatedVisibility(
+                visible = isExpanded && composerText.isBlank() && !isListeningInline,
+                enter = fadeIn() + expandVertically(),
+                exit = fadeOut() + shrinkVertically()
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    XSeparator(modifier = Modifier.padding(top = 6.dp, bottom = 2.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        sampleComposerPrompts.forEach { sample ->
+                            Box(
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .clickable {
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        composerText = sample
+                                        capturedViaVoice = false
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .defaultMinSize(minHeight = 30.dp)
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(colors.secondary.copy(alpha = 0.72f))
+                                        .border(1.dp, colors.border.copy(alpha = 0.85f), RoundedCornerShape(999.dp))
+                                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = sample,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.mutedForeground,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        AnimatedVisibility(
+            visible = isParsingInForeground || waitingInboxCount > 0,
+            enter = fadeIn() + expandVertically(),
+            exit = fadeOut() + shrinkVertically()
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = 48.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(if (!isOnline && waitingInboxCount > 0) colors.warningMuted else colors.secondary.copy(alpha = 0.65f))
+                    .border(
+                        1.dp,
+                        if (!isOnline && waitingInboxCount > 0) colors.warning.copy(alpha = 0.35f) else colors.border,
+                        RoundedCornerShape(12.dp)
+                    )
+                    .clickable(onClick = onOpenInbox)
+                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                    .testTag("composer_status_strip"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                if (isParsingInForeground) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(15.dp),
+                        strokeWidth = 2.dp,
+                        color = colors.primary
+                    )
+                    Text(
+                        text = "Parsing with $activeModelLabel…",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                        color = colors.foreground,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                } else {
+                    if (!isOnline) {
+                        Icon(
+                            imageVector = Icons.Outlined.CloudOff,
+                            contentDescription = null,
+                            tint = colors.warning,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                    val waitingLabel = if (!isOnline) {
+                        "$waitingInboxCount saved offline in Inbox · auto-parses when online"
+                    } else {
+                        "$waitingInboxCount ${if (waitingInboxCount == 1) "entry" else "entries"} waiting in Inbox"
+                    }
+                    Text(
+                        text = waitingLabel,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.foreground,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
                     )
                 }
                 Text(
-                    text = when {
-                        isListeningInline && partialSpeech.isNotBlank() -> partialSpeech
-                        isListeningInline -> "Listening…"
-                        else -> "Speak, type or ask anything"
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (isListeningInline) colors.foreground else colors.mutedForeground,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            Spacer(Modifier.width(8.dp))
-            XButton(
-                onClick = {
-                    val txt = composerText.trim()
-                    if (txt.isNotEmpty()) {
-                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onSubmitComposer(txt, capturedViaVoice)
-                        composerText = ""
-                        capturedViaVoice = false
-                    }
-                },
-                enabled = composerText.isNotBlank(),
-                size = XButtonSize.Sm,
-                modifier = Modifier.testTag("send_button")
-            ) {
-                Text("Send")
-                Icon(
-                    imageVector = Icons.AutoMirrored.Outlined.Send,
-                    contentDescription = "Send to Inbox",
-                    modifier = Modifier.size(16.dp)
+                    text = "Inbox",
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = colors.primary
                 )
             }
         }
     }
 }
+
