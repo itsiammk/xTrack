@@ -35,7 +35,11 @@ data class HistoricalSmsPreview(
     val alreadyImportedOrDup: Int,
     val readyLocalCount: Int,
     val needsAiCount: Int,
-    val candidates: List<HistoricalSmsCandidate>
+    val candidates: List<HistoricalSmsCandidate>,
+    val startEpochDay: Long? = null,
+    val endEpochDay: Long? = null,
+    val upperCutoffMillis: Long = Long.MAX_VALUE,
+    val rangeLabel: String = "Last $monthsBack months"
 )
 
 data class HistoricalSmsProgress(
@@ -72,20 +76,28 @@ class SmsHistoricalScanner(
             rawMessages: List<HistoricalRawMessage>,
             trackedRules: List<TrackedSenderRule>,
             templates: List<ParseTemplateEntity>,
-            existingRawLogs: List<SmsRawEntity>
+            existingRawLogs: List<SmsRawEntity>,
+            upperCutoffMillis: Long = Long.MAX_VALUE,
+            startEpochDay: Long? = null,
+            endEpochDay: Long? = null,
+            rangeLabel: String? = null
         ): HistoricalSmsPreview {
             val existingBySenderBody = existingRawLogs
                 .filter { it.processedStatus != SmsProcessStatus.PENDING }
                 .groupBy { it.sender.trim() to it.body.trim() }
 
+            val boundedMessages = rawMessages.filter {
+                it.receivedAtMillis in cutoffMillis..upperCutoffMillis
+            }
+
             var bankUpiMatched = 0
             var alreadyImported = 0
             var readyLocal = 0
             var needsAi = 0
-            val candidates = ArrayList<HistoricalSmsCandidate>(rawMessages.size.coerceAtMost(256))
+            val candidates = ArrayList<HistoricalSmsCandidate>(boundedMessages.size.coerceAtMost(256))
             val seenInBatch = HashMap<Pair<String, String>, MutableList<Long>>()
 
-            val sortedChronological = rawMessages.sortedBy { it.receivedAtMillis }
+            val sortedChronological = boundedMessages.sortedBy { it.receivedAtMillis }
             for (msg in sortedChronological) {
                 val cleanSender = msg.sender.trim()
                 val cleanBody = msg.body.trim()
@@ -132,12 +144,16 @@ class SmsHistoricalScanner(
             return HistoricalSmsPreview(
                 monthsBack = monthsBack,
                 cutoffMillis = cutoffMillis,
-                totalSmsRead = rawMessages.size,
+                totalSmsRead = boundedMessages.size,
                 bankUpiMatched = bankUpiMatched,
                 alreadyImportedOrDup = alreadyImported,
                 readyLocalCount = readyLocal,
                 needsAiCount = needsAi,
-                candidates = candidates
+                candidates = candidates,
+                startEpochDay = startEpochDay,
+                endEpochDay = endEpochDay,
+                upperCutoffMillis = upperCutoffMillis,
+                rangeLabel = rangeLabel ?: "Last $monthsBack months"
             )
         }
     }
@@ -155,15 +171,80 @@ class SmsHistoricalScanner(
         val currentPrefs = prefs.getCurrent()
         val trackedRules = SmsTrackedSenderCodec.decode(currentPrefs.smsTrackedSendersJson)
         val existingRaw = db.smsRawDao().getBetween(cutoffMillis - RAW_DUP_WINDOW_MILLIS, Long.MAX_VALUE)
+        val rawInbox = queryInboxMessages(startMillis = cutoffMillis, endMillis = null)
 
+        classifyMessages(
+            monthsBack = safeMonths,
+            cutoffMillis = cutoffMillis,
+            rawMessages = rawInbox,
+            trackedRules = trackedRules,
+            templates = templates,
+            existingRawLogs = existingRaw,
+            rangeLabel = "Last $safeMonths months"
+        )
+    }
+
+    suspend fun previewCustomRange(startEpochDay: Long, endEpochDay: Long): HistoricalSmsPreview = withContext(Dispatchers.IO) {
+        if (!SmsPermissionHelper.readStatus(context).readSms) {
+            throw SecurityException("READ_SMS permission is required to scan old SMS.")
+        }
+
+        val sDay = minOf(startEpochDay, endEpochDay)
+        val eDay = maxOf(startEpochDay, endEpochDay)
+        val currentPrefs = prefs.getCurrent()
+        com.example.domain.util.DateUtils.setTimeZoneId(currentPrefs.timeZoneMode.zoneId)
+
+        val startMillis = com.example.domain.util.DateUtils.epochDayToStartMillis(sDay)
+        val endMillis = com.example.domain.util.DateUtils.epochDayToStartMillis(eDay + 1L) - 1L
+        val label = if (sDay == eDay) {
+            com.example.domain.util.DateUtils.formatShortDate(sDay)
+        } else {
+            "${com.example.domain.util.DateUtils.formatShortDate(sDay)} – ${com.example.domain.util.DateUtils.formatShortDate(eDay)}"
+        }
+
+        pipeline.ensureStarterTemplatesSeeded()
+        val templates = db.parseTemplateDao().getAll()
+        val trackedRules = SmsTrackedSenderCodec.decode(currentPrefs.smsTrackedSendersJson)
+        val existingRaw = db.smsRawDao().getBetween(
+            startMillis - RAW_DUP_WINDOW_MILLIS,
+            endMillis + RAW_DUP_WINDOW_MILLIS
+        )
+        val rawInbox = queryInboxMessages(startMillis = startMillis, endMillis = endMillis)
+
+        classifyMessages(
+            monthsBack = 0,
+            cutoffMillis = startMillis,
+            rawMessages = rawInbox,
+            trackedRules = trackedRules,
+            templates = templates,
+            existingRawLogs = existingRaw,
+            upperCutoffMillis = endMillis,
+            startEpochDay = sDay,
+            endEpochDay = eDay,
+            rangeLabel = label
+        )
+    }
+
+    private suspend fun queryInboxMessages(
+        startMillis: Long,
+        endMillis: Long?
+    ): List<HistoricalRawMessage> {
         val rawInbox = ArrayList<HistoricalRawMessage>()
         val projection = arrayOf(
             Telephony.Sms.ADDRESS,
             Telephony.Sms.BODY,
             Telephony.Sms.DATE
         )
-        val selection = "${Telephony.Sms.DATE} >= ?"
-        val selectionArgs = arrayOf(cutoffMillis.toString())
+        val selection = if (endMillis != null) {
+            "${Telephony.Sms.DATE} >= ? AND ${Telephony.Sms.DATE} <= ?"
+        } else {
+            "${Telephony.Sms.DATE} >= ?"
+        }
+        val selectionArgs = if (endMillis != null) {
+            arrayOf(startMillis.toString(), endMillis.toString())
+        } else {
+            arrayOf(startMillis.toString())
+        }
         val sortOrder = "${Telephony.Sms.DATE} ASC"
 
         context.contentResolver.query(
@@ -186,15 +267,7 @@ class SmsHistoricalScanner(
                 }
             }
         }
-
-        classifyMessages(
-            monthsBack = safeMonths,
-            cutoffMillis = cutoffMillis,
-            rawMessages = rawInbox,
-            trackedRules = trackedRules,
-            templates = templates,
-            existingRawLogs = existingRaw
-        )
+        return rawInbox
     }
 
     suspend fun importBatch(
@@ -215,7 +288,7 @@ class SmsHistoricalScanner(
 
         onProgress(
             HistoricalSmsProgress(
-                phase = if (total == 0) "Nothing new to import" else "Importing ${preview.monthsBack}-month SMS history…",
+                phase = if (total == 0) "Nothing new to import" else "Importing ${preview.rangeLabel}…",
                 processed = 0,
                 total = total,
                 autoSaved = 0,
@@ -281,7 +354,7 @@ class SmsHistoricalScanner(
 
         val finalTemplatesLearned = (db.parseTemplateDao().count() - initialTemplateCount).coerceAtLeast(0)
         val summary = buildString {
-            append("${preview.monthsBack}M scan · ")
+            append("${preview.rangeLabel} · ")
             append("$needsReview queued in Inbox")
             if (mergedDuplicates > 0) append(", $mergedDuplicates duplicates merged")
             if (finalTemplatesLearned > 0) append(", $finalTemplatesLearned templates learned")

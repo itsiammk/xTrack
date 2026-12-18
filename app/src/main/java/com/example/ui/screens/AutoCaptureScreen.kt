@@ -1,9 +1,11 @@
 package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,6 +16,7 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -25,6 +28,7 @@ import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.Undo
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.BatterySaver
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Sms
@@ -35,6 +39,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -64,6 +69,7 @@ import com.example.ui.components.XButton
 import com.example.ui.components.XButtonSize
 import com.example.ui.components.XButtonVariant
 import com.example.ui.components.XCard
+import com.example.ui.components.XCheckbox
 import com.example.ui.components.XDialog
 import com.example.ui.components.XInput
 import com.example.ui.components.XSeparator
@@ -72,7 +78,7 @@ import com.example.ui.components.XSwitch
 import com.example.ui.theme.TabularNumberStyle
 import com.example.ui.theme.XTheme
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun AutoCaptureScreen(
     state: XTrackUiState,
@@ -89,10 +95,10 @@ fun AutoCaptureScreen(
     onOpenHistoricalImport: () -> Unit,
     onWipeRawSms: () -> Unit,
     onDeleteMerchantRule: (String) -> Unit = {},
-    onDeleteEditRule: (String) -> Unit = {}
+    onDeleteEditRule: (String) -> Unit = {},
+    onDeleteTransactionsBulk: (Set<Long>) -> Unit = {},
+    onDeleteRulesBulk: (Set<String>, Set<String>) -> Unit = { _, _ -> }
 ) {
-    BackHandler(onBack = onBack)
-
     val colors = XTheme.colors
     val dimens = XTheme.dimens
     val context = LocalContext.current
@@ -101,6 +107,22 @@ fun AutoCaptureScreen(
     var showPermissionSheet by remember { mutableStateOf(false) }
     var showAddSenderSheet by remember { mutableStateOf(false) }
     var confirmWipeRaw by remember { mutableStateOf(false) }
+    var txSelectionMode by remember { mutableStateOf(false) }
+    var selectedTxIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
+    var confirmBulkDeleteTx by remember { mutableStateOf(false) }
+    var ruleSelectionMode by remember { mutableStateOf(false) }
+    var selectedRuleIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var selectedMerchantKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var confirmBulkDeleteRules by remember { mutableStateOf(false) }
+
+    BackHandler(onBack = onBack)
+    BackHandler(enabled = txSelectionMode || ruleSelectionMode) {
+        txSelectionMode = false
+        selectedTxIds = emptySet()
+        ruleSelectionMode = false
+        selectedRuleIds = emptySet()
+        selectedMerchantKeys = emptySet()
+    }
 
     val todayStart = remember(state.todayEpochDay) { DateUtils.epochDayToStartMillis(state.todayEpochDay) }
     val todayEnd = remember(todayStart) { todayStart + 86_400_000L - 1L }
@@ -125,7 +147,6 @@ fun AutoCaptureScreen(
         state.transactions
             .filter { it.autoSaved || it.source == "SMS" }
             .sortedByDescending { it.createdAt }
-            .take(15)
     }
 
     val trackedSenders = remember(state.prefs.smsTrackedSendersJson) {
@@ -139,8 +160,24 @@ fun AutoCaptureScreen(
         state.merchantMemories.filter { "mer:${it.merchantKey}" !in ruleMerIds }
     }
 
+    LaunchedEffect(recentSmsTransactions) {
+        val validIds = recentSmsTransactions.mapTo(hashSetOf()) { it.id }
+        val filtered = selectedTxIds.intersect(validIds)
+        if (filtered.size != selectedTxIds.size) selectedTxIds = filtered
+        if (recentSmsTransactions.isEmpty()) txSelectionMode = false
+    }
+
+    LaunchedEffect(learnedEditRules, unmirroredMerchantMemories) {
+        val validRuleIds = learnedEditRules.mapTo(hashSetOf()) { it.id }
+        val validMerKeys = unmirroredMerchantMemories.mapTo(hashSetOf()) { it.merchantKey }
+        selectedRuleIds = selectedRuleIds.intersect(validRuleIds)
+        selectedMerchantKeys = selectedMerchantKeys.intersect(validMerKeys)
+        if (validRuleIds.isEmpty() && validMerKeys.isEmpty()) ruleSelectionMode = false
+    }
+
     val accountsById = remember(state.accounts) { state.accounts.associateBy { it.id } }
     val categoriesById = remember(state.categories) { state.categories.associateBy { it.id } }
+    val allTxSelected = recentSmsTransactions.isNotEmpty() && recentSmsTransactions.all { it.id in selectedTxIds }
 
     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         Column(modifier = Modifier.widthIn(max = dimens.maxContentWidth).fillMaxSize()) {
@@ -149,37 +186,85 @@ fun AutoCaptureScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 8.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                IconButton(onClick = onBack, modifier = Modifier.testTag("autocapture_back_button")) {
-                    Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back", tint = colors.foreground)
-                }
-                Text(
-                    text = "Auto Capture (SMS)",
-                    style = MaterialTheme.typography.titleLarge,
-                    color = colors.foreground,
-                    modifier = Modifier.weight(1f)
-                )
-                XButton(
-                    onClick = {
-                        if (!permStatus.readSms) {
-                            showPermissionSheet = true
-                        } else {
-                            onOpenHistoricalImport()
+                if (txSelectionMode) {
+                    IconButton(
+                        onClick = {
+                            txSelectionMode = false
+                            selectedTxIds = emptySet()
+                        },
+                        modifier = Modifier.testTag("autocapture_tx_select_close_button")
+                    ) {
+                        Icon(Icons.Outlined.Close, contentDescription = "Cancel selection", tint = colors.foreground)
+                    }
+                    Text(
+                        text = "${selectedTxIds.size} selected",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.foreground,
+                        modifier = Modifier.weight(1f)
+                    )
+                    XButton(
+                        onClick = {
+                            selectedTxIds = if (allTxSelected) emptySet()
+                            else recentSmsTransactions.mapTo(hashSetOf()) { it.id }
+                        },
+                        variant = XButtonVariant.Outline,
+                        size = XButtonSize.Sm,
+                        modifier = Modifier.testTag("autocapture_top_select_all_button")
+                    ) {
+                        Text(if (allTxSelected) "Deselect all" else "Select all")
+                    }
+                } else {
+                    IconButton(onClick = onBack, modifier = Modifier.testTag("autocapture_back_button")) {
+                        Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back", tint = colors.foreground)
+                    }
+                    Text(
+                        text = "Auto Capture (SMS)",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = colors.foreground,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (recentSmsTransactions.isNotEmpty()) {
+                        XButton(
+                            onClick = {
+                                ruleSelectionMode = false
+                                selectedRuleIds = emptySet()
+                                selectedMerchantKeys = emptySet()
+                                txSelectionMode = true
+                                selectedTxIds = emptySet()
+                            },
+                            variant = XButtonVariant.Outline,
+                            size = XButtonSize.Sm,
+                            modifier = Modifier.testTag("autocapture_top_select_button")
+                        ) {
+                            Text("Select")
                         }
-                    },
-                    variant = XButtonVariant.Outline,
-                    size = XButtonSize.Sm,
-                    modifier = Modifier.testTag("autocapture_scan_old_top_button")
-                ) {
-                    Icon(Icons.Outlined.History, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Text("Scan SMS")
+                    }
+                    XButton(
+                        onClick = {
+                            if (!permStatus.readSms) {
+                                showPermissionSheet = true
+                            } else {
+                                onOpenHistoricalImport()
+                            }
+                        },
+                        variant = XButtonVariant.Outline,
+                        size = XButtonSize.Sm,
+                        modifier = Modifier.testTag("autocapture_scan_old_top_button")
+                    ) {
+                        Icon(Icons.Outlined.History, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Text("Scan")
+                    }
                 }
             }
             XSeparator()
 
             LazyColumn(
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier.weight(1f).fillMaxWidth(),
                 contentPadding = PaddingValues(
                     start = dimens.screenHorizontalPad,
                     end = dimens.screenHorizontalPad,
@@ -361,7 +446,7 @@ fun AutoCaptureScreen(
                             modifier = Modifier.fillMaxWidth().testTag("autocapture_scan_old_sms_button")
                         ) {
                             Icon(Icons.Outlined.History, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Text("Scan old SMS (3 or 6 months)")
+                            Text("Scan old SMS (3/6 months or custom dates)")
                         }
                         if (state.prefs.smsLastScanSummary.isNotBlank()) {
                             Spacer(Modifier.height(6.dp))
@@ -374,23 +459,62 @@ fun AutoCaptureScreen(
                     }
                 }
 
-                // Approved SMS transactions list with Undo & Source SMS viewer
+                // Approved SMS transactions list with Select / Select all, Undo & Source SMS viewer
                 item(key = "recent_auto_header") {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            text = "Approved SMS transactions",
-                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = colors.foreground
-                        )
-                        Text(
-                            text = "${recentSmsTransactions.size} shown",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = colors.mutedForeground
-                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Approved SMS transactions (${recentSmsTransactions.size})",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = colors.foreground
+                            )
+                        }
+                        if (recentSmsTransactions.isNotEmpty()) {
+                            if (txSelectionMode) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    XButton(
+                                        onClick = {
+                                            selectedTxIds = if (allTxSelected) emptySet()
+                                            else recentSmsTransactions.mapTo(hashSetOf()) { it.id }
+                                        },
+                                        variant = XButtonVariant.Outline,
+                                        size = XButtonSize.Sm,
+                                        modifier = Modifier.testTag("autocapture_tx_select_all_button")
+                                    ) {
+                                        Text(if (allTxSelected) "Deselect" else "Select all")
+                                    }
+                                    XButton(
+                                        onClick = {
+                                            txSelectionMode = false
+                                            selectedTxIds = emptySet()
+                                        },
+                                        variant = XButtonVariant.Secondary,
+                                        size = XButtonSize.Sm
+                                    ) {
+                                        Text("Done")
+                                    }
+                                }
+                            } else {
+                                XButton(
+                                    onClick = {
+                                        ruleSelectionMode = false
+                                        selectedRuleIds = emptySet()
+                                        selectedMerchantKeys = emptySet()
+                                        txSelectionMode = true
+                                        selectedTxIds = emptySet()
+                                    },
+                                    variant = XButtonVariant.Outline,
+                                    size = XButtonSize.Sm,
+                                    modifier = Modifier.testTag("autocapture_tx_select_button")
+                                ) {
+                                    Text("Select")
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -408,13 +532,49 @@ fun AutoCaptureScreen(
                     items(recentSmsTransactions, key = { "auto_tx_${it.id}" }) { tx ->
                         val cat = categoriesById[tx.categoryId]
                         val acc = accountsById[tx.accountId]
-                        XCard(onClick = { onOpenTransaction(tx) }, contentPadding = 12.dp) {
+                        val isSelected = tx.id in selectedTxIds
+                        val cardShape = RoundedCornerShape(dimens.cardRadius)
+                        val toggleTx = {
+                            selectedTxIds = if (tx.id in selectedTxIds) selectedTxIds - tx.id else selectedTxIds + tx.id
+                        }
+                        XCard(
+                            onClick = null,
+                            contentPadding = 12.dp,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(cardShape)
+                                .then(
+                                    if (txSelectionMode && isSelected) {
+                                        Modifier.border(1.5.dp, colors.primary, cardShape)
+                                    } else Modifier
+                                )
+                                .combinedClickable(
+                                    onClick = {
+                                        if (txSelectionMode) toggleTx() else onOpenTransaction(tx)
+                                    },
+                                    onLongClick = {
+                                        ruleSelectionMode = false
+                                        selectedRuleIds = emptySet()
+                                        selectedMerchantKeys = emptySet()
+                                        txSelectionMode = true
+                                        selectedTxIds = selectedTxIds + tx.id
+                                    }
+                                )
+                        ) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                if (txSelectionMode) {
+                                    XCheckbox(
+                                        checked = isSelected,
+                                        onCheckedChange = { toggleTx() },
+                                        contentDescription = "Select SMS transaction",
+                                        modifier = Modifier.testTag("autocapture_tx_checkbox_${tx.id}")
+                                    )
+                                }
+                                Column(modifier = Modifier.weight(1f).padding(end = 6.dp)) {
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -454,30 +614,32 @@ fun AutoCaptureScreen(
                                     showZeroNeutral = false
                                 )
                             }
-                            Spacer(Modifier.height(8.dp))
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                if (tx.smsId != null) {
+                            if (!txSelectionMode) {
+                                Spacer(Modifier.height(8.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    if (tx.smsId != null) {
+                                        XButton(
+                                            onClick = { onViewSourceSms(tx.smsId) },
+                                            variant = XButtonVariant.Outline,
+                                            size = XButtonSize.Sm,
+                                            modifier = Modifier.weight(1f).testTag("autocapture_view_sms_${tx.id}")
+                                        ) {
+                                            Icon(Icons.Outlined.Visibility, contentDescription = null, modifier = Modifier.size(15.dp))
+                                            Text("Source SMS")
+                                        }
+                                    }
                                     XButton(
-                                        onClick = { onViewSourceSms(tx.smsId) },
+                                        onClick = { onUndoAutoSaved(tx.id) },
                                         variant = XButtonVariant.Outline,
                                         size = XButtonSize.Sm,
-                                        modifier = Modifier.weight(1f).testTag("autocapture_view_sms_${tx.id}")
+                                        modifier = Modifier.weight(1f).testTag("autocapture_undo_tx_${tx.id}")
                                     ) {
-                                        Icon(Icons.Outlined.Visibility, contentDescription = null, modifier = Modifier.size(15.dp))
-                                        Text("Source SMS")
+                                        Icon(Icons.AutoMirrored.Outlined.Undo, contentDescription = null, modifier = Modifier.size(15.dp))
+                                        Text("Undo")
                                     }
-                                }
-                                XButton(
-                                    onClick = { onUndoAutoSaved(tx.id) },
-                                    variant = XButtonVariant.Outline,
-                                    size = XButtonSize.Sm,
-                                    modifier = Modifier.weight(1f).testTag("autocapture_undo_tx_${tx.id}")
-                                ) {
-                                    Icon(Icons.AutoMirrored.Outlined.Undo, contentDescription = null, modifier = Modifier.size(15.dp))
-                                    Text("Undo")
                                 }
                             }
                         }
@@ -559,11 +721,16 @@ fun AutoCaptureScreen(
                     }
                 }
 
-                // Learned merchant & edit rules card
+                // Learned merchant, account & edit rules card
                 val totalLearnedCount = learnedEditRules.size + unmirroredMerchantMemories.size
                 if (totalLearnedCount > 0) {
                     item(key = "learned_merchants_card") {
                         var expanded by remember { mutableStateOf(false) }
+                        val allRulesSelected = totalLearnedCount > 0 &&
+                            learnedEditRules.all { it.id in selectedRuleIds } &&
+                            unmirroredMerchantMemories.all { it.merchantKey in selectedMerchantKeys }
+                        val selectedRulesCount = selectedRuleIds.size + selectedMerchantKeys.size
+
                         XCard {
                             Row(
                                 modifier = Modifier
@@ -589,27 +756,113 @@ fun AutoCaptureScreen(
                             }
                             if (expanded) {
                                 Spacer(Modifier.height(8.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    if (ruleSelectionMode) {
+                                        XButton(
+                                            onClick = {
+                                                if (allRulesSelected) {
+                                                    selectedRuleIds = emptySet()
+                                                    selectedMerchantKeys = emptySet()
+                                                } else {
+                                                    selectedRuleIds = learnedEditRules.mapTo(hashSetOf()) { it.id }
+                                                    selectedMerchantKeys = unmirroredMerchantMemories.mapTo(hashSetOf()) { it.merchantKey }
+                                                }
+                                            },
+                                            variant = XButtonVariant.Outline,
+                                            size = XButtonSize.Sm,
+                                            modifier = Modifier.testTag("autocapture_rules_select_all_button")
+                                        ) {
+                                            Text(if (allRulesSelected) "Deselect all" else "Select all")
+                                        }
+                                        XButton(
+                                            onClick = { confirmBulkDeleteRules = true },
+                                            enabled = selectedRulesCount > 0,
+                                            variant = XButtonVariant.Destructive,
+                                            size = XButtonSize.Sm,
+                                            modifier = Modifier.testTag("autocapture_rules_bulk_delete_button")
+                                        ) {
+                                            Text("Delete ($selectedRulesCount)")
+                                        }
+                                        Spacer(Modifier.weight(1f))
+                                        XButton(
+                                            onClick = {
+                                                ruleSelectionMode = false
+                                                selectedRuleIds = emptySet()
+                                                selectedMerchantKeys = emptySet()
+                                            },
+                                            variant = XButtonVariant.Secondary,
+                                            size = XButtonSize.Sm
+                                        ) {
+                                            Text("Done")
+                                        }
+                                    } else {
+                                        XButton(
+                                            onClick = {
+                                                txSelectionMode = false
+                                                selectedTxIds = emptySet()
+                                                ruleSelectionMode = true
+                                                selectedRuleIds = emptySet()
+                                                selectedMerchantKeys = emptySet()
+                                            },
+                                            variant = XButtonVariant.Outline,
+                                            size = XButtonSize.Sm,
+                                            modifier = Modifier.testTag("autocapture_rules_select_button")
+                                        ) {
+                                            Text("Select rules")
+                                        }
+                                    }
+                                }
+                                Spacer(Modifier.height(6.dp))
+                                XSeparator()
+
                                 learnedEditRules.forEachIndexed { idx, rule ->
                                     if (idx > 0) XSeparator()
-                                    val titleLabel = rule.preferredPayee
+                                    val titleLabel = rule.preferredAccountName?.takeIf { rule.kind == SmsEditRuleKind.ACCOUNT }
+                                        ?: rule.preferredPayee
                                         ?: rule.preferredPersonName
                                         ?: rule.preferredCategoryName
                                         ?: rule.targetCommandType
+                                    val kindLabel = when (rule.kind) {
+                                        SmsEditRuleKind.ACCOUNT -> rule.sourceAccountLast4?.let { "Account ••$it" } ?: "Account sender"
+                                        SmsEditRuleKind.MESSAGE -> "Message pattern"
+                                        else -> "Merchant"
+                                    }
                                     val detailParts = listOfNotNull(
-                                        if (rule.kind == SmsEditRuleKind.MESSAGE) "Message pattern" else "Merchant",
+                                        kindLabel,
                                         rule.targetCommandType,
                                         rule.preferredCategoryName,
-                                        rule.preferredAccountName
+                                        if (rule.kind == SmsEditRuleKind.ACCOUNT) null else rule.preferredAccountName
                                     ).joinToString(" · ")
+                                    val ruleSelected = rule.id in selectedRuleIds
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .defaultMinSize(minHeight = 48.dp)
+                                            .then(
+                                                if (ruleSelectionMode) {
+                                                    Modifier.clickable {
+                                                        selectedRuleIds = if (ruleSelected) selectedRuleIds - rule.id else selectedRuleIds + rule.id
+                                                    }
+                                                } else Modifier
+                                            )
                                             .padding(vertical = 6.dp),
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
-                                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                        if (ruleSelectionMode) {
+                                            XCheckbox(
+                                                checked = ruleSelected,
+                                                onCheckedChange = {
+                                                    selectedRuleIds = if (ruleSelected) selectedRuleIds - rule.id else selectedRuleIds + rule.id
+                                                },
+                                                contentDescription = "Select $titleLabel rule"
+                                            )
+                                        }
+                                        Column(modifier = Modifier.weight(1f).padding(end = 6.dp)) {
                                             Text(
                                                 text = titleLabel,
                                                 style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
@@ -634,30 +887,49 @@ fun AutoCaptureScreen(
                                                 )
                                             }
                                         }
-                                        IconButton(
-                                            onClick = { onDeleteEditRule(rule.id) },
-                                            modifier = Modifier.size(48.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Outlined.DeleteOutline,
-                                                contentDescription = "Remove $titleLabel edit rule",
-                                                tint = colors.mutedForeground,
-                                                modifier = Modifier.size(18.dp)
-                                            )
+                                        if (!ruleSelectionMode) {
+                                            IconButton(
+                                                onClick = { onDeleteEditRule(rule.id) },
+                                                modifier = Modifier.size(48.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Outlined.DeleteOutline,
+                                                    contentDescription = "Remove $titleLabel edit rule",
+                                                    tint = colors.mutedForeground,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
                                         }
                                     }
                                 }
                                 unmirroredMerchantMemories.forEachIndexed { idx, mem ->
                                     if (learnedEditRules.isNotEmpty() || idx > 0) XSeparator()
+                                    val memSelected = mem.merchantKey in selectedMerchantKeys
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .defaultMinSize(minHeight = 48.dp)
+                                            .then(
+                                                if (ruleSelectionMode) {
+                                                    Modifier.clickable {
+                                                        selectedMerchantKeys = if (memSelected) selectedMerchantKeys - mem.merchantKey else selectedMerchantKeys + mem.merchantKey
+                                                    }
+                                                } else Modifier
+                                            )
                                             .padding(vertical = 6.dp),
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
-                                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                        if (ruleSelectionMode) {
+                                            XCheckbox(
+                                                checked = memSelected,
+                                                onCheckedChange = {
+                                                    selectedMerchantKeys = if (memSelected) selectedMerchantKeys - mem.merchantKey else selectedMerchantKeys + mem.merchantKey
+                                                },
+                                                contentDescription = "Select ${mem.displayName} rule"
+                                            )
+                                        }
+                                        Column(modifier = Modifier.weight(1f).padding(end = 6.dp)) {
                                             Text(
                                                 text = mem.displayName,
                                                 style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
@@ -669,16 +941,18 @@ fun AutoCaptureScreen(
                                                 color = colors.mutedForeground
                                             )
                                         }
-                                        IconButton(
-                                            onClick = { onDeleteMerchantRule(mem.merchantKey) },
-                                            modifier = Modifier.size(48.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Outlined.DeleteOutline,
-                                                contentDescription = "Remove ${mem.displayName} rule",
-                                                tint = colors.mutedForeground,
-                                                modifier = Modifier.size(18.dp)
-                                            )
+                                        if (!ruleSelectionMode) {
+                                            IconButton(
+                                                onClick = { onDeleteMerchantRule(mem.merchantKey) },
+                                                modifier = Modifier.size(48.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Outlined.DeleteOutline,
+                                                    contentDescription = "Remove ${mem.displayName} rule",
+                                                    tint = colors.mutedForeground,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -720,6 +994,44 @@ fun AutoCaptureScreen(
                     }
                 }
             }
+
+            if (txSelectionMode) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(colors.background)
+                        .navigationBarsPadding()
+                ) {
+                    XSeparator()
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        XButton(
+                            onClick = {
+                                txSelectionMode = false
+                                selectedTxIds = emptySet()
+                            },
+                            variant = XButtonVariant.Outline,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Cancel")
+                        }
+                        XButton(
+                            onClick = { confirmBulkDeleteTx = true },
+                            enabled = selectedTxIds.isNotEmpty(),
+                            variant = XButtonVariant.Destructive,
+                            modifier = Modifier.weight(1.4f).testTag("autocapture_tx_bulk_delete_button")
+                        ) {
+                            Icon(Icons.Outlined.DeleteOutline, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Text("Delete (${selectedTxIds.size})")
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -739,7 +1051,8 @@ fun AutoCaptureScreen(
         XSheet(
             onDismiss = { showAddSenderSheet = false },
             title = "Add tracked sender",
-            subtitle = "Enter the SMS sender code (e.g. HDFCBK, UBOI, SBIINB)."
+            subtitle = "Enter the SMS sender code (e.g. HDFCBK, UBOI, SBIINB).",
+            scrollable = true
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 XInput(
@@ -782,6 +1095,44 @@ fun AutoCaptureScreen(
                 onWipeRawSms()
             },
             onDismiss = { confirmWipeRaw = false }
+        )
+    }
+
+    if (confirmBulkDeleteTx && selectedTxIds.isNotEmpty()) {
+        val count = selectedTxIds.size
+        XDialog(
+            title = if (count == 1) "Delete 1 SMS transaction?" else "Delete $count SMS transactions?",
+            description = "Deletes these saved SMS transactions and updates account balances. You can tap Undo right after deleting.",
+            confirmLabel = "Delete ($count)",
+            destructive = true,
+            onConfirm = {
+                val ids = selectedTxIds
+                confirmBulkDeleteTx = false
+                txSelectionMode = false
+                selectedTxIds = emptySet()
+                onDeleteTransactionsBulk(ids)
+            },
+            onDismiss = { confirmBulkDeleteTx = false }
+        )
+    }
+
+    if (confirmBulkDeleteRules && (selectedRuleIds.isNotEmpty() || selectedMerchantKeys.isNotEmpty())) {
+        val total = selectedRuleIds.size + selectedMerchantKeys.size
+        XDialog(
+            title = if (total == 1) "Delete 1 learned rule?" else "Delete $total learned rules?",
+            description = "Future SMS will no longer auto-apply these category, payee, or account rules.",
+            confirmLabel = "Delete ($total)",
+            destructive = true,
+            onConfirm = {
+                val rIds = selectedRuleIds
+                val mKeys = selectedMerchantKeys
+                confirmBulkDeleteRules = false
+                ruleSelectionMode = false
+                selectedRuleIds = emptySet()
+                selectedMerchantKeys = emptySet()
+                onDeleteRulesBulk(rIds, mKeys)
+            },
+            onDismiss = { confirmBulkDeleteRules = false }
         )
     }
 }

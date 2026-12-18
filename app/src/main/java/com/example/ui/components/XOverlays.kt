@@ -106,6 +106,7 @@ fun XSheet(
     sheetState: SheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
     title: String? = null,
     subtitle: String? = null,
+    scrollable: Boolean = false,
     content: @Composable ColumnScope.() -> Unit
 ) {
     val colors = XTheme.colors
@@ -277,7 +278,17 @@ fun XSheet(
                                 }
                             }
                         }
-                        content()
+                        if (scrollable) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .weight(1f, fill = false)
+                                    .verticalScroll(rememberScrollState()),
+                                content = content
+                            )
+                        } else {
+                            content()
+                        }
                     }
                 }
             }

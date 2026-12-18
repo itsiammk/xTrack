@@ -129,4 +129,52 @@ class SmsHistoricalScannerAndBackupTest {
         assertEquals(0, preview.bankUpiMatched)
         assertEquals(0, preview.candidates.size)
     }
+
+    @Test
+    fun classifyMessages_respectsCustomDateRangeUpperCutoffAndLabel() {
+        val t0 = 1779080000000L
+        val templates = StarterSmsTemplates.defaults()
+        val startMs = t0 + 10_000L
+        val endMs = t0 + 50_000L
+        val rawInbox = listOf(
+            // Too old (before custom start)
+            HistoricalRawMessage(
+                sender = "AD-HDFCBK",
+                body = "Sent Rs.100.00 From HDFC Bank A/c *4821 To CHAI On 18/05/26 Ref 111000111000",
+                receivedAtMillis = t0
+            ),
+            // Inside custom range
+            HistoricalRawMessage(
+                sender = "AD-HDFCBK",
+                body = "Sent Rs.245.00 From HDFC Bank A/c *4821 To SWIGGY On 18/05/26 Ref 613988123456",
+                receivedAtMillis = t0 + 25_000L
+            ),
+            // Too new (after custom end)
+            HistoricalRawMessage(
+                sender = "AD-HDFCBK",
+                body = "Sent Rs.520.00 From HDFC Bank A/c *4821 To ZOMATO On 18/05/26 Ref 613988999111",
+                receivedAtMillis = t0 + 90_000L
+            )
+        )
+
+        val preview = SmsHistoricalScanner.classifyMessages(
+            monthsBack = 0,
+            cutoffMillis = startMs,
+            upperCutoffMillis = endMs,
+            startEpochDay = 20_590L,
+            endEpochDay = 20_591L,
+            rangeLabel = "18 May – 19 May",
+            rawMessages = rawInbox,
+            trackedRules = emptyList(),
+            templates = templates,
+            existingRawLogs = emptyList()
+        )
+
+        assertEquals(0, preview.monthsBack)
+        assertEquals("18 May – 19 May", preview.rangeLabel)
+        assertEquals(1, preview.totalSmsRead)
+        assertEquals(1, preview.readyLocalCount)
+        assertEquals(1, preview.candidates.size)
+        assertEquals(t0 + 25_000L, preview.candidates.single().receivedAtMillis)
+    }
 }

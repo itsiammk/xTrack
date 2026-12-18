@@ -1,17 +1,22 @@
 package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -20,6 +25,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.EditNote
@@ -36,7 +42,9 @@ import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -60,7 +68,11 @@ import com.example.ui.components.XButton
 import com.example.ui.components.XButtonSize
 import com.example.ui.components.XButtonVariant
 import com.example.ui.components.XCard
+import com.example.ui.components.XCheckbox
+import com.example.ui.components.XDialog
 import com.example.ui.components.XEmptyState
+import com.example.ui.components.XInput
+import com.example.ui.components.XSegmentedControl
 import com.example.ui.components.XSeparator
 import com.example.ui.components.XSheet
 import com.example.ui.theme.XTheme
@@ -77,14 +89,33 @@ fun InboxScreen(
     onRetryItem: (Long) -> Unit,
     onRetryAll: () -> Unit,
     onFileManually: (InboxItemEntity) -> Unit,
-    onDeleteItem: (InboxItemEntity) -> Unit
+    onDeleteItem: (InboxItemEntity) -> Unit,
+    onDeleteItemsBulk: (Set<Long>) -> Unit = {}
 ) {
-    BackHandler(onBack = onBack)
-
     val colors = XTheme.colors
     var doneExpanded by remember { mutableStateOf(false) }
     var actionItem by remember { mutableStateOf<InboxItemEntity?>(null) }
     var unknownAccountSheetItem by remember { mutableStateOf<InboxItemEntity?>(null) }
+    var selectionMode by remember { mutableStateOf(false) }
+    var selectedIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
+    var confirmBulkDelete by remember { mutableStateOf(false) }
+
+    BackHandler(onBack = onBack)
+    BackHandler(enabled = selectionMode) {
+        selectionMode = false
+        selectedIds = emptySet()
+    }
+
+    LaunchedEffect(state.inboxItems) {
+        val validIds = state.inboxItems.mapTo(hashSetOf()) { it.id }
+        val filtered = selectedIds.intersect(validIds)
+        if (filtered.size != selectedIds.size) {
+            selectedIds = filtered
+        }
+        if (state.inboxItems.isEmpty()) {
+            selectionMode = false
+        }
+    }
 
     val ready = remember(state.inboxItems) { state.inboxItems.filter { it.status == InboxStatus.READY_TO_REVIEW } }
     val waiting = remember(state.inboxItems) {
@@ -95,35 +126,91 @@ fun InboxScreen(
         state.inboxItems.filter { it.status == InboxStatus.CONFIRMED || it.status == InboxStatus.DISCARDED }.take(20)
     }
 
+    val selectableIds = remember(ready, waiting, failed, done, doneExpanded) {
+        buildList {
+            addAll(ready)
+            addAll(waiting)
+            addAll(failed)
+            if (doneExpanded) addAll(done)
+        }.map { it.id }.toSet()
+    }
+    val allVisibleSelected = selectableIds.isNotEmpty() && selectableIds.all { it in selectedIds }
+
+    fun toggleSelect(id: Long) {
+        selectedIds = if (id in selectedIds) selectedIds - id else selectedIds + id
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
     ) {
-        // Minimal top app bar
+        // Top bar (normal vs bulk select)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 8.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            IconButton(onClick = onBack, modifier = Modifier.testTag("inbox_back_button")) {
-                Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back", tint = colors.foreground)
-            }
-            Text(
-                text = "Inbox",
-                style = MaterialTheme.typography.titleLarge,
-                color = colors.foreground,
-                modifier = Modifier.weight(1f)
-            )
-            if (waiting.isNotEmpty() || failed.isNotEmpty()) {
+            if (selectionMode) {
+                IconButton(
+                    onClick = {
+                        selectionMode = false
+                        selectedIds = emptySet()
+                    },
+                    modifier = Modifier.testTag("inbox_select_close_button")
+                ) {
+                    Icon(Icons.Outlined.Close, contentDescription = "Cancel selection", tint = colors.foreground)
+                }
+                Text(
+                    text = "${selectedIds.size} selected",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = colors.foreground,
+                    modifier = Modifier.weight(1f)
+                )
                 XButton(
-                    onClick = onRetryAll,
+                    onClick = {
+                        selectedIds = if (allVisibleSelected) emptySet() else selectableIds
+                    },
                     variant = XButtonVariant.Outline,
                     size = XButtonSize.Sm,
-                    modifier = Modifier.testTag("inbox_retry_all_button")
+                    modifier = Modifier.testTag("inbox_select_all_button")
                 ) {
-                    Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Text("Retry all")
+                    Text(if (allVisibleSelected) "Deselect all" else "Select all")
+                }
+            } else {
+                IconButton(onClick = onBack, modifier = Modifier.testTag("inbox_back_button")) {
+                    Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back", tint = colors.foreground)
+                }
+                Text(
+                    text = "Inbox",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = colors.foreground,
+                    modifier = Modifier.weight(1f)
+                )
+                if (waiting.isNotEmpty() || failed.isNotEmpty()) {
+                    XButton(
+                        onClick = onRetryAll,
+                        variant = XButtonVariant.Outline,
+                        size = XButtonSize.Sm,
+                        modifier = Modifier.testTag("inbox_retry_all_button")
+                    ) {
+                        Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Text("Retry all")
+                    }
+                }
+                if (state.inboxItems.isNotEmpty()) {
+                    XButton(
+                        onClick = {
+                            selectionMode = true
+                            selectedIds = emptySet()
+                        },
+                        variant = XButtonVariant.Outline,
+                        size = XButtonSize.Sm,
+                        modifier = Modifier.testTag("inbox_select_mode_button")
+                    ) {
+                        Text("Select")
+                    }
                 }
             }
         }
@@ -137,7 +224,7 @@ fun InboxScreen(
             )
         } else {
             LazyColumn(
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier.weight(1f).fillMaxWidth(),
                 contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
@@ -146,6 +233,13 @@ fun InboxScreen(
                     items(ready, key = { it.id }) { item ->
                         InboxRow(
                             item = item,
+                            selectionMode = selectionMode,
+                            selected = item.id in selectedIds,
+                            onToggleSelect = { toggleSelect(item.id) },
+                            onLongClick = {
+                                selectionMode = true
+                                selectedIds = selectedIds + item.id
+                            },
                             onClick = { onOpenReview(item) },
                             onConfirmQuick = { onConfirmSmsQuick(item) },
                             onResolveP2p = { choice -> onResolveSmsP2p(item, choice) },
@@ -160,6 +254,13 @@ fun InboxScreen(
                     items(waiting, key = { it.id }) { item ->
                         InboxRow(
                             item = item,
+                            selectionMode = selectionMode,
+                            selected = item.id in selectedIds,
+                            onToggleSelect = { toggleSelect(item.id) },
+                            onLongClick = {
+                                selectionMode = true
+                                selectedIds = selectedIds + item.id
+                            },
                             onClick = { actionItem = item },
                             onDelete = { onDeleteItem(item) }
                         )
@@ -170,6 +271,13 @@ fun InboxScreen(
                     items(failed, key = { it.id }) { item ->
                         InboxRow(
                             item = item,
+                            selectionMode = selectionMode,
+                            selected = item.id in selectedIds,
+                            onToggleSelect = { toggleSelect(item.id) },
+                            onLongClick = {
+                                selectionMode = true
+                                selectedIds = selectedIds + item.id
+                            },
                             onClick = { actionItem = item },
                             onDelete = { onDeleteItem(item) }
                         )
@@ -180,6 +288,7 @@ fun InboxScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .defaultMinSize(minHeight = 48.dp)
                                 .clickable { doneExpanded = !doneExpanded }
                                 .padding(vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -201,6 +310,13 @@ fun InboxScreen(
                         items(done, key = { it.id }) { item ->
                             InboxRow(
                                 item = item,
+                                selectionMode = selectionMode,
+                                selected = item.id in selectedIds,
+                                onToggleSelect = { toggleSelect(item.id) },
+                                onLongClick = {
+                                    selectionMode = true
+                                    selectedIds = selectedIds + item.id
+                                },
                                 onClick = {
                                     if (item.status == InboxStatus.DISCARDED) actionItem = item
                                 },
@@ -210,7 +326,63 @@ fun InboxScreen(
                     }
                 }
             }
+
+            if (selectionMode) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(colors.background)
+                        .navigationBarsPadding()
+                ) {
+                    XSeparator()
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        XButton(
+                            onClick = {
+                                selectionMode = false
+                                selectedIds = emptySet()
+                            },
+                            variant = XButtonVariant.Outline,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Cancel")
+                        }
+                        XButton(
+                            onClick = { confirmBulkDelete = true },
+                            enabled = selectedIds.isNotEmpty(),
+                            variant = XButtonVariant.Destructive,
+                            modifier = Modifier.weight(1.4f).testTag("inbox_bulk_delete_button")
+                        ) {
+                            Icon(Icons.Outlined.DeleteOutline, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Text("Delete (${selectedIds.size})")
+                        }
+                    }
+                }
+            }
         }
+    }
+
+    if (confirmBulkDelete && selectedIds.isNotEmpty()) {
+        val count = selectedIds.size
+        XDialog(
+            title = if (count == 1) "Delete 1 inbox item?" else "Delete $count inbox items?",
+            description = "Removes the selected drafts from Inbox. You can tap Undo right after deleting.",
+            confirmLabel = "Delete ($count)",
+            destructive = true,
+            onConfirm = {
+                val ids = selectedIds
+                confirmBulkDelete = false
+                selectionMode = false
+                selectedIds = emptySet()
+                onDeleteItemsBulk(ids)
+            },
+            onDismiss = { confirmBulkDelete = false }
+        )
     }
 
     actionItem?.let { item ->
@@ -259,6 +431,10 @@ fun InboxScreen(
     unknownAccountSheetItem?.let { item ->
         val meta = remember(item.parsedJson) { SmsInboxMetaCodec.extractFromCommandJson(item.parsedJson) }
         val last4 = meta?.accountLast4.orEmpty()
+        var sheetTab by remember(item.id) {
+            mutableIntStateOf(if (state.activeAccounts.isNotEmpty()) 0 else 1)
+        }
+        var searchQuery by remember(item.id) { mutableStateOf("") }
         var newName by remember(item.id) { mutableStateOf(meta?.suggestedAccountLabel ?: "Account ••$last4") }
         val isCard = meta?.paymentMode == com.example.data.local.SmsPaymentMode.CARD
         var selectedNewType by remember(item.id) {
@@ -267,69 +443,103 @@ fun InboxScreen(
                 else com.example.data.local.AccountType.BANK
             )
         }
+        val filteredAccounts = remember(state.activeAccounts, searchQuery) {
+            val q = searchQuery.trim()
+            if (q.isEmpty()) state.activeAccounts
+            else state.activeAccounts.filter {
+                it.name.contains(q, ignoreCase = true) ||
+                    (it.last4?.contains(q, ignoreCase = true) == true) ||
+                    it.type.replace("_", " ").contains(q, ignoreCase = true)
+            }
+        }
         XSheet(
             onDismiss = { unknownAccountSheetItem = null },
-            title = "Unknown account ••$last4",
-            subtitle = "Link this 4-digit suffix to an existing account or create a new one so future SMS map automatically."
+            title = if (last4.isNotBlank()) "Unknown account ••$last4" else "Select account for SMS",
+            subtitle = "Remembered automatically for all other matching SMS in Inbox & future alerts.",
+            scrollable = true
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (state.activeAccounts.isNotEmpty()) {
-                    Text(
-                        text = "Link to existing account",
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                        color = colors.mutedForeground
+                    XSegmentedControl(
+                        options = listOf("Link existing (${state.activeAccounts.size})", "New account"),
+                        selectedIndex = sheetTab,
+                        onSelect = { sheetTab = it }
                     )
-                    state.activeAccounts.forEach { acc ->
-                        XButton(
-                            onClick = {
+                }
+
+                if (sheetTab == 0 && state.activeAccounts.isNotEmpty()) {
+                    if (state.activeAccounts.size > 4) {
+                        XInput(
+                            value = searchQuery,
+                            onValueChange = { searchQuery = it },
+                            placeholder = "Search accounts…",
+                            modifier = Modifier.testTag("unknown_account_search_input")
+                        )
+                    }
+                    if (filteredAccounts.isEmpty()) {
+                        Text(
+                            text = "No accounts match \"$searchQuery\".",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.mutedForeground
+                        )
+                    } else {
+                        filteredAccounts.forEach { acc ->
+                            XButton(
+                                onClick = {
+                                    unknownAccountSheetItem = null
+                                    onLinkUnknownSmsAccount(item, acc.id, null, null, last4)
+                                },
+                                variant = XButtonVariant.Outline,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                val last4Badge = acc.last4?.let { " · ••$it" }.orEmpty()
+                                Text("${acc.name} (${acc.type.replace("_", " ")})$last4Badge")
+                            }
+                        }
+                    }
+                    XButton(
+                        onClick = { sheetTab = 1 },
+                        variant = XButtonVariant.Secondary,
+                        modifier = Modifier.fillMaxWidth().testTag("unknown_account_switch_new_button")
+                    ) {
+                        Text("Create new account instead")
+                    }
+                } else {
+                    XInput(
+                        value = newName,
+                        onValueChange = { newName = it },
+                        label = "Account name",
+                        placeholder = if (last4.isNotBlank()) "e.g. HDFC ••$last4" else "e.g. HDFC Bank",
+                        modifier = Modifier.testTag("unknown_account_name_input")
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(
+                            com.example.data.local.AccountType.BANK to "Bank",
+                            com.example.data.local.AccountType.CREDIT_CARD to "Credit Card",
+                            com.example.data.local.AccountType.UPI to "UPI"
+                        ).forEach { (tKey, tLabel) ->
+                            XButton(
+                                onClick = { selectedNewType = tKey },
+                                variant = if (selectedNewType == tKey) XButtonVariant.Default else XButtonVariant.Outline,
+                                size = XButtonSize.Sm,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text(tLabel, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                    XButton(
+                        onClick = {
+                            if (newName.isNotBlank()) {
                                 unknownAccountSheetItem = null
-                                onLinkUnknownSmsAccount(item, acc.id, null, null, last4)
-                            },
-                            variant = XButtonVariant.Outline,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text("${acc.name} (${acc.type.replace("_", " ")})")
-                        }
+                                onLinkUnknownSmsAccount(item, null, newName, selectedNewType, last4)
+                            }
+                        },
+                        enabled = newName.isNotBlank(),
+                        modifier = Modifier.fillMaxWidth().testTag("unknown_account_create_button")
+                    ) {
+                        Text("Create, remember & save")
                     }
-                    XSeparator()
-                }
-                Text(
-                    text = "Or create new account",
-                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                    color = colors.mutedForeground
-                )
-                com.example.ui.components.XInput(
-                    value = newName,
-                    onValueChange = { newName = it },
-                    label = "Account name",
-                    placeholder = "e.g. HDFC ••$last4"
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(
-                        com.example.data.local.AccountType.BANK to "Bank",
-                        com.example.data.local.AccountType.CREDIT_CARD to "Credit Card",
-                        com.example.data.local.AccountType.UPI to "UPI"
-                    ).forEach { (tKey, tLabel) ->
-                        XButton(
-                            onClick = { selectedNewType = tKey },
-                            variant = if (selectedNewType == tKey) XButtonVariant.Default else XButtonVariant.Outline,
-                            size = XButtonSize.Sm,
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text(tLabel)
-                        }
-                    }
-                }
-                XButton(
-                    onClick = {
-                        if (newName.isNotBlank()) {
-                            unknownAccountSheetItem = null
-                            onLinkUnknownSmsAccount(item, null, newName, selectedNewType, last4)
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text("Create account & save transaction")
                 }
             }
         }
@@ -346,10 +556,14 @@ private fun SectionLabel(text: String) {
     )
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 private fun InboxRow(
     item: InboxItemEntity,
+    selectionMode: Boolean = false,
+    selected: Boolean = false,
+    onToggleSelect: () -> Unit = {},
+    onLongClick: () -> Unit = {},
     onClick: () -> Unit,
     onConfirmQuick: (() -> Unit)? = null,
     onResolveP2p: ((String) -> Unit)? = null,
@@ -365,7 +579,7 @@ private fun InboxRow(
     val confPct = item.confidence ?: smsMeta?.confidence
     val dismissState = rememberSwipeToDismissBoxState(
         confirmValueChange = { value ->
-            if (value == SwipeToDismissBoxValue.EndToStart) {
+            if (!selectionMode && value == SwipeToDismissBoxValue.EndToStart) {
                 onDelete()
                 true
             } else false
@@ -387,17 +601,21 @@ private fun InboxRow(
         else -> item.status to XBadgeVariant.Outline
     }
 
+    val cardShape = RoundedCornerShape(if (colors.isGlass) 20.dp else 12.dp)
+
     SwipeToDismissBox(
         state = dismissState,
         enableDismissFromStartToEnd = false,
+        enableDismissFromEndToStart = !selectionMode,
         backgroundContent = {
-            val swipingToDelete = dismissState.dismissDirection == SwipeToDismissBoxValue.EndToStart ||
-                dismissState.targetValue == SwipeToDismissBoxValue.EndToStart
-            val shape = RoundedCornerShape(if (colors.isGlass) 20.dp else 12.dp)
+            val swipingToDelete = !selectionMode && (
+                dismissState.dismissDirection == SwipeToDismissBoxValue.EndToStart ||
+                    dismissState.targetValue == SwipeToDismissBoxValue.EndToStart
+                )
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .clip(shape)
+                    .clip(cardShape)
                     .background(if (swipingToDelete) colors.destructiveMuted else Color.Transparent)
                     .padding(horizontal = 20.dp),
                 contentAlignment = Alignment.CenterEnd
@@ -412,55 +630,86 @@ private fun InboxRow(
             }
         }
     ) {
-        XCard(onClick = onClick, contentPadding = 14.dp) {
-            if (isSms) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    XBadge(text = "SMS", variant = XBadgeVariant.Secondary)
-                    confPct?.let { pct ->
-                        XBadge(
-                            text = "$pct%",
-                            variant = if (pct >= 75) XBadgeVariant.Success else XBadgeVariant.Warning
-                        )
+        XCard(
+            onClick = null,
+            contentPadding = 14.dp,
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(cardShape)
+                .then(
+                    if (selectionMode && selected) {
+                        Modifier.border(1.5.dp, colors.primary, cardShape)
+                    } else Modifier
+                )
+                .combinedClickable(
+                    onClick = { if (selectionMode) onToggleSelect() else onClick() },
+                    onLongClick = onLongClick
+                )
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (selectionMode) {
+                    XCheckbox(
+                        checked = selected,
+                        onCheckedChange = { onToggleSelect() },
+                        contentDescription = "Select inbox item",
+                        modifier = Modifier.testTag("inbox_item_checkbox_${item.id}")
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    if (isSms) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            XBadge(text = "SMS", variant = XBadgeVariant.Secondary)
+                            confPct?.let { pct ->
+                                XBadge(
+                                    text = "$pct%",
+                                    variant = if (pct >= 75) XBadgeVariant.Success else XBadgeVariant.Warning
+                                )
+                            }
+                            if (smsMeta?.appliedLearnedRule == true) {
+                                XBadge(text = "Learned rule", variant = XBadgeVariant.Success)
+                            }
+                            smsMeta?.sender?.takeIf { it.isNotBlank() }?.let { sender ->
+                                Text(
+                                    text = sender,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.mutedForeground,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
                     }
-                    if (smsMeta?.appliedLearnedRule == true) {
-                        XBadge(text = "Learned rule", variant = XBadgeVariant.Success)
-                    }
-                    smsMeta?.sender?.takeIf { it.isNotBlank() }?.let { sender ->
+                    Text(
+                        text = item.rawText,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.foreground,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
                         Text(
-                            text = sender,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = colors.mutedForeground,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            text = DateUtils.formatDateTimeMillis(item.createdAt),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.mutedForeground
                         )
+                        XBadge(text = badgeText, variant = badgeVariant)
                     }
                 }
             }
-            Text(
-                text = item.rawText,
-                style = MaterialTheme.typography.bodyMedium,
-                color = colors.foreground,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
-            Spacer(Modifier.height(8.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    text = DateUtils.formatDateTimeMillis(item.createdAt),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.mutedForeground
-                )
-                XBadge(text = badgeText, variant = badgeVariant)
-            }
-            if (isSms && item.status == InboxStatus.READY_TO_REVIEW && onEditClick != null) {
+            if (!selectionMode && isSms && item.status == InboxStatus.READY_TO_REVIEW && onEditClick != null) {
                 if (smsMeta?.isUnknownAccount == true && onLinkUnknownAccount != null) {
                     Spacer(Modifier.height(8.dp))
                     Text(

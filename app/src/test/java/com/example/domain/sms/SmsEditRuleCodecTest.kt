@@ -141,4 +141,76 @@ class SmsEditRuleCodecTest {
         )
         assertNull(unmatched)
     }
+
+    @Test
+    fun findLearnedAccountRule_matchesExactAndCrossSenderLast4AndRejectsMismatch() {
+        val hdfc4821Rule = SmsEditRule(
+            id = "acc:HDFCBK|4821",
+            kind = SmsEditRuleKind.ACCOUNT,
+            signature = SmsEditRuleCodec.buildAccountLast4Signature("VM-HDFCBK", "4821"),
+            targetCommandType = CommandType.EXPENSE,
+            preferredAccountId = 11L,
+            preferredAccountName = "HDFC Millennia",
+            sourceAccountLast4 = "4821"
+        )
+        val unrelatedMsgRule = SmsEditRule(
+            id = "msg:HDFCBK|SWIGGY",
+            kind = SmsEditRuleKind.MESSAGE,
+            signature = SmsEditRuleCodec.buildMessageSignature("VM-HDFCBK", "Rs 200 debited to SWIGGY"),
+            targetCommandType = CommandType.EXPENSE,
+            preferredAccountId = 99L,
+            preferredAccountName = "Other Account",
+            sourceAccountLast4 = "9999"
+        )
+        val senderFallbackRule = SmsEditRule(
+            id = "acc:SND|UBOI",
+            kind = SmsEditRuleKind.ACCOUNT,
+            signature = SmsEditRuleCodec.buildAccountSenderSignature("AD-UBOI"),
+            targetCommandType = CommandType.EXPENSE,
+            preferredAccountId = 22L,
+            preferredAccountName = "Union Savings"
+        )
+
+        val rules = listOf(unrelatedMsgRule, hdfc4821Rule, senderFallbackRule)
+
+        // Exact sender + last4
+        val hitExact = SmsEditRuleCodec.findLearnedAccountRule(
+            rules = rules,
+            sender = "AD-HDFCBK",
+            body = "Spent Rs 500 on card 4821",
+            last4 = "4821",
+            merchantRaw = "AMAZON"
+        )
+        assertEquals(11L, hitExact?.preferredAccountId)
+
+        // Same 4 digits reported under different bank sender header still matches ACCOUNT rule
+        val hitCrossHeader = SmsEditRuleCodec.findLearnedAccountRule(
+            rules = rules,
+            sender = "VK-HDFCCC",
+            body = "Card ending 4821 spent Rs 850",
+            last4 = "4821",
+            merchantRaw = "UBER"
+        )
+        assertEquals(11L, hitCrossHeader?.preferredAccountId)
+
+        // Different last4 (7777) must NOT match 4821 or 9999 rules
+        val missDifferentLast4 = SmsEditRuleCodec.findLearnedAccountRule(
+            rules = rules,
+            sender = "VM-HDFCBK",
+            body = "Rs 200 debited from 7777 to SWIGGY",
+            last4 = "7777",
+            merchantRaw = "SWIGGY"
+        )
+        assertNull(missDifferentLast4)
+
+        // No last4 falls back to sender rule
+        val hitSenderOnly = SmsEditRuleCodec.findLearnedAccountRule(
+            rules = rules,
+            sender = "AX-UBOI",
+            body = "Rs 150 debited via UPI",
+            last4 = null,
+            merchantRaw = "CHAI"
+        )
+        assertEquals(22L, hitSenderOnly?.preferredAccountId)
+    }
 }

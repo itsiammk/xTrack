@@ -192,6 +192,7 @@ internal fun SettingsSheetsHost(
     }
 
     if (showAccountsSheet) {
+        var accSheetTab by remember { mutableIntStateOf(if (state.accounts.isEmpty()) 1 else 0) }
         var newAccName by remember { mutableStateOf("") }
         var newAccType by remember { mutableIntStateOf(0) }
         var newAccLast4 by remember { mutableStateOf("") }
@@ -199,84 +200,123 @@ internal fun SettingsSheetsHost(
         var newCcStmt by remember { mutableStateOf("") }
         var newCcDue by remember { mutableStateOf("") }
         val isNewCard = AccountType.all[newAccType] == AccountType.CREDIT_CARD
-        XSheet(onDismiss = onDismissAccountsSheet, title = "Manage accounts") {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                state.accounts.forEach { acc ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(acc.name + if (acc.archived) " (Archived)" else "", style = MaterialTheme.typography.bodyMedium, color = colors.foreground)
-                            val meta = buildList {
-                                add(acc.type.replace("_", " "))
-                                acc.last4?.let { add("••$it") }
-                                if (acc.type == AccountType.CREDIT_CARD && acc.dueDay != null) {
-                                    add("Due ${DateUtils.formatOrdinalDay(acc.dueDay)}")
-                                }
-                            }.joinToString(" · ")
-                            Text(meta, style = MaterialTheme.typography.bodySmall, color = colors.mutedForeground)
-                        }
-                        XButton(
-                            onClick = { onArchiveOrDeleteAccount(acc) },
-                            variant = XButtonVariant.Outline,
-                            size = XButtonSize.Sm
-                        ) { Text(if (acc.archived) "Restore" else "Archive / Delete") }
-                    }
-                    XSeparator()
-                }
-                Spacer(Modifier.height(4.dp))
-                XInput(value = newAccName, onValueChange = { newAccName = it }, label = "Add new account", placeholder = "Account name")
-                XSegmentedControl(listOf("Bank", "Cash", "UPI", "Card"), newAccType, { newAccType = it })
-                XInput(
-                    value = newAccLast4,
-                    onValueChange = { newAccLast4 = it.filter { ch -> ch.isDigit() }.take(4) },
-                    label = "Account / Card last 4 digits (optional, for SMS matching)",
-                    placeholder = "e.g. 4821"
+        XSheet(
+            onDismiss = onDismissAccountsSheet,
+            title = "Manage accounts",
+            scrollable = true
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                XSegmentedControl(
+                    options = listOf("Existing (${state.accounts.size})", "Add new"),
+                    selectedIndex = accSheetTab,
+                    onSelect = { accSheetTab = it }
                 )
-                if (isNewCard) {
-                    XInput(value = newCcLimit, onValueChange = { newCcLimit = it }, label = "Credit limit (INR, optional)", placeholder = "e.g. 1,50,000")
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        XInput(
-                            value = newCcStmt,
-                            onValueChange = { newCcStmt = it.filter { ch -> ch.isDigit() }.take(2) },
-                            label = "Stmt day",
-                            placeholder = "1–31",
-                            modifier = Modifier.weight(1f)
+                if (accSheetTab == 0) {
+                    if (state.accounts.isEmpty()) {
+                        Text(
+                            text = "No accounts yet. Tap Add new to create one.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.mutedForeground
                         )
-                        XInput(
-                            value = newCcDue,
-                            onValueChange = { newCcDue = it.filter { ch -> ch.isDigit() }.take(2) },
-                            label = "Due day",
-                            placeholder = "1–31",
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                }
-                XButton(
-                    onClick = {
-                        if (newAccName.isNotBlank()) {
-                            val type = AccountType.all[newAccType]
-                            onSaveAccount(
-                                AccountEntity(
-                                    name = newAccName.trim(),
-                                    type = type,
-                                    creditLimitPaise = if (type == AccountType.CREDIT_CARD) MoneyUtils.parseHinglishAmountToPaise(newCcLimit)?.takeIf { it > 0L } else null,
-                                    statementDay = if (type == AccountType.CREDIT_CARD) newCcStmt.toIntOrNull()?.takeIf { it in 1..31 } else null,
-                                    dueDay = if (type == AccountType.CREDIT_CARD) newCcDue.toIntOrNull()?.takeIf { it in 1..31 } else null,
-                                    last4 = newAccLast4.takeIf { it.length == 4 }
-                                )
-                            )
-                            newAccName = ""
-                            newAccLast4 = ""
-                            newCcLimit = ""
-                            newCcStmt = ""
-                            newCcDue = ""
+                    } else {
+                        state.accounts.forEachIndexed { idx, acc ->
+                            if (idx > 0) XSeparator()
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                    Text(
+                                        text = acc.name + if (acc.archived) " (Archived)" else "",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = colors.foreground
+                                    )
+                                    val meta = buildList {
+                                        add(acc.type.replace("_", " "))
+                                        acc.last4?.let { add("••$it") }
+                                        if (acc.type == AccountType.CREDIT_CARD && acc.dueDay != null) {
+                                            add("Due ${DateUtils.formatOrdinalDay(acc.dueDay)}")
+                                        }
+                                    }.joinToString(" · ")
+                                    Text(meta, style = MaterialTheme.typography.bodySmall, color = colors.mutedForeground)
+                                }
+                                XButton(
+                                    onClick = { onArchiveOrDeleteAccount(acc) },
+                                    variant = XButtonVariant.Outline,
+                                    size = XButtonSize.Sm
+                                ) { Text(if (acc.archived) "Restore" else "Archive / Delete") }
+                            }
                         }
-                    },
-                    modifier = Modifier.fillMaxWidth()
-                ) { Text("Add account") }
+                    }
+                    XButton(
+                        onClick = { accSheetTab = 1 },
+                        variant = XButtonVariant.Outline,
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("Add new account") }
+                } else {
+                    XInput(
+                        value = newAccName,
+                        onValueChange = { newAccName = it },
+                        label = "Account name",
+                        placeholder = "e.g. HDFC Bank, ICICI Card"
+                    )
+                    XSegmentedControl(listOf("Bank", "Cash", "UPI", "Card"), newAccType, { newAccType = it })
+                    XInput(
+                        value = newAccLast4,
+                        onValueChange = { newAccLast4 = it.filter { ch -> ch.isDigit() }.take(4) },
+                        label = "Account / Card last 4 digits (optional, for SMS matching)",
+                        placeholder = "e.g. 4821"
+                    )
+                    if (isNewCard) {
+                        XInput(
+                            value = newCcLimit,
+                            onValueChange = { newCcLimit = it },
+                            label = "Credit limit (INR, optional)",
+                            placeholder = "e.g. 1,50,000"
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            XInput(
+                                value = newCcStmt,
+                                onValueChange = { newCcStmt = it.filter { ch -> ch.isDigit() }.take(2) },
+                                label = "Stmt day",
+                                placeholder = "1–31",
+                                modifier = Modifier.weight(1f)
+                            )
+                            XInput(
+                                value = newCcDue,
+                                onValueChange = { newCcDue = it.filter { ch -> ch.isDigit() }.take(2) },
+                                label = "Due day",
+                                placeholder = "1–31",
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                    XButton(
+                        onClick = {
+                            if (newAccName.isNotBlank()) {
+                                val type = AccountType.all[newAccType]
+                                onSaveAccount(
+                                    AccountEntity(
+                                        name = newAccName.trim(),
+                                        type = type,
+                                        creditLimitPaise = if (type == AccountType.CREDIT_CARD) MoneyUtils.parseHinglishAmountToPaise(newCcLimit)?.takeIf { it > 0L } else null,
+                                        statementDay = if (type == AccountType.CREDIT_CARD) newCcStmt.toIntOrNull()?.takeIf { it in 1..31 } else null,
+                                        dueDay = if (type == AccountType.CREDIT_CARD) newCcDue.toIntOrNull()?.takeIf { it in 1..31 } else null,
+                                        last4 = newAccLast4.takeIf { it.length == 4 }
+                                    )
+                                )
+                                newAccName = ""
+                                newAccLast4 = ""
+                                newCcLimit = ""
+                                newCcStmt = ""
+                                newCcDue = ""
+                                accSheetTab = 0
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("Add account") }
+                }
             }
         }
     }

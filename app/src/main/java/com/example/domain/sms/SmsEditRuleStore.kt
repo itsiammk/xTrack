@@ -17,11 +17,12 @@ import com.example.domain.util.DateUtils
 object SmsEditRuleKind {
     const val MESSAGE = "MESSAGE"
     const val MERCHANT = "MERCHANT"
+    const val ACCOUNT = "ACCOUNT"
 }
 
 data class SmsEditRule(
     val id: String,
-    val kind: String, // MESSAGE | MERCHANT
+    val kind: String, // MESSAGE | MERCHANT | ACCOUNT
     val signature: String,
     val targetCommandType: String,
     val preferredPayee: String? = null,
@@ -138,6 +139,73 @@ object SmsEditRuleCodec {
             bankHint = SmsMessageFilter.inferBankDisplayName(sender, body),
             templateQualityScore = 40
         )
+    }
+
+    fun normalizeLast4(raw: String?): String? =
+        raw?.filter { it.isDigit() }?.takeLast(4)?.takeIf { it.length == 4 }
+
+    fun buildAccountLast4Signature(sender: String, last4: String): String {
+        val clean4 = normalizeLast4(last4) ?: last4.trim().takeLast(4)
+        val senderCore = SmsMessageFilter.extractSenderCore(sender).ifBlank { "ANY" }
+        return "L4|$senderCore|$clean4"
+    }
+
+    fun buildAccountSenderSignature(sender: String): String {
+        val senderCore = SmsMessageFilter.extractSenderCore(sender).ifBlank {
+            sender.trim().uppercase().ifBlank { "SMS" }
+        }
+        return "SND|$senderCore"
+    }
+
+    /**
+     * Resolves a user-remembered account/card rule for this SMS.
+     * Prioritizes exact (sender + last4) -> matching last4 -> exact message pattern (when compatible) -> sender/merchant fallback.
+     */
+    fun findLearnedAccountRule(
+        rules: List<SmsEditRule>,
+        sender: String,
+        body: String,
+        last4: String?,
+        merchantRaw: String?
+    ): SmsEditRule? {
+        val withAcc = rules.filter { it.preferredAccountId != null }
+        if (withAcc.isEmpty()) return null
+
+        val clean4 = normalizeLast4(last4)
+        if (clean4 != null) {
+            val exactL4Sig = buildAccountLast4Signature(sender, clean4)
+            withAcc.firstOrNull { it.kind == SmsEditRuleKind.ACCOUNT && it.signature == exactL4Sig }
+                ?.let { return it }
+            withAcc.firstOrNull {
+                it.kind == SmsEditRuleKind.ACCOUNT &&
+                    it.signature.startsWith("L4|") &&
+                    normalizeLast4(it.sourceAccountLast4) == clean4
+            }?.let { return it }
+        }
+
+        val msgSig = buildMessageSignature(sender, body)
+        withAcc.firstOrNull { rule ->
+            rule.kind == SmsEditRuleKind.MESSAGE &&
+                rule.signature == msgSig &&
+                (clean4 == null ||
+                    normalizeLast4(rule.sourceAccountLast4) == null ||
+                    normalizeLast4(rule.sourceAccountLast4) == clean4)
+        }?.let { return it }
+
+        if (clean4 == null) {
+            val sndSig = buildAccountSenderSignature(sender)
+            withAcc.firstOrNull { it.kind == SmsEditRuleKind.ACCOUNT && it.signature == sndSig }
+                ?.let { return it }
+
+            val mKey = MerchantNormalizer.normalizeKey(merchantRaw)
+            if (mKey.isNotEmpty()) {
+                withAcc.firstOrNull {
+                    it.kind == SmsEditRuleKind.MERCHANT &&
+                        (it.signature == mKey || MerchantNormalizer.tokenSimilarity(it.signature, mKey) >= 0.85)
+                }?.let { return it }
+            }
+        }
+        return null
     }
 
     fun findBestMatch(
@@ -271,6 +339,16 @@ class SmsEditLearner(
     suspend fun findMatchingRule(sender: String, body: String, merchantRaw: String?): SmsEditRule? {
         val rules = loadRules()
         return SmsEditRuleCodec.findBestMatch(rules, sender, body, merchantRaw)
+    }
+
+    suspend fun findLearnedAccountRule(
+        sender: String,
+        body: String,
+        last4: String?,
+        merchantRaw: String?
+    ): SmsEditRule? {
+        val rules = loadRules()
+        return SmsEditRuleCodec.findLearnedAccountRule(rules, sender, body, last4, merchantRaw)
     }
 
     /**
@@ -409,10 +487,89 @@ class SmsEditLearner(
         }
     }
 
+    suspend fun deleteRulesBulk(ruleIds: Set<String>, merchantKeys: Set<String>) {
+        if (ruleIds.isEmpty() && merchantKeys.isEmpty()) return
+        for (k in merchantKeys) {
+            db.merchantMemoryDao().deleteByKey(k)
+        }
+        val current = loadRules()
+        val allRemovedIds = ruleIds + merchantKeys.map { "mer:$it" }
+        val updated = current.filterNot { it.id in allRemovedIds }
+        if (updated.size != current.size) {
+            prefs.setSmsEditRulesJson(SmsEditRuleCodec.encode(updated))
+        }
+    }
+
     suspend fun deleteRulesForMerchantKey(merchantKey: String) {
         db.merchantMemoryDao().deleteByKey(merchantKey)
         val ruleId = "mer:$merchantKey"
         deleteRuleById(ruleId)
+    }
+
+    suspend fun rememberAccountMapping(
+        sender: String,
+        last4: String?,
+        body: String?,
+        accountId: Long,
+        accountName: String,
+        cmdTypeHint: String = CommandType.EXPENSE
+    ) {
+        val cleanLast4 = SmsEditRuleCodec.normalizeLast4(last4)
+        val senderCore = SmsMessageFilter.extractSenderCore(sender)
+        if (cleanLast4 == null && senderCore.isBlank()) return
+
+        val now = System.currentTimeMillis()
+        val snippet = body?.trim()?.replace('\n', ' ')?.take(72)
+        val currentRules = loadRules().toMutableList()
+
+        fun upsert(rule: SmsEditRule) {
+            val idx = currentRules.indexOfFirst { it.id == rule.id }
+            if (idx >= 0) {
+                val prev = currentRules[idx]
+                currentRules[idx] = rule.copy(
+                    hitCount = prev.hitCount + 1,
+                    sampleSnippet = rule.sampleSnippet ?: prev.sampleSnippet
+                )
+            } else {
+                currentRules.add(0, rule)
+            }
+        }
+
+        if (cleanLast4 != null) {
+            val sig = SmsEditRuleCodec.buildAccountLast4Signature(sender, cleanLast4)
+            upsert(
+                SmsEditRule(
+                    id = "acc:$sig",
+                    kind = SmsEditRuleKind.ACCOUNT,
+                    signature = sig,
+                    targetCommandType = cmdTypeHint,
+                    preferredAccountId = accountId,
+                    preferredAccountName = accountName,
+                    sourceAccountLast4 = cleanLast4,
+                    sampleSnippet = snippet,
+                    updatedAtMillis = now
+                )
+            )
+        } else {
+            val sig = SmsEditRuleCodec.buildAccountSenderSignature(sender)
+            upsert(
+                SmsEditRule(
+                    id = "acc:$sig",
+                    kind = SmsEditRuleKind.ACCOUNT,
+                    signature = sig,
+                    targetCommandType = cmdTypeHint,
+                    preferredAccountId = accountId,
+                    preferredAccountName = accountName,
+                    sampleSnippet = snippet,
+                    updatedAtMillis = now
+                )
+            )
+        }
+
+        val accRules = currentRules.filter { it.kind == SmsEditRuleKind.ACCOUNT }.sortedByDescending { it.updatedAtMillis }
+        val otherRules = currentRules.filter { it.kind != SmsEditRuleKind.ACCOUNT }.sortedByDescending { it.updatedAtMillis }
+        val combined = (accRules + otherRules).take(200)
+        prefs.setSmsEditRulesJson(SmsEditRuleCodec.encode(combined))
     }
 
     private suspend fun saveRulesForSms(
@@ -499,10 +656,45 @@ class SmsEditLearner(
             )
         }
 
-        // Keep up to 150 most recently used edit rules
-        val trimmed = currentRules
-            .sortedByDescending { it.updatedAtMillis }
-            .take(150)
+        if (accountId != null && !accountName.isNullOrBlank()) {
+            val clean4 = SmsEditRuleCodec.normalizeLast4(sourceLast4)
+            val senderCore = SmsMessageFilter.extractSenderCore(sender)
+            if (clean4 != null) {
+                val accSig = SmsEditRuleCodec.buildAccountLast4Signature(sender, clean4)
+                upsertRule(
+                    SmsEditRule(
+                        id = "acc:$accSig",
+                        kind = SmsEditRuleKind.ACCOUNT,
+                        signature = accSig,
+                        targetCommandType = targetType,
+                        preferredAccountId = accountId,
+                        preferredAccountName = accountName,
+                        sourceAccountLast4 = clean4,
+                        sampleSnippet = snippet,
+                        updatedAtMillis = now
+                    )
+                )
+            } else if (senderCore.isNotBlank()) {
+                val accSig = SmsEditRuleCodec.buildAccountSenderSignature(sender)
+                upsertRule(
+                    SmsEditRule(
+                        id = "acc:$accSig",
+                        kind = SmsEditRuleKind.ACCOUNT,
+                        signature = accSig,
+                        targetCommandType = targetType,
+                        preferredAccountId = accountId,
+                        preferredAccountName = accountName,
+                        sampleSnippet = snippet,
+                        updatedAtMillis = now
+                    )
+                )
+            }
+        }
+
+        // Keep up to 200 most recently used edit rules (prioritizing ACCOUNT rules)
+        val accRules = currentRules.filter { it.kind == SmsEditRuleKind.ACCOUNT }.sortedByDescending { it.updatedAtMillis }
+        val otherRules = currentRules.filter { it.kind != SmsEditRuleKind.ACCOUNT }.sortedByDescending { it.updatedAtMillis }
+        val trimmed = (accRules + otherRules).take(200)
         prefs.setSmsEditRulesJson(SmsEditRuleCodec.encode(trimmed))
 
         // Mirror into Room merchant_memory so Auto Capture screen & category hints stay unified

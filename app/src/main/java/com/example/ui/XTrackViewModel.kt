@@ -7,6 +7,7 @@ import android.util.Log
 import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import androidx.room.withTransaction
 import com.example.XTrackApp
 import com.example.ai.AiQueryAnswer
 import com.example.ai.ApiKeyTestResult
@@ -30,6 +31,7 @@ import com.example.data.local.InboxInputType
 import com.example.data.local.InboxItemEntity
 import com.example.data.local.InboxStatus
 import com.example.data.local.LedgerEntryEntity
+import com.example.data.local.LedgerKind
 import com.example.data.local.MerchantMemoryEntity
 import com.example.data.local.ParseErrorCode
 import com.example.data.local.ParseTemplateEntity
@@ -37,6 +39,7 @@ import com.example.data.local.PersonEntity
 import com.example.data.local.RecurringRuleEntity
 import com.example.data.local.ReminderEntity
 import com.example.data.local.ReminderRepeat
+import com.example.data.local.SmsProcessStatus
 import com.example.data.local.SmsRawEntity
 import com.example.data.local.TodoEntity
 import com.example.data.local.TransactionEntity
@@ -49,6 +52,7 @@ import com.example.domain.ExecutionUndoBatch
 import com.example.domain.sms.HistoricalSmsPreview
 import com.example.domain.sms.HistoricalSmsProgress
 import com.example.domain.sms.MerchantNormalizer
+import com.example.domain.sms.SmsEditRuleCodec
 import com.example.domain.sms.SmsInboxMetaCodec
 import com.example.domain.sms.SmsTrackedSenderCodec
 import com.example.domain.sms.TrackedSenderRule
@@ -643,17 +647,34 @@ class XTrackViewModel(application: Application) : AndroidViewModel(application) 
             )
             prefsRepo.saveHabits(updatedHabits)
 
-            val learnedSmsRule = withContext(Dispatchers.IO) {
+            val (learnedSmsRule, updatedPendingSmsCount) = withContext(Dispatchers.IO) {
                 val learned = container.smsEditLearner.learnFromInboxConfirmation(
                     inboxItem = inboxItem,
                     originalCommands = originalCommands,
                     confirmedCommands = confirmedCommands,
                     categories = _uiState.value.categories
                 )
-                if (inboxItem.smsId != null) {
+                var propagated = 0
+                if (inboxItem.smsId != null && learned) {
+                    val chosenAccId = confirmedCommands.firstOrNull {
+                        it.type != CommandType.UNKNOWN && it.accountId != null
+                    }?.accountId
+                    val chosenAcc = chosenAccId?.let { id ->
+                        _uiState.value.accounts.firstOrNull { it.id == id } ?: container.db.accountDao().getById(id)
+                    }
+                    if (chosenAcc != null) {
+                        val meta = SmsInboxMetaCodec.extractFromCommandJson(inboxItem.parsedJson)
+                        val rawSms = container.db.smsRawDao().getById(inboxItem.smsId)
+                        propagated = container.smsProcessorPipeline.applyLearnedAccountToPendingInbox(
+                            account = chosenAcc,
+                            sender = rawSms?.sender ?: meta?.sender.orEmpty(),
+                            last4 = meta?.accountLast4,
+                            excludeInboxId = inboxItem.id
+                        )
+                    }
                     container.smsProcessorPipeline.refreshDailySummaryNotification()
                 }
-                learned
+                learned to propagated
             }
 
             lastUndoBatch = batch
@@ -662,7 +683,12 @@ class XTrackViewModel(application: Application) : AndroidViewModel(application) 
                 pipeline.evaluateBudgets(batch.touchedExpenseCategoryIds)
             }
             _uiState.update { it.copy(activeReview = null) }
-            val ruleSuffix = if (learnedSmsRule) " · Rule saved for similar SMS" else ""
+            val ruleSuffix = when {
+                learnedSmsRule && updatedPendingSmsCount > 0 ->
+                    " · Rule saved + updated $updatedPendingSmsCount other SMS"
+                learnedSmsRule -> " · Rule saved for similar SMS"
+                else -> ""
+            }
             val label = when {
                 quickSave && confirmedCommands.size == 1 -> {
                     val summary = confirmedCommands.first().understood.takeIf { it.isNotBlank() }
@@ -754,10 +780,51 @@ class XTrackViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun deleteInboxItem(item: InboxItemEntity) {
+        deleteInboxItems(setOf(item.id))
+    }
+
+    fun deleteInboxItems(itemIds: Set<Long>) {
+        if (itemIds.isEmpty()) return
         viewModelScope.launch {
-            repo.deleteInboxItem(item.id)
-            emitToast("Deleted inbox item", actionLabel = "Undo") {
-                viewModelScope.launch { repo.insertInboxItem(item) }
+            val snapshots = withContext(Dispatchers.IO) {
+                val list = mutableListOf<Pair<InboxItemEntity, String?>>()
+                container.db.withTransaction {
+                    for (id in itemIds) {
+                        val existing = container.db.inboxDao().getById(id) ?: continue
+                        val priorStatus = existing.smsId?.let { sId ->
+                            container.db.smsRawDao().getById(sId)?.processedStatus
+                        }
+                        list.add(existing to priorStatus)
+                        container.db.inboxDao().deleteById(id)
+                        existing.smsId?.let { sId ->
+                            container.db.smsRawDao().updateStatus(sId, SmsProcessStatus.IGNORED)
+                        }
+                    }
+                }
+                if (list.any { it.first.smsId != null }) {
+                    container.smsProcessorPipeline.refreshDailySummaryNotification()
+                }
+                list
+            }
+            if (snapshots.isEmpty()) return@launch
+            val label = if (snapshots.size == 1) "Deleted inbox item" else "Deleted ${snapshots.size} inbox items"
+            emitToast(label, actionLabel = "Undo", durationMs = 8_000L) {
+                viewModelScope.launch {
+                    withContext(Dispatchers.IO) {
+                        container.db.withTransaction {
+                            for ((item, priorStatus) in snapshots) {
+                                container.db.inboxDao().insert(item)
+                                val sId = item.smsId
+                                if (sId != null && !priorStatus.isNullOrBlank()) {
+                                    container.db.smsRawDao().updateStatus(sId, priorStatus)
+                                }
+                            }
+                        }
+                        if (snapshots.any { it.first.smsId != null }) {
+                            container.smsProcessorPipeline.refreshDailySummaryNotification()
+                        }
+                    }
+                }
             }
         }
     }
@@ -856,6 +923,16 @@ class XTrackViewModel(application: Application) : AndroidViewModel(application) 
                             accountName = accName,
                             toAccountName = toAccName,
                             categoryName = catObj?.name
+                        )
+                    }
+                    val resolvedAcc = _uiState.value.accounts.firstOrNull { it.id == finalTx.accountId }
+                        ?: container.db.accountDao().getById(finalTx.accountId)
+                    if (resolvedAcc != null) {
+                        container.smsProcessorPipeline.applyLearnedAccountToPendingInbox(
+                            account = resolvedAcc,
+                            sender = sender,
+                            last4 = savedInboxMeta?.accountLast4,
+                            excludeInboxId = sourceInboxId
                         )
                     }
                     container.smsProcessorPipeline.refreshDailySummaryNotification()
@@ -972,6 +1049,16 @@ class XTrackViewModel(application: Application) : AndroidViewModel(application) 
                             personName = personName,
                             accountName = accountName
                         )
+                        val resolvedAcc = _uiState.value.accounts.firstOrNull { it.id == finalEntry.accountId }
+                            ?: container.db.accountDao().getById(finalEntry.accountId)
+                        if (resolvedAcc != null) {
+                            container.smsProcessorPipeline.applyLearnedAccountToPendingInbox(
+                                account = resolvedAcc,
+                                sender = sender,
+                                last4 = savedInboxMeta?.accountLast4,
+                                excludeInboxId = sourceInboxId
+                            )
+                        }
                         container.smsProcessorPipeline.refreshDailySummaryNotification()
                     }
                 }
@@ -1225,9 +1312,34 @@ class XTrackViewModel(application: Application) : AndroidViewModel(application) 
 
     fun saveAccount(account: AccountEntity) {
         viewModelScope.launch {
-            if (account.id == 0L) repo.insertAccount(account) else repo.updateAccount(account)
+            val savedId = if (account.id == 0L) {
+                repo.insertAccount(account)
+            } else {
+                repo.updateAccount(account)
+                account.id
+            }
             scheduler.scheduleCreditCardDueAlerts(container.db)
-            emitToast("Account saved")
+            val cleanLast4 = SmsEditRuleCodec.normalizeLast4(account.last4)
+            val backfilledCount = if (cleanLast4 != null) {
+                withContext(Dispatchers.IO) {
+                    val savedAcc = container.db.accountDao().getById(savedId) ?: account.copy(id = savedId)
+                    val updated = container.smsProcessorPipeline.applyLearnedAccountToPendingInbox(
+                        account = savedAcc,
+                        sender = "",
+                        last4 = cleanLast4
+                    )
+                    if (updated > 0) {
+                        container.smsProcessorPipeline.refreshDailySummaryNotification()
+                    }
+                    updated
+                }
+            } else 0
+            val msg = if (backfilledCount > 0) {
+                "Account saved · updated $backfilledCount matching SMS in Inbox"
+            } else {
+                "Account saved"
+            }
+            emitToast(msg)
         }
     }
 
@@ -1769,6 +1881,66 @@ class XTrackViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun deleteSmsRulesBulk(ruleIds: Set<String>, merchantKeys: Set<String>) {
+        val total = ruleIds.size + merchantKeys.size
+        if (total == 0) return
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                container.smsEditLearner.deleteRulesBulk(ruleIds, merchantKeys)
+            }
+            emitToast(if (total == 1) "Removed 1 learned rule" else "Removed $total learned rules")
+        }
+    }
+
+    fun deleteSmsTransactionsBulk(txIds: Set<Long>) {
+        if (txIds.isEmpty()) return
+        viewModelScope.launch {
+            val snapshots = withContext(Dispatchers.IO) {
+                val removed = mutableListOf<Triple<TransactionEntity, List<ExpenseItemEntity>, String?>>()
+                container.db.withTransaction {
+                    for (txId in txIds) {
+                        val tx = container.db.transactionDao().getById(txId) ?: continue
+                        val items = container.db.expenseItemDao().getForTransaction(txId)
+                        val priorStatus = tx.smsId?.let { sId ->
+                            container.db.smsRawDao().getById(sId)?.processedStatus
+                        }
+                        removed.add(Triple(tx, items, priorStatus))
+                        container.db.expenseItemDao().deleteForTransaction(txId)
+                        container.db.transactionDao().deleteById(txId)
+                        tx.smsId?.let { sId ->
+                            container.db.smsRawDao().updateStatus(sId, SmsProcessStatus.UNDONE)
+                        }
+                    }
+                }
+                container.smsProcessorPipeline.refreshDailySummaryNotification()
+                removed
+            }
+            if (snapshots.isEmpty()) return@launch
+            val label = if (snapshots.size == 1) "Deleted 1 SMS transaction" else "Deleted ${snapshots.size} SMS transactions"
+            emitToast(label, actionLabel = "Undo", durationMs = 9_000L) {
+                viewModelScope.launch {
+                    withContext(Dispatchers.IO) {
+                        container.db.withTransaction {
+                            for ((tx, items, priorStatus) in snapshots) {
+                                val newId = container.db.transactionDao().insert(tx)
+                                if (items.isNotEmpty()) {
+                                    container.db.expenseItemDao().insertAll(
+                                        items.map { it.copy(id = 0L, transactionId = newId) }
+                                    )
+                                }
+                                val sId = tx.smsId
+                                if (sId != null && !priorStatus.isNullOrBlank()) {
+                                    container.db.smsRawDao().updateStatus(sId, priorStatus)
+                                }
+                            }
+                        }
+                        container.smsProcessorPipeline.refreshDailySummaryNotification()
+                    }
+                }
+            }
+        }
+    }
+
     fun resolveSmsUnknownAccount(
         inboxItemId: Long,
         existingAccountId: Long?,
@@ -1777,7 +1949,7 @@ class XTrackViewModel(application: Application) : AndroidViewModel(application) 
         last4: String?
     ) {
         viewModelScope.launch {
-            val txId = withContext(Dispatchers.IO) {
+            val result = withContext(Dispatchers.IO) {
                 container.smsProcessorPipeline.linkOrCreateAccountAndConfirmInbox(
                     inboxItemId = inboxItemId,
                     existingAccountId = existingAccountId,
@@ -1786,8 +1958,19 @@ class XTrackViewModel(application: Application) : AndroidViewModel(application) 
                     last4 = last4
                 )
             }
-            if (txId != null) {
-                emitToast("Linked ••${last4.orEmpty()} & saved transaction")
+            val savedId = result.savedId
+            if (savedId != null) {
+                val accLabel = result.accountName ?: if (!last4.isNullOrBlank()) "••$last4" else "account"
+                val msg = if (result.updatedPendingCount > 0) {
+                    "Linked $accLabel · updated ${result.updatedPendingCount} other SMS in Inbox"
+                } else {
+                    "Linked $accLabel & saved · remembered for similar SMS"
+                }
+                emitToast(msg, actionLabel = "Undo", durationMs = 8_000L) {
+                    viewModelScope.launch {
+                        container.smsProcessorPipeline.undoAutoSavedTransaction(savedId)
+                    }
+                }
             } else {
                 repo.getInboxItem(inboxItemId)?.let { openReviewForInbox(it) }
             }
@@ -1852,6 +2035,37 @@ class XTrackViewModel(application: Application) : AndroidViewModel(application) 
                 throw e
             } catch (t: Throwable) {
                 Log.e(TAG, "Historical SMS preview failed", t)
+                _uiState.update {
+                    it.copy(
+                        isScanningHistoricalPreview = false,
+                        historicalScanError = t.localizedMessage ?: "Couldn't read SMS inbox."
+                    )
+                }
+            }
+        }
+    }
+
+    fun previewHistoricalSmsCustom(startEpochDay: Long, endEpochDay: Long) {
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isScanningHistoricalPreview = true,
+                    historicalScanError = null,
+                    historicalScanProgress = null
+                )
+            }
+            try {
+                val preview = container.smsHistoricalScanner.previewCustomRange(startEpochDay, endEpochDay)
+                _uiState.update {
+                    it.copy(
+                        isScanningHistoricalPreview = false,
+                        historicalScanPreview = preview
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                Log.e(TAG, "Custom historical SMS preview failed", t)
                 _uiState.update {
                     it.copy(
                         isScanningHistoricalPreview = false,

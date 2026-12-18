@@ -38,6 +38,12 @@ sealed class SmsProcessOutcome {
     data class Skipped(val reason: String) : SmsProcessOutcome()
 }
 
+data class LinkAccountResult(
+    val savedId: Long?,
+    val updatedPendingCount: Int,
+    val accountName: String?
+)
+
 class SmsProcessorPipeline(
     private val db: XTrackDatabase,
     private val prefs: PreferencesRepository,
@@ -273,17 +279,44 @@ class SmsProcessorPipeline(
             CommandType.REPAYMENT_PAID
         )
 
-        // Apply user-learned account preference when appropriate
+        // Apply user-learned account preference (explicit ACCOUNT last4/sender rules first, then edit rules)
         var unknownAccountFlag = accountMapping.isUnknownLast4
-        if (learnedRule?.preferredAccountId != null) {
+        var accountLearnedApplied = false
+        val learnedAccountRule = smsEditLearner.findLearnedAccountRule(
+            sender = cleanSender,
+            body = cleanBody,
+            last4 = parsed.accountLast4,
+            merchantRaw = parsed.merchantRaw
+        )
+        if (learnedAccountRule?.preferredAccountId != null) {
+            val learnedAcc = accounts.firstOrNull { it.id == learnedAccountRule.preferredAccountId }
+            if (learnedAcc != null) {
+                val isExactAccountRule = learnedAccountRule.kind == SmsEditRuleKind.ACCOUNT
+                val compatibleLast4 = isExactAccountRule ||
+                    parsed.accountLast4 == null ||
+                    SmsEditRuleCodec.normalizeLast4(learnedAccountRule.sourceAccountLast4) ==
+                        SmsEditRuleCodec.normalizeLast4(parsed.accountLast4) ||
+                    (!accountMapping.isUnknownLast4 &&
+                        !accountMapping.explicitlyMappedByLast4OrBank &&
+                        learnedAccountRule.sourceAccountLast4 == null)
+                if (compatibleLast4) {
+                    matchedAccount = learnedAcc
+                    unknownAccountFlag = false
+                    accountLearnedApplied = true
+                }
+            }
+        }
+        if (!accountLearnedApplied && learnedRule?.preferredAccountId != null) {
             val learnedAcc = accounts.firstOrNull { it.id == learnedRule.preferredAccountId }
-            val sameLast4OrUnmapped = !accountMapping.explicitlyMappedByLast4OrBank ||
-                parsed.accountLast4 == null ||
-                learnedRule.sourceAccountLast4 == null ||
-                learnedRule.sourceAccountLast4 == parsed.accountLast4
-            if (learnedAcc != null && sameLast4OrUnmapped) {
+            val parsedL4 = SmsEditRuleCodec.normalizeLast4(parsed.accountLast4)
+            val ruleL4 = SmsEditRuleCodec.normalizeLast4(learnedRule.sourceAccountLast4)
+            val sameLast4 = parsedL4 == null ||
+                (ruleL4 != null && ruleL4 == parsedL4) ||
+                (!unknownAccountFlag && !accountMapping.explicitlyMappedByLast4OrBank && ruleL4 == null)
+            if (learnedAcc != null && sameLast4) {
                 matchedAccount = learnedAcc
                 unknownAccountFlag = false
+                accountLearnedApplied = true
             }
         }
 
@@ -324,11 +357,12 @@ class SmsProcessorPipeline(
             !displayMerchant.isNullOrBlank()
 
         val hasMerchant = !displayMerchant.isNullOrBlank()
+        val hasAnyLearnedRule = learnedRule != null || accountLearnedApplied
         val breakdown = SmsRegexEngine.computeConfidence(
             templateQualityScore = parsed.templateQualityScore,
             merchantKnown = merchantKnown || isTransferLike,
             hasMerchantText = hasMerchant,
-            accountMapped = accountMapping.explicitlyMappedByLast4OrBank || (learnedRule?.preferredAccountId != null && matchedAccount != null),
+            accountMapped = accountMapping.explicitlyMappedByLast4OrBank || (accountLearnedApplied && matchedAccount != null),
             hasAccountLast4 = !parsed.accountLast4.isNullOrBlank(),
             categoryKnown = categoryKnown || isTransferLike || isLedgerType,
             isCategoryGuess = isCategoryGuess && !isTransferLike && !isLedgerType
@@ -337,7 +371,7 @@ class SmsProcessorPipeline(
         if (geminiConfidenceOverride != null) {
             confidence = ((confidence + geminiConfidenceOverride) / 2).coerceIn(0, 100)
         }
-        if (learnedRule != null) {
+        if (hasAnyLearnedRule) {
             confidence = confidence.coerceAtLeast(88)
         }
         if (isCategoryGuess && categoryKnown && !isTransferLike && !isLedgerType) {
@@ -372,7 +406,7 @@ class SmsProcessorPipeline(
             isP2pCandidate = isP2pUnlearned,
             isUnknownAccount = unknownAccountFlag,
             suggestedAccountLabel = accountMapping.suggestedAccountLabel,
-            appliedLearnedRule = learnedRule != null,
+            appliedLearnedRule = hasAnyLearnedRule,
             confidence = confidence,
             receivedAtMillis = receivedAtMillis
         )
@@ -385,7 +419,7 @@ class SmsProcessorPipeline(
             reason = when {
                 unknownAccountFlag -> "Unknown account ••${parsed.accountLast4}"
                 isP2pUnlearned -> "Confirm Expense or Ledger for $displayMerchant"
-                learnedRule != null -> "Ready for approval (learned rule applied)"
+                hasAnyLearnedRule -> "Ready for approval (learned rule applied)"
                 else -> "Ready in Inbox for approval"
             }
         )
@@ -393,7 +427,8 @@ class SmsProcessorPipeline(
 
     /**
      * Links an unknown 4-digit SMS account suffix to an existing account OR creates a new account with [last4],
-     * updates the pending Inbox command JSON to use that account, and immediately confirms & saves it.
+     * remembers the mapping for future SMS, updates ALL matching pending SMS items already in Inbox,
+     * and immediately confirms & saves the current [inboxItemId].
      */
     suspend fun linkOrCreateAccountAndConfirmInbox(
         inboxItemId: Long,
@@ -401,13 +436,19 @@ class SmsProcessorPipeline(
         newAccountName: String?,
         newAccountType: String?,
         last4: String?
-    ): Long? {
-        val cleanLast4 = last4?.filter { it.isDigit() }?.takeLast(4)?.takeIf { it.length == 4 }
-        val resolvedAccountId = db.withTransaction {
-            val chosen = if (existingAccountId != null) {
+    ): LinkAccountResult {
+        val triggerItem = db.inboxDao().getById(inboxItemId)
+            ?: return LinkAccountResult(null, 0, null)
+        val triggerMeta = SmsInboxMetaCodec.extractFromCommandJson(triggerItem.parsedJson)
+        val triggerRawSms = triggerItem.smsId?.let { db.smsRawDao().getById(it) }
+        val triggerSender = triggerRawSms?.sender ?: triggerMeta?.sender.orEmpty()
+        val triggerLast4 = SmsEditRuleCodec.normalizeLast4(last4 ?: triggerMeta?.accountLast4)
+
+        val targetAcc = db.withTransaction {
+            val chosenId = if (existingAccountId != null) {
                 val acc = db.accountDao().getById(existingAccountId)
-                if (acc != null && cleanLast4 != null && acc.last4.isNullOrBlank()) {
-                    db.accountDao().update(acc.copy(last4 = cleanLast4))
+                if (acc != null && triggerLast4 != null && acc.last4.isNullOrBlank()) {
+                    db.accountDao().update(acc.copy(last4 = triggerLast4))
                 }
                 acc?.id
             } else if (!newAccountName.isNullOrBlank()) {
@@ -416,36 +457,164 @@ class SmsProcessorPipeline(
                         name = newAccountName.trim(),
                         type = newAccountType ?: com.example.data.local.AccountType.BANK,
                         openingBalancePaise = 0L,
-                        last4 = cleanLast4
+                        last4 = triggerLast4
                     )
                 )
             } else null
 
-            if (chosen != null) {
-                val item = db.inboxDao().getById(inboxItemId)
-                val targetAcc = db.accountDao().getById(chosen)
-                if (item != null && targetAcc != null && !item.parsedJson.isNullOrBlank()) {
-                    val cmds = CommandJsonCodec.decodeStrict(item.parsedJson).orEmpty()
-                    if (cmds.isNotEmpty()) {
-                        val updatedCmds = cmds.mapIndexed { idx, cmd ->
-                            if (idx == 0) cmd.copy(accountId = targetAcc.id, accountName = targetAcc.name) else cmd
-                        }
-                        var json = CommandJsonCodec.encode(updatedCmds)
-                        val oldMeta = SmsInboxMetaCodec.extractFromCommandJson(item.parsedJson)
-                        if (oldMeta != null) {
-                            json = SmsInboxMetaCodec.attachToCommandJson(
-                                json,
-                                oldMeta.copy(isUnknownAccount = false)
+            val resolvedAcc = chosenId?.let { db.accountDao().getById(it) }
+            if (resolvedAcc != null && !triggerItem.parsedJson.isNullOrBlank()) {
+                val cmds = CommandJsonCodec.decodeStrict(triggerItem.parsedJson).orEmpty()
+                if (cmds.isNotEmpty()) {
+                    val updatedCmds = cmds.mapIndexed { idx, cmd ->
+                        if (idx == 0) {
+                            cmd.copy(
+                                accountId = resolvedAcc.id,
+                                accountName = resolvedAcc.name,
+                                understood = rewriteUnderstoodAccount(cmd.understood, resolvedAcc.name)
                             )
-                        }
-                        db.inboxDao().update(item.copy(parsedJson = json, updatedAt = System.currentTimeMillis()))
+                        } else cmd
                     }
+                    var json = CommandJsonCodec.encode(updatedCmds)
+                    if (triggerMeta != null) {
+                        json = SmsInboxMetaCodec.attachToCommandJson(
+                            json,
+                            triggerMeta.copy(
+                                isUnknownAccount = false,
+                                suggestedAccountLabel = null,
+                                appliedLearnedRule = true
+                            )
+                        )
+                    }
+                    db.inboxDao().update(
+                        triggerItem.copy(
+                            parsedJson = json,
+                            confidence = maxOf(triggerItem.confidence ?: 85, 88),
+                            updatedAt = System.currentTimeMillis()
+                        )
+                    )
                 }
             }
-            chosen
-        } ?: return null
+            resolvedAcc
+        } ?: return LinkAccountResult(null, 0, null)
 
-        return confirmSmsInboxQuick(inboxItemId)
+        val triggerCmdType = CommandJsonCodec.decodeStrict(triggerItem.parsedJson.orEmpty())
+            ?.firstOrNull()?.type ?: CommandType.EXPENSE
+        smsEditLearner.rememberAccountMapping(
+            sender = triggerSender,
+            last4 = triggerLast4,
+            body = triggerItem.rawText,
+            accountId = targetAcc.id,
+            accountName = targetAcc.name,
+            cmdTypeHint = triggerCmdType
+        )
+
+        val updatedOther = applyLearnedAccountToPendingInbox(
+            account = targetAcc,
+            sender = triggerSender,
+            last4 = triggerLast4,
+            excludeInboxId = inboxItemId
+        )
+
+        val savedId = confirmSmsInboxQuick(inboxItemId)
+        return LinkAccountResult(
+            savedId = savedId,
+            updatedPendingCount = updatedOther,
+            accountName = targetAcc.name
+        )
+    }
+
+    /**
+     * Propagates a newly linked/edited account choice across all pending SMS Inbox drafts
+     * that share the same 4-digit account/card suffix (or the same sender when no last4 is present).
+     */
+    suspend fun applyLearnedAccountToPendingInbox(
+        account: AccountEntity,
+        sender: String,
+        last4: String?,
+        excludeInboxId: Long? = null
+    ): Int {
+        val cleanLast4 = SmsEditRuleCodec.normalizeLast4(last4 ?: account.last4)
+        val targetSenderCore = SmsMessageFilter.extractSenderCore(sender)
+        if (cleanLast4 == null && targetSenderCore.isBlank()) return 0
+
+        val allInbox = db.inboxDao().getAll()
+        val pendingSms = allInbox.filter {
+            it.id != excludeInboxId &&
+                it.smsId != null &&
+                it.status in setOf(InboxStatus.READY_TO_REVIEW, InboxStatus.UNPARSED)
+        }
+        if (pendingSms.isEmpty()) return 0
+
+        var updatedCount = 0
+        db.withTransaction {
+            for (item in pendingSms) {
+                val rawParsedJson = item.parsedJson ?: continue
+                val meta = SmsInboxMetaCodec.extractFromCommandJson(rawParsedJson) ?: continue
+                val itemLast4 = SmsEditRuleCodec.normalizeLast4(meta.accountLast4)
+                val itemSenderCore = SmsMessageFilter.extractSenderCore(meta.sender)
+
+                val matches = if (cleanLast4 != null) {
+                    itemLast4 == cleanLast4 && (
+                        targetSenderCore.isBlank() ||
+                            itemSenderCore.isBlank() ||
+                            itemSenderCore.equals(targetSenderCore, ignoreCase = true) ||
+                            meta.isUnknownAccount
+                        )
+                } else {
+                    itemLast4 == null &&
+                        targetSenderCore.isNotBlank() &&
+                        itemSenderCore.equals(targetSenderCore, ignoreCase = true) &&
+                        (meta.isUnknownAccount || CommandJsonCodec.decodeStrict(rawParsedJson)?.firstOrNull()?.accountId == null)
+                }
+                if (!matches) continue
+
+                val cmds = CommandJsonCodec.decodeStrict(rawParsedJson).orEmpty()
+                if (cmds.isEmpty()) continue
+                val first = cmds.first()
+                if (first.accountId == account.id && !meta.isUnknownAccount) continue
+
+                val updatedCmds = cmds.mapIndexed { idx, cmd ->
+                    if (idx == 0) {
+                        cmd.copy(
+                            accountId = account.id,
+                            accountName = account.name,
+                            understood = rewriteUnderstoodAccount(cmd.understood, account.name)
+                        )
+                    } else cmd
+                }
+                val newConf = maxOf(meta.confidence, item.confidence ?: 0, 88)
+                val newMeta = meta.copy(
+                    isUnknownAccount = false,
+                    suggestedAccountLabel = null,
+                    appliedLearnedRule = true,
+                    confidence = newConf
+                )
+                val updatedJson = SmsInboxMetaCodec.attachToCommandJson(
+                    CommandJsonCodec.encode(updatedCmds),
+                    newMeta
+                )
+                db.inboxDao().update(
+                    item.copy(
+                        parsedJson = updatedJson,
+                        confidence = newConf,
+                        updatedAt = System.currentTimeMillis()
+                    )
+                )
+                updatedCount++
+            }
+        }
+        return updatedCount
+    }
+
+    private fun rewriteUnderstoodAccount(understood: String, accountName: String): String {
+        val openIdx = understood.lastIndexOf(" (")
+        val closeIdx = understood.lastIndexOf(')')
+        return if (openIdx >= 0 && closeIdx > openIdx) {
+            understood.substring(0, openIdx) + " ($accountName)" + understood.substring(closeIdx + 1)
+        } else {
+            "$understood ($accountName)"
+        }
     }
 
     suspend fun confirmSmsP2pChoice(

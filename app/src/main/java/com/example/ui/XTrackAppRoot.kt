@@ -480,7 +480,8 @@ fun XTrackAppRoot(
                                     onRetryItem = { viewModel.retryInboxItem(it) },
                                     onRetryAll = { viewModel.retryAllWaiting() },
                                     onFileManually = { viewModel.fileInboxManually(it) },
-                                    onDeleteItem = { viewModel.deleteInboxItem(it) }
+                                    onDeleteItem = { viewModel.deleteInboxItem(it) },
+                                    onDeleteItemsBulk = { viewModel.deleteInboxItems(it) }
                                 )
                             }
 
@@ -619,7 +620,11 @@ fun XTrackAppRoot(
                                      },
                                     onWipeRawSms = { viewModel.wipeRawSmsHistory() },
                                     onDeleteMerchantRule = { viewModel.deleteMerchantMemory(it) },
-                                    onDeleteEditRule = { viewModel.deleteSmsEditRule(it) }
+                                    onDeleteEditRule = { viewModel.deleteSmsEditRule(it) },
+                                    onDeleteTransactionsBulk = { viewModel.deleteSmsTransactionsBulk(it) },
+                                    onDeleteRulesBulk = { ruleIds, merchantKeys ->
+                                        viewModel.deleteSmsRulesBulk(ruleIds, merchantKeys)
+                                    }
                                 )
                             }
                         }
@@ -801,11 +806,15 @@ fun XTrackAppRoot(
                 // Historical SMS Import Sheet
                 if (state.showHistoricalScanSheet) {
                     HistoricalSmsImportSheet(
+                        todayEpochDay = state.todayEpochDay,
                         isScanningPreview = state.isScanningHistoricalPreview,
                         preview = state.historicalScanPreview,
                         progress = state.historicalScanProgress,
                         errorMessage = state.historicalScanError,
                         onPreview = { months -> viewModel.previewHistoricalSms(months) },
+                        onPreviewCustomRange = { startDay, endDay ->
+                            viewModel.previewHistoricalSmsCustom(startDay, endDay)
+                        },
                         onStartImport = { allowAi -> viewModel.startHistoricalSmsImport(allowAi) },
                         onResetPreview = { viewModel.resetHistoricalSmsPreview() },
                         onOpenInbox = {

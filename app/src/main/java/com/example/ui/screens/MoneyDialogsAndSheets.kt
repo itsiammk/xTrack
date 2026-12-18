@@ -302,7 +302,8 @@ internal fun MoneyDialogsAndSheets(
         val isCreditCard = AccountType.all[accTypeIdx] == AccountType.CREDIT_CARD
         XSheet(
             onDismiss = onDismissAccountSheet,
-            title = if (initial != null) "Edit account" else "Add account"
+            title = if (initial != null) "Edit account" else "Add account",
+            scrollable = true
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 XInput(
