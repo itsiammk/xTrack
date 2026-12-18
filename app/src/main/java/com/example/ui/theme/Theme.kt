@@ -1,6 +1,8 @@
 package com.example.ui.theme
 
 import android.app.Activity
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
@@ -8,6 +10,7 @@ import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.darkColorScheme
@@ -16,6 +19,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
@@ -23,11 +27,13 @@ import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 
 val LocalXColors = staticCompositionLocalOf { LightXColors }
+val LocalXDimens = staticCompositionLocalOf { DefaultXDimens }
 
 enum class ThemeMode(val label: String, val subtitle: String) {
     SYSTEM("System", "Matches your device appearance"),
@@ -207,6 +213,65 @@ private val XAuroraMaterialScheme = darkColorScheme(
     surfaceContainerHighest = AuroraMuted
 )
 
+private fun buildFlatMaterialScheme(c: XColors): ColorScheme =
+    if (c.isDark) {
+        darkColorScheme(
+            primary = c.primary,
+            onPrimary = c.primaryForeground,
+            primaryContainer = c.muted,
+            onPrimaryContainer = c.foreground,
+            secondary = c.accent,
+            onSecondary = c.primaryForeground,
+            secondaryContainer = c.secondary,
+            onSecondaryContainer = c.secondaryForeground,
+            background = c.background,
+            onBackground = c.foreground,
+            surface = c.card,
+            onSurface = c.foreground,
+            surfaceVariant = c.muted,
+            onSurfaceVariant = c.mutedForeground,
+            outline = c.border,
+            outlineVariant = c.border,
+            error = c.destructive,
+            onError = c.destructiveForeground,
+            errorContainer = c.destructiveMuted,
+            onErrorContainer = c.destructive,
+            surfaceContainerLowest = c.background,
+            surfaceContainerLow = c.background,
+            surfaceContainer = c.card,
+            surfaceContainerHigh = c.muted,
+            surfaceContainerHighest = c.muted
+        )
+    } else {
+        lightColorScheme(
+            primary = c.primary,
+            onPrimary = c.primaryForeground,
+            primaryContainer = c.muted,
+            onPrimaryContainer = c.foreground,
+            secondary = c.accent,
+            onSecondary = c.primaryForeground,
+            secondaryContainer = c.secondary,
+            onSecondaryContainer = c.secondaryForeground,
+            background = c.background,
+            onBackground = c.foreground,
+            surface = c.card,
+            onSurface = c.foreground,
+            surfaceVariant = c.muted,
+            onSurfaceVariant = c.mutedForeground,
+            outline = c.border,
+            outlineVariant = c.border,
+            error = c.destructive,
+            onError = c.destructiveForeground,
+            errorContainer = c.destructiveMuted,
+            onErrorContainer = c.destructive,
+            surfaceContainerLowest = c.background,
+            surfaceContainerLow = c.background,
+            surfaceContainer = c.card,
+            surfaceContainerHigh = c.muted,
+            surfaceContainerHighest = c.muted
+        )
+    }
+
 val XShapes = Shapes(
     extraSmall = RoundedCornerShape(4.dp),
     small = RoundedCornerShape(8.dp),
@@ -220,6 +285,11 @@ object XTheme {
         @Composable
         @ReadOnlyComposable
         get() = LocalXColors.current
+
+    val dimens: XDimens
+        @Composable
+        @ReadOnlyComposable
+        get() = LocalXDimens.current
 }
 
 /**
@@ -363,6 +433,17 @@ fun XThemeBackdrop(
                         }
                 )
             }
+            colors.subtleBackdropGradient -> {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(colors.background, colors.card)
+                            )
+                        )
+                )
+            }
             else -> {
                 Box(modifier = Modifier.fillMaxSize().background(colors.background))
             }
@@ -372,14 +453,80 @@ fun XThemeBackdrop(
 }
 
 @Composable
+private fun rememberAnimatedXColors(target: XColors): XColors {
+    val spec = remember { tween<Color>(durationMillis = 180) }
+    val background by animateColorAsState(target.background, spec, label = "theme_bg")
+    val foreground by animateColorAsState(target.foreground, spec, label = "theme_fg")
+    val card by animateColorAsState(target.card, spec, label = "theme_card")
+    val border by animateColorAsState(target.border, spec, label = "theme_border")
+    val input by animateColorAsState(target.input, spec, label = "theme_input")
+    val muted by animateColorAsState(target.muted, spec, label = "theme_muted")
+    val mutedForeground by animateColorAsState(target.mutedForeground, spec, label = "theme_muted_fg")
+    val primary by animateColorAsState(target.primary, spec, label = "theme_primary")
+    val primaryForeground by animateColorAsState(target.primaryForeground, spec, label = "theme_primary_fg")
+    val secondary by animateColorAsState(target.secondary, spec, label = "theme_secondary")
+    val secondaryForeground by animateColorAsState(target.secondaryForeground, spec, label = "theme_secondary_fg")
+    val accent by animateColorAsState(target.accent, spec, label = "theme_accent")
+    val destructive by animateColorAsState(target.destructive, spec, label = "theme_destructive")
+    val destructiveForeground by animateColorAsState(target.destructiveForeground, spec, label = "theme_destructive_fg")
+    val destructiveMuted by animateColorAsState(target.destructiveMuted, spec, label = "theme_destructive_muted")
+    val ring by animateColorAsState(target.ring, spec, label = "theme_ring")
+    val success by animateColorAsState(target.success, spec, label = "theme_success")
+    val successMuted by animateColorAsState(target.successMuted, spec, label = "theme_success_muted")
+    val warning by animateColorAsState(target.warning, spec, label = "theme_warning")
+    val warningMuted by animateColorAsState(target.warningMuted, spec, label = "theme_warning_muted")
+    val sheetBackground by animateColorAsState(target.sheetBackground, spec, label = "theme_sheet_bg")
+    val navBarBackground by animateColorAsState(target.navBarBackground, spec, label = "theme_nav_bg")
+    val inputBackground by animateColorAsState(target.inputBackground, spec, label = "theme_input_bg")
+
+    return target.copy(
+        background = background,
+        foreground = foreground,
+        card = card,
+        border = border,
+        input = input,
+        muted = muted,
+        mutedForeground = mutedForeground,
+        primary = primary,
+        primaryForeground = primaryForeground,
+        secondary = secondary,
+        secondaryForeground = secondaryForeground,
+        accent = accent,
+        destructive = destructive,
+        destructiveForeground = destructiveForeground,
+        destructiveMuted = destructiveMuted,
+        ring = ring,
+        success = success,
+        successMuted = successMuted,
+        warning = warning,
+        warningMuted = warningMuted,
+        sheetBackground = sheetBackground,
+        navBarBackground = navBarBackground,
+        inputBackground = inputBackground
+    )
+}
+
+@Suppress("DEPRECATION")
+@Composable
 fun XTrackTheme(
     themeMode: ThemeMode = ThemeMode.SYSTEM,
+    appColorTheme: AppColorTheme = AppColorTheme.DEFAULT,
+    colorThemeMode: ColorThemeMode = ColorThemeMode.SYSTEM,
     appFont: AppFont = AppFont.MACBOOK,
     appFontSize: AppFontSize = AppFontSize.M,
     content: @Composable () -> Unit
 ) {
     val systemDark = isSystemInDarkTheme()
-    val xColors = when (themeMode) {
+    val resolvedColorDark = when (colorThemeMode) {
+        ColorThemeMode.LIGHT -> false
+        ColorThemeMode.DARK -> true
+        ColorThemeMode.SYSTEM -> systemDark
+    }
+    val customPalette = remember(appColorTheme, resolvedColorDark) {
+        resolveColorThemeXColors(appColorTheme, resolvedColorDark)
+    }
+
+    val targetXColors = customPalette ?: when (themeMode) {
         ThemeMode.SYSTEM -> if (systemDark) DarkXColors else LightXColors
         ThemeMode.LIGHT -> LightXColors
         ThemeMode.DARK -> DarkXColors
@@ -388,28 +535,42 @@ fun XTrackTheme(
         ThemeMode.OLED -> OledXColors
         ThemeMode.AURORA -> AuroraXColors
     }
-    val materialScheme = when (themeMode) {
-        ThemeMode.SYSTEM -> if (systemDark) XDarkMaterialScheme else XLightMaterialScheme
-        ThemeMode.LIGHT -> XLightMaterialScheme
-        ThemeMode.DARK -> XDarkMaterialScheme
-        ThemeMode.GLASS -> XGlassMaterialScheme
-        ThemeMode.GRADIENT -> XGradientMaterialScheme
-        ThemeMode.OLED -> XOledMaterialScheme
-        ThemeMode.AURORA -> XAuroraMaterialScheme
+    val xColors = rememberAnimatedXColors(targetXColors)
+    val materialScheme = remember(targetXColors, appColorTheme, themeMode, systemDark) {
+        if (customPalette != null) {
+            buildFlatMaterialScheme(customPalette)
+        } else {
+            when (themeMode) {
+                ThemeMode.SYSTEM -> if (systemDark) XDarkMaterialScheme else XLightMaterialScheme
+                ThemeMode.LIGHT -> XLightMaterialScheme
+                ThemeMode.DARK -> XDarkMaterialScheme
+                ThemeMode.GLASS -> XGlassMaterialScheme
+                ThemeMode.GRADIENT -> XGradientMaterialScheme
+                ThemeMode.OLED -> XOledMaterialScheme
+                ThemeMode.AURORA -> XAuroraMaterialScheme
+            }
+        }
     }
     val typography = remember(appFont, appFontSize) { typographyFor(appFont, appFontSize) }
+    val dimens = remember(appFont, appFontSize) { xDimensFor(appFont, appFontSize) }
 
     val view = LocalView.current
     if (!view.isInEditMode) {
         SideEffect {
             val window = (view.context as? Activity)?.window ?: return@SideEffect
+            val barColor = targetXColors.background.toArgb()
+            window.statusBarColor = barColor
+            window.navigationBarColor = barColor
             val controller = WindowCompat.getInsetsController(window, view)
-            controller.isAppearanceLightStatusBars = !xColors.isDark
-            controller.isAppearanceLightNavigationBars = !xColors.isDark
+            controller.isAppearanceLightStatusBars = !targetXColors.isDark
+            controller.isAppearanceLightNavigationBars = !targetXColors.isDark
         }
     }
 
-    CompositionLocalProvider(LocalXColors provides xColors) {
+    CompositionLocalProvider(
+        LocalXColors provides xColors,
+        LocalXDimens provides dimens
+    ) {
         MaterialTheme(
             colorScheme = materialScheme,
             typography = typography,

@@ -12,6 +12,8 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,9 +25,12 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Alarm
+import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.CloudDone
@@ -70,8 +75,11 @@ import com.example.ui.components.XChip
 import com.example.ui.components.XSegmentedControl
 import com.example.ui.components.XSeparator
 import com.example.ui.components.XSwitch
+import com.example.ui.theme.AppColorTheme
 import com.example.ui.theme.AppFont
 import com.example.ui.theme.AppFontSize
+import com.example.ui.theme.ColorThemeMode
+import com.example.ui.theme.TabularNumberStyle
 import com.example.ui.theme.ThemeMode
 import com.example.ui.theme.XTheme
 import com.example.ui.theme.fontFamilyFor
@@ -94,6 +102,7 @@ internal fun CollapsibleSettingsSection(
         label = "settings_chevron"
     )
 
+    val dimens = XTheme.dimens
     XCard(
         contentPadding = 0.dp,
         modifier = Modifier.testTag(testTag)
@@ -101,17 +110,17 @@ internal fun CollapsibleSettingsSection(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .defaultMinSize(minHeight = 56.dp)
+                .defaultMinSize(minHeight = (56f * dimens.scale).coerceAtLeast(48f).dp)
                 .clickable(onClick = onToggle)
-                .padding(horizontal = 14.dp, vertical = 13.dp)
+                .padding(horizontal = dimens.cardPaddingLg, vertical = (13f * dimens.scale).dp)
                 .testTag("${testTag}_header"),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+            horizontalArrangement = Arrangement.spacedBy(dimens.cardPadding)
         ) {
             Box(
                 modifier = Modifier
-                    .size(36.dp)
-                    .clip(RoundedCornerShape(10.dp))
+                    .size(dimens.headerLogoSize)
+                    .clip(RoundedCornerShape(dimens.chipRadius))
                     .background(if (expanded) colors.primary.copy(alpha = 0.14f) else colors.muted),
                 contentAlignment = Alignment.Center
             ) {
@@ -119,7 +128,7 @@ internal fun CollapsibleSettingsSection(
                     imageVector = icon,
                     contentDescription = null,
                     tint = if (expanded) colors.primary else colors.foreground,
-                    modifier = Modifier.size(18.dp)
+                    modifier = Modifier.size(dimens.iconMd)
                 )
             }
             Column(
@@ -177,19 +186,20 @@ internal fun CollapsibleSettingsSection(
 @Composable
 internal fun SettingsLinkRow(title: String, trailing: String, onClick: () -> Unit) {
     val colors = XTheme.colors
+    val dimens = XTheme.dimens
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .defaultMinSize(minHeight = 48.dp)
             .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 14.dp),
+            .padding(horizontal = dimens.sheetHorizontalPad, vertical = dimens.cardPaddingLg),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
         Text(title, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium), color = colors.foreground)
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy((6f * dimens.scale).dp)) {
             Text(trailing, style = MaterialTheme.typography.bodySmall, color = colors.mutedForeground)
-            Icon(Icons.Outlined.ChevronRight, contentDescription = null, tint = colors.mutedForeground, modifier = Modifier.size(18.dp))
+            Icon(Icons.Outlined.ChevronRight, contentDescription = null, tint = colors.mutedForeground, modifier = Modifier.size(dimens.iconMd))
         }
     }
 }
@@ -198,26 +208,140 @@ internal fun SettingsLinkRow(title: String, trailing: String, onClick: () -> Uni
 internal fun SettingsAppearanceContent(
     state: XTrackUiState,
     onSetThemeMode: (ThemeMode) -> Unit,
+    onSetAppColorTheme: (AppColorTheme) -> Unit = {},
+    onSetColorThemeMode: (ColorThemeMode) -> Unit = {},
     onSetAppFont: (AppFont) -> Unit,
     onSetAppFontSize: (AppFontSize) -> Unit = {}
 ) {
     val colors = XTheme.colors
+    val dimens = XTheme.dimens
+    val systemDark = isSystemInDarkTheme()
+    val swatchPreviewDark = when (state.prefs.colorThemeMode) {
+        ColorThemeMode.LIGHT -> false
+        ColorThemeMode.DARK -> true
+        ColorThemeMode.SYSTEM -> systemDark
+    }
+
     Text(
         text = state.prefs.themeMode.subtitle,
         style = MaterialTheme.typography.bodySmall,
         color = colors.mutedForeground
     )
-    Spacer(Modifier.height(10.dp))
+    Spacer(Modifier.height(dimens.sectionSpacing))
     XSegmentedControl(
         options = ThemeMode.entries.map { it.label },
         selectedIndex = state.prefs.themeMode.ordinal,
-        onSelect = { onSetThemeMode(ThemeMode.entries[it]) },
+        onSelect = { idx ->
+            onSetAppColorTheme(AppColorTheme.DEFAULT)
+            onSetThemeMode(ThemeMode.entries[idx])
+        },
+        scrollable = ThemeMode.entries.size > 5,
         modifier = Modifier.fillMaxWidth().testTag("settings_theme_selector")
     )
 
-    Spacer(Modifier.height(14.dp))
+    Spacer(Modifier.height(dimens.cardPaddingLg))
     XSeparator()
-    Spacer(Modifier.height(12.dp))
+    Spacer(Modifier.height(dimens.cardPadding))
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(
+            text = "Color themes",
+            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+            color = colors.foreground
+        )
+        Text(
+            text = if (state.prefs.appColorTheme == AppColorTheme.DEFAULT) {
+                "Using ${state.prefs.themeMode.label}"
+            } else {
+                "${state.prefs.appColorTheme.displayName} · ${state.prefs.colorThemeMode.label}"
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.mutedForeground
+        )
+    }
+    Spacer(Modifier.height(dimens.sectionSpacing))
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(dimens.itemSpacing)
+    ) {
+        AppColorTheme.entries.forEach { colorTheme ->
+            val selected = state.prefs.appColorTheme == colorTheme
+            val (dotBg, dotPrimary, dotAccent) = if (colorTheme == AppColorTheme.DEFAULT) {
+                Triple(colors.background, colors.primary, colors.accent)
+            } else {
+                colorTheme.swatchDots(swatchPreviewDark)
+            }
+            val swatchShape = RoundedCornerShape(dimens.cardRadius)
+            Column(
+                modifier = Modifier
+                    .defaultMinSize(minWidth = (92f * dimens.scale * dimens.widthFactor).dp, minHeight = 48.dp)
+                    .clip(swatchShape)
+                    .background(
+                        if (selected) colors.primary.copy(alpha = 0.14f)
+                        else colors.secondary.copy(alpha = 0.55f)
+                    )
+                    .border(
+                        width = if (selected) 1.5.dp else 1.dp,
+                        color = if (selected) colors.primary else colors.border,
+                        shape = swatchShape
+                    )
+                    .clickable { onSetAppColorTheme(colorTheme) }
+                    .padding(horizontal = dimens.sectionSpacing, vertical = dimens.sectionSpacing)
+                    .testTag("settings_color_theme_${colorTheme.idPrefix}"),
+                verticalArrangement = Arrangement.spacedBy((6f * dimens.scale).dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(dimens.tightSpacing)) {
+                        listOf(dotBg, dotPrimary, dotAccent).forEach { dotColor ->
+                            Box(
+                                modifier = Modifier
+                                    .size((12f * dimens.scale).dp)
+                                    .clip(CircleShape)
+                                    .background(dotColor)
+                                    .border(0.75.dp, colors.border, CircleShape)
+                            )
+                        }
+                    }
+                    if (selected) {
+                        Icon(
+                            imageVector = Icons.Outlined.Check,
+                            contentDescription = "Selected ${colorTheme.displayName}",
+                            tint = colors.primary,
+                            modifier = Modifier.size(dimens.iconSm)
+                        )
+                    }
+                }
+                Text(
+                    text = colorTheme.displayName,
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                    ),
+                    color = colors.foreground,
+                    maxLines = 1
+                )
+            }
+        }
+    }
+    Spacer(Modifier.height(dimens.sectionSpacing))
+    XSegmentedControl(
+        options = ColorThemeMode.entries.map { it.label },
+        selectedIndex = state.prefs.colorThemeMode.ordinal,
+        onSelect = { onSetColorThemeMode(ColorThemeMode.entries[it]) },
+        modifier = Modifier.fillMaxWidth().testTag("settings_color_theme_mode_selector")
+    )
+
+    Spacer(Modifier.height(dimens.cardPaddingLg))
+    XSeparator()
+    Spacer(Modifier.height(dimens.cardPadding))
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
@@ -234,52 +358,70 @@ internal fun SettingsAppearanceContent(
             color = colors.mutedForeground
         )
     }
-    Spacer(Modifier.height(10.dp))
+    Spacer(Modifier.height(dimens.sectionSpacing))
     XSegmentedControl(
         options = AppFontSize.entries.map { it.label },
         selectedIndex = state.prefs.appFontSize.ordinal,
         onSelect = { onSetAppFontSize(AppFontSize.entries[it]) },
         modifier = Modifier.fillMaxWidth().testTag("settings_font_size_selector")
     )
-    Spacer(Modifier.height(10.dp))
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
-            .background(colors.secondary.copy(alpha = 0.55f))
-            .border(1.dp, colors.border, RoundedCornerShape(10.dp))
-            .padding(horizontal = 12.dp, vertical = 10.dp)
-    ) {
-        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(
-                text = "₹12,450 · Spent today",
-                style = MaterialTheme.typography.titleMedium,
-                color = colors.foreground
-            )
-            Text(
-                text = "Coffee, groceries & monthly budget overview",
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.mutedForeground
-            )
-        }
-    }
 
-    Spacer(Modifier.height(14.dp))
+    Spacer(Modifier.height(dimens.cardPaddingLg))
     XSeparator()
-    Spacer(Modifier.height(12.dp))
+    Spacer(Modifier.height(dimens.cardPadding))
     Text(
         text = "Font style",
         style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
         color = colors.foreground
     )
-    Spacer(Modifier.height(2.dp))
+    Spacer(Modifier.height((2f * dimens.scale).dp))
     Text(
         text = "Active: ${state.prefs.appFont.label} · ${state.prefs.appFont.subtitle}",
         style = MaterialTheme.typography.bodySmall,
         color = colors.mutedForeground
     )
-    Spacer(Modifier.height(10.dp))
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Spacer(Modifier.height(dimens.sectionSpacing))
+    val previewShape = RoundedCornerShape(dimens.cardRadius)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(previewShape)
+            .background(colors.card)
+            .border(1.dp, colors.border, previewShape)
+            .padding(horizontal = dimens.cardPadding, vertical = dimens.sectionSpacing)
+            .testTag("settings_appearance_preview"),
+        verticalArrangement = Arrangement.spacedBy(dimens.tightSpacing)
+    ) {
+        Text(
+            text = "Preview",
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+            color = colors.mutedForeground
+        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(dimens.tightSpacing)
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.ArrowUpward,
+                contentDescription = "Sample expense",
+                tint = colors.destructive,
+                modifier = Modifier.size(dimens.iconSm)
+            )
+            Text(
+                text = "₹1,250 · Sample expense",
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold).merge(TabularNumberStyle),
+                color = colors.foreground
+            )
+        }
+        Text(
+            text = "Groceries · UPI",
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.mutedForeground
+        )
+    }
+    Spacer(Modifier.height(dimens.sectionSpacing))
+    val fontRowShape = RoundedCornerShape(dimens.chipRadius)
+    Column(verticalArrangement = Arrangement.spacedBy(dimens.itemSpacing)) {
         AppFont.entries.forEach { fontOption ->
             val selected = state.prefs.appFont == fontOption
             val previewFamily = remember(fontOption) { fontFamilyFor(fontOption) }
@@ -287,7 +429,7 @@ internal fun SettingsAppearanceContent(
                 modifier = Modifier
                     .fillMaxWidth()
                     .defaultMinSize(minHeight = 48.dp)
-                    .clip(RoundedCornerShape(10.dp))
+                    .clip(fontRowShape)
                     .background(
                         if (selected) colors.primary.copy(alpha = 0.14f)
                         else colors.secondary.copy(alpha = 0.55f)
@@ -295,38 +437,29 @@ internal fun SettingsAppearanceContent(
                     .border(
                         width = 1.dp,
                         color = if (selected) colors.primary else colors.border,
-                        shape = RoundedCornerShape(10.dp)
+                        shape = fontRowShape
                     )
                     .clickable { onSetAppFont(fontOption) }
-                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                    .padding(horizontal = dimens.cardPadding, vertical = dimens.sectionSpacing)
                     .testTag("settings_font_${fontOption.name.lowercase()}"),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(2.dp)
-                ) {
-                    Text(
-                        text = fontOption.label,
-                        style = MaterialTheme.typography.bodyMedium.copy(
-                            fontFamily = previewFamily,
-                            fontWeight = FontWeight.SemiBold
-                        ),
-                        color = colors.foreground
-                    )
-                    Text(
-                        text = fontOption.sample,
-                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = previewFamily),
-                        color = colors.mutedForeground
-                    )
-                }
+                Text(
+                    text = fontOption.label,
+                    style = MaterialTheme.typography.bodyLarge.copy(
+                        fontFamily = previewFamily,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                    ),
+                    color = colors.foreground,
+                    modifier = Modifier.weight(1f)
+                )
                 if (selected) {
                     Icon(
                         imageVector = Icons.Outlined.Check,
                         contentDescription = "Selected",
                         tint = colors.primary,
-                        modifier = Modifier.size(18.dp)
+                        modifier = Modifier.size(dimens.iconMd)
                     )
                 }
             }

@@ -239,7 +239,9 @@ data class XColors(
     val isGlass: Boolean = false,
     val isGradient: Boolean = false,
     val isOled: Boolean = false,
-    val isAurora: Boolean = false
+    val isAurora: Boolean = false,
+    val isFlatTheme: Boolean = false,
+    val subtleBackdropGradient: Boolean = false
 )
 
 val LightXColors = XColors(
@@ -457,3 +459,245 @@ val AuroraXColors = XColors(
     ),
     isAurora = true
 )
+
+// ---- Additive Color Themes (8 variants across 4 palettes) ----
+
+enum class ColorThemeMode(val label: String) {
+    LIGHT("Light"),
+    DARK("Dark"),
+    SYSTEM("System")
+}
+
+enum class AppColorTheme(
+    val idPrefix: String,
+    val displayName: String,
+    val lightDots: Triple<Color, Color, Color>,
+    val darkDots: Triple<Color, Color, Color>
+) {
+    DEFAULT(
+        idPrefix = "default",
+        displayName = "Default",
+        lightDots = Triple(LightBackground, LightPrimary, LightBorder),
+        darkDots = Triple(DarkBackground, DarkPrimary, DarkBorder)
+    ),
+    OLIVE_GROVE(
+        idPrefix = "olive-grove",
+        displayName = "Olive Grove",
+        lightDots = Triple(Color(0xFFF5F0E6), Color(0xFF6B7A3A), Color(0xFFC26B4A)),
+        darkDots = Triple(Color(0xFF1B1D14), Color(0xFFA3B35C), Color(0xFFE0A07C))
+    ),
+    DESERT_CLAY(
+        idPrefix = "desert-clay",
+        displayName = "Desert Clay",
+        lightDots = Triple(Color(0xFFFAF1E6), Color(0xFFC4572F), Color(0xFFD9A441)),
+        darkDots = Triple(Color(0xFF1F1512), Color(0xFFE57B52), Color(0xFFE8B95A))
+    ),
+    CAFE_MOCHA(
+        idPrefix = "cafe-mocha",
+        displayName = "Café Mocha",
+        lightDots = Triple(Color(0xFFF3EBE1), Color(0xFF6F4E37), Color(0xFFC8955A)),
+        darkDots = Triple(Color(0xFF17120F), Color(0xFFC69C72), Color(0xFFE3C08D))
+    ),
+    MIDNIGHT_LILAC(
+        idPrefix = "midnight-lilac",
+        displayName = "Midnight Lilac",
+        lightDots = Triple(Color(0xFFF3F0F8), Color(0xFF7C6BC4), Color(0xFFE58FA8)),
+        darkDots = Triple(Color(0xFF14121F), Color(0xFFA99BF0), Color(0xFFF2A7BE))
+    );
+
+    fun variantId(isDark: Boolean): String =
+        if (this == DEFAULT) "default" else "$idPrefix-${if (isDark) "dark" else "light"}"
+
+    fun swatchDots(isDark: Boolean): Triple<Color, Color, Color> =
+        if (isDark) darkDots else lightDots
+}
+
+private val SemanticLightSpent = Color(0xFFD9644A)
+private val SemanticDarkSpent = Color(0xFFF08A6C)
+private val SemanticLightReceived = Color(0xFF4F9D69)
+private val SemanticDarkReceived = Color(0xFF6FCB8E)
+
+private fun derivedThemeChartPalette(
+    primary: Color,
+    accent: Color,
+    spent: Color,
+    received: Color,
+    textSecondary: Color
+): List<Color> = listOf(
+    primary,
+    accent,
+    spent,
+    received,
+    androidx.compose.ui.graphics.lerp(primary, accent, 0.5f),
+    androidx.compose.ui.graphics.lerp(primary, received, 0.45f),
+    androidx.compose.ui.graphics.lerp(accent, spent, 0.5f),
+    androidx.compose.ui.graphics.lerp(textSecondary, primary, 0.35f)
+)
+
+private fun flatThemeXColors(
+    background: Color,
+    surface: Color,
+    border: Color,
+    primary: Color,
+    onPrimary: Color,
+    accent: Color,
+    textPrimary: Color,
+    textSecondary: Color,
+    isDark: Boolean,
+    subtleBackdropGradient: Boolean = false
+): XColors {
+    val spent = if (isDark) SemanticDarkSpent else SemanticLightSpent
+    val received = if (isDark) SemanticDarkReceived else SemanticLightReceived
+    val muted = androidx.compose.ui.graphics.lerp(surface, border, if (isDark) 0.65f else 0.55f)
+    val secondary = androidx.compose.ui.graphics.lerp(surface, border, if (isDark) 0.42f else 0.35f)
+    return XColors(
+        background = background,
+        foreground = textPrimary,
+        card = surface,
+        border = border,
+        input = border,
+        muted = muted,
+        mutedForeground = textSecondary,
+        primary = primary,
+        primaryForeground = onPrimary,
+        secondary = secondary,
+        secondaryForeground = textPrimary,
+        accent = accent,
+        destructive = spent,
+        destructiveForeground = onPrimary,
+        destructiveMuted = spent.copy(alpha = if (isDark) 0.18f else 0.14f),
+        ring = primary,
+        success = received,
+        successMuted = received.copy(alpha = if (isDark) 0.18f else 0.14f),
+        warning = spent,
+        warningMuted = spent.copy(alpha = if (isDark) 0.18f else 0.14f),
+        chartPalette = derivedThemeChartPalette(
+            primary = primary,
+            accent = accent,
+            spent = spent,
+            received = received,
+            textSecondary = textSecondary
+        ),
+        isDark = isDark,
+        sheetBackground = surface,
+        navBarBackground = background,
+        inputBackground = surface,
+        cardBrush = null,
+        cardBorderBrush = null,
+        isFlatTheme = true,
+        subtleBackdropGradient = subtleBackdropGradient
+    )
+}
+
+val OliveGroveLightXColors = flatThemeXColors(
+    background = Color(0xFFF5F0E6),
+    surface = Color(0xFFFFFBF2),
+    border = Color(0xFFE3DCC8),
+    primary = Color(0xFF6B7A3A),
+    onPrimary = Color(0xFFFFFFFF),
+    accent = Color(0xFFC26B4A),
+    textPrimary = Color(0xFF2B2A22),
+    textSecondary = Color(0xFF6B6958),
+    isDark = false
+)
+
+val OliveGroveDarkXColors = flatThemeXColors(
+    background = Color(0xFF1B1D14),
+    surface = Color(0xFF26291C),
+    border = Color(0xFF3A3E2B),
+    primary = Color(0xFFA3B35C),
+    onPrimary = Color(0xFF1B1D14),
+    accent = Color(0xFFE0A07C),
+    textPrimary = Color(0xFFECE8D8),
+    textSecondary = Color(0xFFA8A68F),
+    isDark = true
+)
+
+val DesertClayLightXColors = flatThemeXColors(
+    background = Color(0xFFFAF1E6),
+    surface = Color(0xFFFFF9F0),
+    border = Color(0xFFEBD9C5),
+    primary = Color(0xFFC4572F),
+    onPrimary = Color(0xFFFFFFFF),
+    accent = Color(0xFFD9A441),
+    textPrimary = Color(0xFF3A2A22),
+    textSecondary = Color(0xFF7A6458),
+    isDark = false
+)
+
+val DesertClayDarkXColors = flatThemeXColors(
+    background = Color(0xFF1F1512),
+    surface = Color(0xFF2B1E19),
+    border = Color(0xFF43302A),
+    primary = Color(0xFFE57B52),
+    onPrimary = Color(0xFF1F1512),
+    accent = Color(0xFFE8B95A),
+    textPrimary = Color(0xFFF3E6DA),
+    textSecondary = Color(0xFFB9A596),
+    isDark = true
+)
+
+val CafeMochaLightXColors = flatThemeXColors(
+    background = Color(0xFFF3EBE1),
+    surface = Color(0xFFFFFDF9),
+    border = Color(0xFFE2D5C5),
+    primary = Color(0xFF6F4E37),
+    onPrimary = Color(0xFFFFFFFF),
+    accent = Color(0xFFC8955A),
+    textPrimary = Color(0xFF2A201A),
+    textSecondary = Color(0xFF76675B),
+    isDark = false
+)
+
+val CafeMochaDarkXColors = flatThemeXColors(
+    background = Color(0xFF17120F),
+    surface = Color(0xFF231B16),
+    border = Color(0xFF3A2E26),
+    primary = Color(0xFFC69C72),
+    onPrimary = Color(0xFF17120F),
+    accent = Color(0xFFE3C08D),
+    textPrimary = Color(0xFFF1E7DB),
+    textSecondary = Color(0xFFB0A090),
+    isDark = true
+)
+
+val MidnightLilacLightXColors = flatThemeXColors(
+    background = Color(0xFFF3F0F8),
+    surface = Color(0xFFFFFFFF),
+    border = Color(0xFFE1DCEE),
+    primary = Color(0xFF7C6BC4),
+    onPrimary = Color(0xFFFFFFFF),
+    accent = Color(0xFFE58FA8),
+    textPrimary = Color(0xFF25213A),
+    textSecondary = Color(0xFF6A6584),
+    isDark = false
+)
+
+val MidnightLilacDarkXColors = flatThemeXColors(
+    background = Color(0xFF14121F),
+    surface = Color(0xFF1E1B2E),
+    border = Color(0xFF342F4A),
+    primary = Color(0xFFA99BF0),
+    onPrimary = Color(0xFF14121F),
+    accent = Color(0xFFF2A7BE),
+    textPrimary = Color(0xFFEAE6F7),
+    textSecondary = Color(0xFFA29DBE),
+    isDark = true,
+    subtleBackdropGradient = true
+)
+
+val NewColorThemePalettes: Map<String, XColors> = linkedMapOf(
+    "olive-grove-light" to OliveGroveLightXColors,
+    "olive-grove-dark" to OliveGroveDarkXColors,
+    "desert-clay-light" to DesertClayLightXColors,
+    "desert-clay-dark" to DesertClayDarkXColors,
+    "cafe-mocha-light" to CafeMochaLightXColors,
+    "cafe-mocha-dark" to CafeMochaDarkXColors,
+    "midnight-lilac-light" to MidnightLilacLightXColors,
+    "midnight-lilac-dark" to MidnightLilacDarkXColors
+)
+
+fun resolveColorThemeXColors(appColorTheme: AppColorTheme, isDark: Boolean): XColors? {
+    if (appColorTheme == AppColorTheme.DEFAULT) return null
+    return NewColorThemePalettes[appColorTheme.variantId(isDark)]
+}

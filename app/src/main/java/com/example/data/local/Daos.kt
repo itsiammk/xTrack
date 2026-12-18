@@ -22,6 +22,9 @@ interface AccountDao {
     @Query("SELECT * FROM accounts WHERE id = :id")
     suspend fun getById(id: Long): AccountEntity?
 
+    @Query("SELECT * FROM accounts WHERE archived = 0 AND last4 = :last4 LIMIT 1")
+    suspend fun findByLast4(last4: String): AccountEntity?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(account: AccountEntity): Long
 
@@ -111,6 +114,24 @@ interface TransactionDao {
 
     @Update
     suspend fun update(tx: TransactionEntity)
+
+    @Query("SELECT * FROM transactions WHERE upiRef = :upiRef LIMIT 1")
+    suspend fun getByUpiRef(upiRef: String): TransactionEntity?
+
+    @Query("SELECT * FROM transactions WHERE smsId = :smsId LIMIT 1")
+    suspend fun getBySmsId(smsId: Long): TransactionEntity?
+
+    @Query("SELECT * FROM transactions WHERE source = 'SMS' AND autoSaved = 1 ORDER BY createdAt DESC LIMIT :limit")
+    fun observeRecentAutoSaved(limit: Int = 30): Flow<List<TransactionEntity>>
+
+    @Query("SELECT * FROM transactions WHERE source = 'SMS' AND autoSaved = 1 ORDER BY createdAt DESC LIMIT :limit")
+    suspend fun getRecentAutoSaved(limit: Int = 30): List<TransactionEntity>
+
+    @Query("SELECT * FROM transactions WHERE amountPaise = :amountPaise AND createdAt BETWEEN :minMillis AND :maxMillis")
+    suspend fun findInAmountAndTimeWindow(amountPaise: Long, minMillis: Long, maxMillis: Long): List<TransactionEntity>
+
+    @Query("SELECT * FROM transactions WHERE type = 'EXPENSE' AND payee IS NOT NULL AND dateEpochDay >= :sinceDay")
+    suspend fun findRecentExpensesForRefundMatch(sinceDay: Long): List<TransactionEntity>
 
     @Query("UPDATE transactions SET personId = NULL WHERE personId = :personId")
     suspend fun clearPersonReferences(personId: Long)
@@ -353,5 +374,86 @@ interface InboxDao {
     suspend fun deleteById(id: Long)
 
     @Query("DELETE FROM inbox_items")
+    suspend fun deleteAll()
+}
+
+@Dao
+interface SmsRawDao {
+    @Query("SELECT * FROM sms_raw ORDER BY receivedAt DESC LIMIT :limit")
+    fun observeRecent(limit: Int = 100): Flow<List<SmsRawEntity>>
+
+    @Query("SELECT * FROM sms_raw WHERE receivedAt >= :sinceMillis ORDER BY receivedAt DESC")
+    fun observeSince(sinceMillis: Long): Flow<List<SmsRawEntity>>
+
+    @Query("SELECT * FROM sms_raw WHERE id = :id")
+    suspend fun getById(id: Long): SmsRawEntity?
+
+    @Query("SELECT * FROM sms_raw WHERE sender = :sender AND body = :body AND ABS(receivedAt - :receivedAt) <= 120000 LIMIT 1")
+    suspend fun findDuplicateRaw(sender: String, body: String, receivedAt: Long): SmsRawEntity?
+
+    @Query("SELECT * FROM sms_raw ORDER BY receivedAt DESC")
+    suspend fun getAll(): List<SmsRawEntity>
+
+    @Query("SELECT * FROM sms_raw WHERE receivedAt BETWEEN :startMillis AND :endMillis ORDER BY receivedAt DESC")
+    suspend fun getBetween(startMillis: Long, endMillis: Long): List<SmsRawEntity>
+
+    @Query("SELECT COUNT(*) FROM sms_raw WHERE receivedAt >= :sinceMillis AND processedStatus = :status")
+    suspend fun countStatusSince(sinceMillis: Long, status: String): Int
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(sms: SmsRawEntity): Long
+
+    @Update
+    suspend fun update(sms: SmsRawEntity)
+
+    @Query("UPDATE sms_raw SET processedStatus = :status WHERE id = :id")
+    suspend fun updateStatus(id: Long, status: String)
+
+    @Query("DELETE FROM sms_raw")
+    suspend fun deleteAll()
+}
+
+@Dao
+interface ParseTemplateDao {
+    @Query("SELECT * FROM parse_templates ORDER BY id ASC")
+    fun observeAll(): Flow<List<ParseTemplateEntity>>
+
+    @Query("SELECT * FROM parse_templates ORDER BY id ASC")
+    suspend fun getAll(): List<ParseTemplateEntity>
+
+    @Query("SELECT COUNT(*) FROM parse_templates")
+    suspend fun count(): Int
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(template: ParseTemplateEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(templates: List<ParseTemplateEntity>)
+
+    @Query("DELETE FROM parse_templates WHERE id = :id")
+    suspend fun deleteById(id: Long)
+
+    @Query("DELETE FROM parse_templates")
+    suspend fun deleteAll()
+}
+
+@Dao
+interface MerchantMemoryDao {
+    @Query("SELECT * FROM merchant_memory ORDER BY displayName ASC")
+    fun observeAll(): Flow<List<MerchantMemoryEntity>>
+
+    @Query("SELECT * FROM merchant_memory")
+    suspend fun getAll(): List<MerchantMemoryEntity>
+
+    @Query("SELECT * FROM merchant_memory WHERE merchantKey = :key LIMIT 1")
+    suspend fun getByKey(key: String): MerchantMemoryEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entry: MerchantMemoryEntity)
+
+    @Query("DELETE FROM merchant_memory WHERE merchantKey = :key")
+    suspend fun deleteByKey(key: String)
+
+    @Query("DELETE FROM merchant_memory")
     suspend fun deleteAll()
 }

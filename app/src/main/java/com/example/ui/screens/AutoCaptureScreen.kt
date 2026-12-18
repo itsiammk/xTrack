@@ -1,0 +1,863 @@
+package com.example.ui.screens
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.Undo
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.BatterySaver
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.Sms
+import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.example.data.local.SmsProcessStatus
+import com.example.data.local.SmsRawEntity
+import com.example.data.local.TransactionEntity
+import com.example.domain.sms.SmsEditRuleCodec
+import com.example.domain.sms.SmsEditRuleKind
+import com.example.domain.sms.SmsTrackedSenderCodec
+import com.example.domain.util.DateUtils
+import com.example.platform.SmsPermissionHelper
+import com.example.ui.XTrackUiState
+import com.example.ui.components.AmountDirection
+import com.example.ui.components.AmountDirectionText
+import com.example.ui.components.XBadge
+import com.example.ui.components.XBadgeVariant
+import com.example.ui.components.XButton
+import com.example.ui.components.XButtonSize
+import com.example.ui.components.XButtonVariant
+import com.example.ui.components.XCard
+import com.example.ui.components.XDialog
+import com.example.ui.components.XInput
+import com.example.ui.components.XSeparator
+import com.example.ui.components.XSheet
+import com.example.ui.components.XSwitch
+import com.example.ui.theme.TabularNumberStyle
+import com.example.ui.theme.XTheme
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun AutoCaptureScreen(
+    state: XTrackUiState,
+    onBack: () -> Unit,
+    onSetEnabled: (Boolean) -> Unit,
+    onSetThreshold: (Int) -> Unit,
+    onToggleTrackedSender: (String) -> Unit,
+    onAddTrackedSender: (String, String) -> Unit,
+    onRemoveTrackedSender: (String) -> Unit,
+    onUndoAutoSaved: (Long) -> Unit,
+    onOpenTransaction: (TransactionEntity) -> Unit,
+    onViewSourceSms: (Long) -> Unit,
+    onOpenInbox: () -> Unit,
+    onOpenHistoricalImport: () -> Unit,
+    onWipeRawSms: () -> Unit,
+    onDeleteMerchantRule: (String) -> Unit = {},
+    onDeleteEditRule: (String) -> Unit = {}
+) {
+    BackHandler(onBack = onBack)
+
+    val colors = XTheme.colors
+    val dimens = XTheme.dimens
+    val context = LocalContext.current
+    val (permStatus, _) = rememberLiveSmsPermissionStatus()
+
+    var showPermissionSheet by remember { mutableStateOf(false) }
+    var showAddSenderSheet by remember { mutableStateOf(false) }
+    var confirmWipeRaw by remember { mutableStateOf(false) }
+
+    val todayStart = remember(state.todayEpochDay) { DateUtils.epochDayToStartMillis(state.todayEpochDay) }
+    val todayEnd = remember(todayStart) { todayStart + 86_400_000L - 1L }
+
+    val todayLogs = remember(state.smsRawLogs, todayStart, todayEnd) {
+        state.smsRawLogs.filter { it.receivedAt in todayStart..todayEnd }
+    }
+    val todayApproved = remember(todayLogs) {
+        todayLogs.count {
+            it.processedStatus == SmsProcessStatus.CONFIRMED ||
+                it.processedStatus == SmsProcessStatus.AUTO_SAVED
+        }
+    }
+    val todayNeedsReview = remember(state.inboxItems) {
+        state.inboxItems.count { it.smsId != null && it.status in setOf("READY_TO_REVIEW", "UNPARSED") }
+    }
+    val todayIgnored = remember(todayLogs) {
+        todayLogs.count { it.processedStatus == SmsProcessStatus.IGNORED }
+    }
+
+    val recentSmsTransactions = remember(state.transactions) {
+        state.transactions
+            .filter { it.autoSaved || it.source == "SMS" }
+            .sortedByDescending { it.createdAt }
+            .take(15)
+    }
+
+    val trackedSenders = remember(state.prefs.smsTrackedSendersJson) {
+        SmsTrackedSenderCodec.decode(state.prefs.smsTrackedSendersJson)
+    }
+    val learnedEditRules = remember(state.prefs.smsEditRulesJson) {
+        SmsEditRuleCodec.decode(state.prefs.smsEditRulesJson)
+    }
+    val unmirroredMerchantMemories = remember(state.merchantMemories, learnedEditRules) {
+        val ruleMerIds = learnedEditRules.mapTo(hashSetOf()) { it.id }
+        state.merchantMemories.filter { "mer:${it.merchantKey}" !in ruleMerIds }
+    }
+
+    val accountsById = remember(state.accounts) { state.accounts.associateBy { it.id } }
+    val categoriesById = remember(state.categories) { state.categories.associateBy { it.id } }
+
+    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+        Column(modifier = Modifier.widthIn(max = dimens.maxContentWidth).fillMaxSize()) {
+            // Top bar
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = onBack, modifier = Modifier.testTag("autocapture_back_button")) {
+                    Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back", tint = colors.foreground)
+                }
+                Text(
+                    text = "Auto Capture (SMS)",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = colors.foreground,
+                    modifier = Modifier.weight(1f)
+                )
+                XButton(
+                    onClick = {
+                        if (!permStatus.readSms) {
+                            showPermissionSheet = true
+                        } else {
+                            onOpenHistoricalImport()
+                        }
+                    },
+                    variant = XButtonVariant.Outline,
+                    size = XButtonSize.Sm,
+                    modifier = Modifier.testTag("autocapture_scan_old_top_button")
+                ) {
+                    Icon(Icons.Outlined.History, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Text("Scan SMS")
+                }
+            }
+            XSeparator()
+
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(
+                    start = dimens.screenHorizontalPad,
+                    end = dimens.screenHorizontalPad,
+                    top = dimens.screenTopPad,
+                    bottom = 28.dp
+                ),
+                verticalArrangement = Arrangement.spacedBy(dimens.sectionSpacing)
+            ) {
+                // Status + Master Toggle card
+                item(key = "master_status") {
+                    XCard {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.weight(1f).padding(end = 8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Sms,
+                                    contentDescription = null,
+                                    tint = if (state.prefs.smsAutoCaptureEnabled && permStatus.allSmsPermissionsGranted) {
+                                        colors.primary
+                                    } else {
+                                        colors.mutedForeground
+                                    },
+                                    modifier = Modifier.size(22.dp)
+                                )
+                                Column {
+                                    Text(
+                                        text = "Auto-track bank & UPI SMS",
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = colors.foreground
+                                    )
+                                    Text(
+                                        text = when {
+                                            !state.prefs.smsAutoCaptureEnabled -> "Paused · no SMS are being read automatically"
+                                            !permStatus.allSmsPermissionsGranted -> "Waiting for SMS permissions"
+                                            else -> "Active · SMS drafts go to Inbox for approval (${state.parseTemplates.size} templates)"
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.mutedForeground
+                                    )
+                                }
+                            }
+                            XSwitch(
+                                checked = state.prefs.smsAutoCaptureEnabled,
+                                onCheckedChange = { wantEnable ->
+                                    if (wantEnable && !permStatus.allSmsPermissionsGranted) {
+                                        showPermissionSheet = true
+                                    } else {
+                                        onSetEnabled(wantEnable)
+                                    }
+                                },
+                                modifier = Modifier.testTag("autocapture_master_switch")
+                            )
+                        }
+
+                        if (!permStatus.allSmsPermissionsGranted || !permStatus.ignoringBatteryOptimizations) {
+                            Spacer(Modifier.height(10.dp))
+                            XSeparator()
+                            Spacer(Modifier.height(10.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.weight(1f).padding(end = 8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.BatterySaver,
+                                        contentDescription = null,
+                                        tint = colors.warning,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Text(
+                                        text = if (!permStatus.allSmsPermissionsGranted) {
+                                            "Grant READ_SMS & RECEIVE_SMS to start"
+                                        } else {
+                                            "Allow unrestricted battery so capture works when closed"
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.foreground
+                                    )
+                                }
+                                XButton(
+                                    onClick = {
+                                        if (!permStatus.allSmsPermissionsGranted) {
+                                            showPermissionSheet = true
+                                        } else {
+                                            SmsPermissionHelper.requestIgnoreBatteryOptimizations(context)
+                                        }
+                                    },
+                                    variant = XButtonVariant.Outline,
+                                    size = XButtonSize.Sm,
+                                    modifier = Modifier.testTag("autocapture_fix_perms_button")
+                                ) {
+                                    Text(if (!permStatus.allSmsPermissionsGranted) "Grant" else "Allow")
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Today's summary counts
+                item(key = "today_counts") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        CountStatBox(
+                            label = "In Inbox",
+                            value = todayNeedsReview.toString(),
+                            highlightColor = if (todayNeedsReview > 0) colors.primary else colors.foreground,
+                            modifier = Modifier.weight(1f).clickable(onClick = onOpenInbox)
+                        )
+                        CountStatBox(
+                            label = "Approved today",
+                            value = todayApproved.toString(),
+                            highlightColor = colors.success,
+                            modifier = Modifier.weight(1f)
+                        )
+                        CountStatBox(
+                            label = "Ignored",
+                            value = todayIgnored.toString(),
+                            highlightColor = colors.mutedForeground,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+
+                // Approval & Edit Learning + Historical Scan Actions
+                item(key = "threshold_and_scan") {
+                    XCard {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                Text(
+                                    text = "Approval & edit learning",
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = colors.foreground
+                                )
+                                Spacer(Modifier.height(2.dp))
+                                Text(
+                                    text = "All captured SMS go to Inbox for your approval. Any edit (type, payee, category, account) is remembered for future messages of that kind.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.mutedForeground
+                                )
+                            }
+                            XBadge(text = "Inbox-first", variant = XBadgeVariant.Success)
+                        }
+                        if (todayNeedsReview > 0) {
+                            Spacer(Modifier.height(10.dp))
+                            XButton(
+                                onClick = onOpenInbox,
+                                modifier = Modifier.fillMaxWidth().testTag("autocapture_open_inbox_button")
+                            ) {
+                                Text("Open Inbox ($todayNeedsReview awaiting approval)")
+                            }
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        XSeparator()
+                        Spacer(Modifier.height(10.dp))
+                        XButton(
+                            onClick = {
+                                if (!permStatus.readSms) showPermissionSheet = true
+                                else onOpenHistoricalImport()
+                            },
+                            variant = XButtonVariant.Outline,
+                            modifier = Modifier.fillMaxWidth().testTag("autocapture_scan_old_sms_button")
+                        ) {
+                            Icon(Icons.Outlined.History, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Text("Scan old SMS (3 or 6 months)")
+                        }
+                        if (state.prefs.smsLastScanSummary.isNotBlank()) {
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                text = "Last scan: ${state.prefs.smsLastScanSummary}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.mutedForeground
+                            )
+                        }
+                    }
+                }
+
+                // Approved SMS transactions list with Undo & Source SMS viewer
+                item(key = "recent_auto_header") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Approved SMS transactions",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.foreground
+                        )
+                        Text(
+                            text = "${recentSmsTransactions.size} shown",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.mutedForeground
+                        )
+                    }
+                }
+
+                if (recentSmsTransactions.isEmpty()) {
+                    item(key = "recent_auto_empty") {
+                        XCard {
+                            Text(
+                                text = "No approved SMS transactions yet. Captured bank & UPI alerts land in Inbox for your review and 1-tap approval.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.mutedForeground
+                            )
+                        }
+                    }
+                } else {
+                    items(recentSmsTransactions, key = { "auto_tx_${it.id}" }) { tx ->
+                        val cat = categoriesById[tx.categoryId]
+                        val acc = accountsById[tx.accountId]
+                        XCard(onClick = { onOpenTransaction(tx) }, contentPadding = 12.dp) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = tx.payee ?: tx.note ?: cat?.name ?: "SMS transaction",
+                                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                            color = colors.foreground,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        if (tx.autoSaved) {
+                                            XBadge(text = "Auto", variant = XBadgeVariant.Success)
+                                        }
+                                        if (tx.source == "SMS") {
+                                            XBadge(text = "${tx.confidence}%", variant = XBadgeVariant.Outline)
+                                        }
+                                    }
+                                    val sub = listOfNotNull(
+                                        DateUtils.formatRelativeDay(tx.dateEpochDay, state.todayEpochDay),
+                                        acc?.name,
+                                        cat?.name
+                                    ).joinToString(" · ")
+                                    Text(
+                                        text = sub,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.mutedForeground,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                AmountDirectionText(
+                                    amountPaise = tx.amountPaise,
+                                    direction = if (tx.type == "INCOME") AmountDirection.RECEIVED else AmountDirection.SPENT,
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    iconSize = 14.dp,
+                                    showZeroNeutral = false
+                                )
+                            }
+                            Spacer(Modifier.height(8.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                if (tx.smsId != null) {
+                                    XButton(
+                                        onClick = { onViewSourceSms(tx.smsId) },
+                                        variant = XButtonVariant.Outline,
+                                        size = XButtonSize.Sm,
+                                        modifier = Modifier.weight(1f).testTag("autocapture_view_sms_${tx.id}")
+                                    ) {
+                                        Icon(Icons.Outlined.Visibility, contentDescription = null, modifier = Modifier.size(15.dp))
+                                        Text("Source SMS")
+                                    }
+                                }
+                                XButton(
+                                    onClick = { onUndoAutoSaved(tx.id) },
+                                    variant = XButtonVariant.Outline,
+                                    size = XButtonSize.Sm,
+                                    modifier = Modifier.weight(1f).testTag("autocapture_undo_tx_${tx.id}")
+                                ) {
+                                    Icon(Icons.AutoMirrored.Outlined.Undo, contentDescription = null, modifier = Modifier.size(15.dp))
+                                    Text("Undo")
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Tracked Senders card (auto-detected & editable)
+                item(key = "tracked_senders_card") {
+                    XCard {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Tracked senders (${trackedSenders.size})",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = colors.foreground
+                                )
+                                Text(
+                                    text = "Auto-detected from bank/UPI SMS. Toggle off to mute a sender.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.mutedForeground
+                                )
+                            }
+                            XButton(
+                                onClick = { showAddSenderSheet = true },
+                                variant = XButtonVariant.Outline,
+                                size = XButtonSize.Sm,
+                                modifier = Modifier.testTag("autocapture_add_sender_button")
+                            ) {
+                                Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Text("Add")
+                            }
+                        }
+                        if (trackedSenders.isNotEmpty()) {
+                            Spacer(Modifier.height(10.dp))
+                            trackedSenders.forEachIndexed { idx, rule ->
+                                if (idx > 0) XSeparator()
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .defaultMinSize(minHeight = 48.dp)
+                                        .padding(vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                        Text(
+                                            text = rule.displayName,
+                                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                            color = colors.foreground
+                                        )
+                                        Text(
+                                            text = rule.pattern,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = colors.mutedForeground
+                                        )
+                                    }
+                                    XSwitch(
+                                        checked = rule.enabled,
+                                        onCheckedChange = { onToggleTrackedSender(rule.pattern) }
+                                    )
+                                    IconButton(
+                                        onClick = { onRemoveTrackedSender(rule.pattern) },
+                                        modifier = Modifier.size(48.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.DeleteOutline,
+                                            contentDescription = "Remove ${rule.pattern}",
+                                            tint = colors.mutedForeground,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Learned merchant & edit rules card
+                val totalLearnedCount = learnedEditRules.size + unmirroredMerchantMemories.size
+                if (totalLearnedCount > 0) {
+                    item(key = "learned_merchants_card") {
+                        var expanded by remember { mutableStateOf(false) }
+                        XCard {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .clickable { expanded = !expanded },
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Learned rules from your edits ($totalLearnedCount)",
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = colors.foreground
+                                    )
+                                    Text(
+                                        text = if (expanded) "Tap to collapse" else "Past type, payee, category & account edits applied automatically",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.mutedForeground
+                                    )
+                                }
+                                XBadge(text = if (expanded) "Hide" else "Show", variant = XBadgeVariant.Outline)
+                            }
+                            if (expanded) {
+                                Spacer(Modifier.height(8.dp))
+                                learnedEditRules.forEachIndexed { idx, rule ->
+                                    if (idx > 0) XSeparator()
+                                    val titleLabel = rule.preferredPayee
+                                        ?: rule.preferredPersonName
+                                        ?: rule.preferredCategoryName
+                                        ?: rule.targetCommandType
+                                    val detailParts = listOfNotNull(
+                                        if (rule.kind == SmsEditRuleKind.MESSAGE) "Message pattern" else "Merchant",
+                                        rule.targetCommandType,
+                                        rule.preferredCategoryName,
+                                        rule.preferredAccountName
+                                    ).joinToString(" · ")
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .defaultMinSize(minHeight = 48.dp)
+                                            .padding(vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                            Text(
+                                                text = titleLabel,
+                                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                                color = colors.foreground,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = detailParts,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = colors.mutedForeground,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            rule.sampleSnippet?.takeIf { it.isNotBlank() }?.let { snip ->
+                                                Text(
+                                                    text = snip,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = colors.mutedForeground.copy(alpha = 0.78f),
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        }
+                                        IconButton(
+                                            onClick = { onDeleteEditRule(rule.id) },
+                                            modifier = Modifier.size(48.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Outlined.DeleteOutline,
+                                                contentDescription = "Remove $titleLabel edit rule",
+                                                tint = colors.mutedForeground,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                                unmirroredMerchantMemories.forEachIndexed { idx, mem ->
+                                    if (learnedEditRules.isNotEmpty() || idx > 0) XSeparator()
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .defaultMinSize(minHeight = 48.dp)
+                                            .padding(vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                            Text(
+                                                text = mem.displayName,
+                                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                                color = colors.foreground
+                                            )
+                                            Text(
+                                                text = "${mem.category} · ${mem.type}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = colors.mutedForeground
+                                            )
+                                        }
+                                        IconButton(
+                                            onClick = { onDeleteMerchantRule(mem.merchantKey) },
+                                            modifier = Modifier.size(48.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Outlined.DeleteOutline,
+                                                contentDescription = "Remove ${mem.displayName} rule",
+                                                tint = colors.mutedForeground,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Clear raw SMS logs (privacy maintenance — preserves transactions)
+                item(key = "wipe_raw_sms_card") {
+                    XCard {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                Text(
+                                    text = "Raw SMS log history",
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                    color = colors.foreground
+                                )
+                                Text(
+                                    text = "${state.smsRawLogs.size} raw SMS cached locally · Transactions remain untouched",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.mutedForeground
+                                )
+                            }
+                            XButton(
+                                onClick = { confirmWipeRaw = true },
+                                enabled = state.smsRawLogs.isNotEmpty(),
+                                variant = XButtonVariant.Outline,
+                                size = XButtonSize.Sm,
+                                modifier = Modifier.testTag("autocapture_wipe_raw_button")
+                            ) {
+                                Text("Clear")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showPermissionSheet) {
+        SmsPermissionOnboardingSheet(
+            onEnabledAndContinue = {
+                showPermissionSheet = false
+                onSetEnabled(true)
+            },
+            onDismiss = { showPermissionSheet = false }
+        )
+    }
+
+    if (showAddSenderSheet) {
+        var patDraft by remember { mutableStateOf("") }
+        var labelDraft by remember { mutableStateOf("") }
+        XSheet(
+            onDismiss = { showAddSenderSheet = false },
+            title = "Add tracked sender",
+            subtitle = "Enter the SMS sender code (e.g. HDFCBK, UBOI, SBIINB)."
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                XInput(
+                    value = patDraft,
+                    onValueChange = { patDraft = it.uppercase() },
+                    label = "Sender code",
+                    placeholder = "e.g. HDFCBK",
+                    modifier = Modifier.testTag("autocapture_add_sender_pattern_input")
+                )
+                XInput(
+                    value = labelDraft,
+                    onValueChange = { labelDraft = it },
+                    label = "Bank / App label (optional)",
+                    placeholder = "e.g. HDFC Bank",
+                    modifier = Modifier.testTag("autocapture_add_sender_label_input")
+                )
+                XButton(
+                    onClick = {
+                        if (patDraft.isNotBlank()) {
+                            onAddTrackedSender(patDraft, labelDraft)
+                            showAddSenderSheet = false
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth().testTag("autocapture_add_sender_save_button")
+                ) {
+                    Text("Save sender")
+                }
+            }
+        }
+    }
+
+    if (confirmWipeRaw) {
+        XDialog(
+            title = "Clear raw SMS logs?",
+            description = "Deletes cached SMS text from xTrack. Your saved transactions, accounts, and learned merchant rules are NOT deleted.",
+            confirmLabel = "Clear logs",
+            destructive = true,
+            onConfirm = {
+                confirmWipeRaw = false
+                onWipeRawSms()
+            },
+            onDismiss = { confirmWipeRaw = false }
+        )
+    }
+}
+
+@Composable
+private fun CountStatBox(
+    label: String,
+    value: String,
+    highlightColor: androidx.compose.ui.graphics.Color,
+    modifier: Modifier = Modifier
+) {
+    val colors = XTheme.colors
+    val shape = RoundedCornerShape(12.dp)
+    Column(
+        modifier = modifier
+            .clip(shape)
+            .background(colors.card)
+            .border(1.dp, colors.border, shape)
+            .padding(horizontal = 10.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        Text(
+            text = value,
+            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold).merge(TabularNumberStyle),
+            color = highlightColor
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = colors.mutedForeground,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SourceSmsViewerSheet(
+    sms: SmsRawEntity,
+    onDismiss: () -> Unit
+) {
+    val colors = XTheme.colors
+    XSheet(
+        onDismiss = onDismiss,
+        title = "Source SMS · ${sms.sender}",
+        subtitle = DateUtils.formatDateTimeMillis(sms.receivedAt)
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                XBadge(text = sms.processedStatus, variant = XBadgeVariant.Secondary)
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(colors.muted.copy(alpha = 0.55f))
+                    .border(1.dp, colors.border, RoundedCornerShape(10.dp))
+                    .padding(12.dp)
+            ) {
+                Text(
+                    text = sms.body,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.foreground
+                )
+            }
+            XButton(
+                onClick = onDismiss,
+                variant = XButtonVariant.Outline,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("Close")
+            }
+        }
+    }
+}

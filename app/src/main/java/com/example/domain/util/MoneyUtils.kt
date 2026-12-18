@@ -33,9 +33,9 @@ object MoneyUtils {
         return "${sign}₹$grouped$decPart"
     }
 
-    fun formatExpense(paise: Long): String = formatInr(abs(paise), forceMinus = paise > 0L)
+    fun formatExpense(paise: Long): String = formatInr(abs(paise))
 
-    fun formatIncome(paise: Long): String = formatInr(abs(paise), showPlus = paise > 0L)
+    fun formatIncome(paise: Long): String = formatInr(abs(paise))
 
     fun formatRupeesPlain(paise: Long): String {
         val absPaise = abs(paise)

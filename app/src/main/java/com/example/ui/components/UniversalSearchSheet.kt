@@ -244,17 +244,19 @@ fun UniversalSearchSheet(
                                 cat?.name,
                                 acc?.name
                             ).joinToString(" · ")
-                            val amtText = when (tx.type) {
-                                TransactionType.EXPENSE -> MoneyUtils.formatExpense(tx.amountPaise)
-                                TransactionType.INCOME -> MoneyUtils.formatIncome(tx.amountPaise)
-                                else -> MoneyUtils.formatInr(tx.amountPaise)
+                            val dir = when (tx.type) {
+                                TransactionType.EXPENSE -> AmountDirection.SPENT
+                                TransactionType.INCOME -> AmountDirection.RECEIVED
+                                else -> null
                             }
                             SearchResultRow(
                                 icon = if (tx.type == TransactionType.TRANSFER) Icons.Outlined.SwapHoriz else Icons.Outlined.ReceiptLong,
                                 title = title,
                                 subtitle = sub,
-                                trailingText = amtText,
-                                trailingColor = if (tx.type == TransactionType.INCOME) colors.success else colors.foreground,
+                                trailingText = MoneyUtils.formatInr(tx.amountPaise),
+                                trailingColor = colors.foreground,
+                                trailingDirection = dir,
+                                trailingAmountPaise = tx.amountPaise,
                                 onClick = { onOpenTransaction(tx) }
                             )
                         }
@@ -382,6 +384,8 @@ private fun SearchResultRow(
     subtitle: String,
     trailingText: String,
     trailingColor: androidx.compose.ui.graphics.Color,
+    trailingDirection: AmountDirection? = null,
+    trailingAmountPaise: Long = 0L,
     onClick: () -> Unit
 ) {
     val colors = XTheme.colors
@@ -424,11 +428,21 @@ private fun SearchResultRow(
                 )
             }
         }
-        Text(
-            text = trailingText,
-            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold).merge(TabularNumberStyle),
-            color = trailingColor,
-            maxLines = 1
-        )
+        if (trailingDirection != null) {
+            AmountDirectionText(
+                amountPaise = trailingAmountPaise,
+                direction = trailingDirection,
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                iconSize = 14.dp,
+                showZeroNeutral = false
+            )
+        } else {
+            Text(
+                text = trailingText,
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold).merge(TabularNumberStyle),
+                color = trailingColor,
+                maxLines = 1
+            )
+        }
     }
 }

@@ -264,10 +264,16 @@ private fun PeopleListPane(
         }
     }
 
+    val dimens = XTheme.dimens
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 72.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        contentPadding = PaddingValues(
+            start = dimens.screenHorizontalPad,
+            end = dimens.screenHorizontalPad,
+            top = dimens.screenTopPad,
+            bottom = dimens.screenBottomPad
+        ),
+        verticalArrangement = Arrangement.spacedBy(dimens.sectionSpacing)
     ) {
         item {
             Text("People", style = MaterialTheme.typography.titleLarge, color = colors.foreground)

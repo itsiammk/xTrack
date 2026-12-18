@@ -194,6 +194,7 @@ internal fun SettingsSheetsHost(
     if (showAccountsSheet) {
         var newAccName by remember { mutableStateOf("") }
         var newAccType by remember { mutableIntStateOf(0) }
+        var newAccLast4 by remember { mutableStateOf("") }
         var newCcLimit by remember { mutableStateOf("") }
         var newCcStmt by remember { mutableStateOf("") }
         var newCcDue by remember { mutableStateOf("") }
@@ -210,6 +211,7 @@ internal fun SettingsSheetsHost(
                             Text(acc.name + if (acc.archived) " (Archived)" else "", style = MaterialTheme.typography.bodyMedium, color = colors.foreground)
                             val meta = buildList {
                                 add(acc.type.replace("_", " "))
+                                acc.last4?.let { add("••$it") }
                                 if (acc.type == AccountType.CREDIT_CARD && acc.dueDay != null) {
                                     add("Due ${DateUtils.formatOrdinalDay(acc.dueDay)}")
                                 }
@@ -227,6 +229,12 @@ internal fun SettingsSheetsHost(
                 Spacer(Modifier.height(4.dp))
                 XInput(value = newAccName, onValueChange = { newAccName = it }, label = "Add new account", placeholder = "Account name")
                 XSegmentedControl(listOf("Bank", "Cash", "UPI", "Card"), newAccType, { newAccType = it })
+                XInput(
+                    value = newAccLast4,
+                    onValueChange = { newAccLast4 = it.filter { ch -> ch.isDigit() }.take(4) },
+                    label = "Account / Card last 4 digits (optional, for SMS matching)",
+                    placeholder = "e.g. 4821"
+                )
                 if (isNewCard) {
                     XInput(value = newCcLimit, onValueChange = { newCcLimit = it }, label = "Credit limit (INR, optional)", placeholder = "e.g. 1,50,000")
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -256,10 +264,12 @@ internal fun SettingsSheetsHost(
                                     type = type,
                                     creditLimitPaise = if (type == AccountType.CREDIT_CARD) MoneyUtils.parseHinglishAmountToPaise(newCcLimit)?.takeIf { it > 0L } else null,
                                     statementDay = if (type == AccountType.CREDIT_CARD) newCcStmt.toIntOrNull()?.takeIf { it in 1..31 } else null,
-                                    dueDay = if (type == AccountType.CREDIT_CARD) newCcDue.toIntOrNull()?.takeIf { it in 1..31 } else null
+                                    dueDay = if (type == AccountType.CREDIT_CARD) newCcDue.toIntOrNull()?.takeIf { it in 1..31 } else null,
+                                    last4 = newAccLast4.takeIf { it.length == 4 }
                                 )
                             )
                             newAccName = ""
+                            newAccLast4 = ""
                             newCcLimit = ""
                             newCcStmt = ""
                             newCcDue = ""

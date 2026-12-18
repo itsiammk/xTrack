@@ -1,0 +1,565 @@
+package com.example.domain.sms
+
+import com.example.ai.CommandType
+import com.example.ai.ProposedCommand
+import com.example.data.local.CategoryEntity
+import com.example.data.local.InboxItemEntity
+import com.example.data.local.LedgerEntryEntity
+import com.example.data.local.LedgerKind
+import com.example.data.local.MerchantMemoryType
+import com.example.data.local.SmsPaymentMode
+import com.example.data.local.TransactionEntity
+import com.example.data.local.TransactionType
+import com.example.data.local.XTrackDatabase
+import com.example.data.prefs.PreferencesRepository
+import com.example.domain.util.DateUtils
+
+object SmsEditRuleKind {
+    const val MESSAGE = "MESSAGE"
+    const val MERCHANT = "MERCHANT"
+}
+
+data class SmsEditRule(
+    val id: String,
+    val kind: String, // MESSAGE | MERCHANT
+    val signature: String,
+    val targetCommandType: String,
+    val preferredPayee: String? = null,
+    val preferredCategoryName: String? = null,
+    val preferredAccountId: Long? = null,
+    val preferredAccountName: String? = null,
+    val preferredToAccountId: Long? = null,
+    val preferredToAccountName: String? = null,
+    val preferredPersonName: String? = null,
+    val preferredNote: String? = null,
+    val sourceAccountLast4: String? = null,
+    val sampleSnippet: String? = null,
+    val hitCount: Int = 1,
+    val updatedAtMillis: Long = System.currentTimeMillis()
+)
+
+object SmsEditRuleCodec {
+
+    private val BAL_CLAUSE_REGEX = Regex(
+        "(?:avl|avbl|available)\\s*(?:bal(?:ance)?|lmt|limit)\\s*(?:is|:)?\\s*(?:rs\\.?|inr|₹)?\\s*[\\d,]+(?:\\.\\d{1,2})?",
+        RegexOption.IGNORE_CASE
+    )
+    private val INR_AMOUNT_REGEX = Regex(
+        "(?:rs\\.?|inr|₹)\\s*[\\d,]+(?:\\.\\d{1,2})?",
+        RegexOption.IGNORE_CASE
+    )
+    private val INR_CAPTURE_REGEX = Regex(
+        "(?:rs\\.?|inr|₹)\\s*([\\d,]+(?:\\.\\d{1,2})?)",
+        RegexOption.IGNORE_CASE
+    )
+    private val BARE_AMOUNT_REGEX = Regex("\\b([1-9]\\d{0,6}(?:,\\d{2,3})*(?:\\.\\d{1,2})?)\\b")
+    private val DATE_SLASH_REGEX = Regex("\\b\\d{1,2}[/-]\\d{1,2}[/-]\\d{2,4}\\b")
+    private val DATE_ISO_REGEX = Regex("\\b\\d{4}[/-]\\d{1,2}[/-]\\d{1,2}\\b")
+    private val DATE_MON_REGEX = Regex(
+        "\\b\\d{1,2}[-\\s]?(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*[-\\s]?\\d{0,4}\\b",
+        RegexOption.IGNORE_CASE
+    )
+    private val TIME_REGEX = Regex("\\b\\d{1,2}:\\d{2}(?::\\d{2})?(?:\\s*(?:am|pm))?\\b", RegexOption.IGNORE_CASE)
+    private val ACC_CLAUSE_REGEX = Regex(
+        "\\b(?:a/c|acct|account|card)\\s*(?:no\\.?|ending(?:\\s+with)?)?\\s*[x*]*\\d{2,4}\\b",
+        RegexOption.IGNORE_CASE
+    )
+    private val MASKED_DIGITS_REGEX = Regex("[x*]{2,}\\d{2,4}\\b", RegexOption.IGNORE_CASE)
+    private val LONG_REF_REGEX = Regex("\\b(?:[a-z]{0,4}\\d{6,}[a-z0-9]*|\\d{5,})\\b", RegexOption.IGNORE_CASE)
+    private val STANDALONE_NUM_REGEX = Regex("\\b\\d+(?:\\.\\d{1,2})?\\b")
+    private val NOISE_PUNCT_REGEX = Regex("[^A-Z0-9<>\\s]+")
+    private val MULTI_SPACE_REGEX = Regex("\\s+")
+
+    /**
+     * Builds a normalized structural signature for an SMS ("that kind of message"),
+     * stripping variable amounts, dates, times, refs, balances, and masked account numbers
+     * while preserving bank sender and merchant/wording tokens.
+     */
+    fun buildMessageSignature(sender: String, body: String): String {
+        val senderCore = SmsMessageFilter.extractSenderCore(sender).ifBlank {
+            sender.trim().uppercase().ifBlank { "SMS" }
+        }
+        var s = body.trim()
+        s = BAL_CLAUSE_REGEX.replace(s, " BALTOKEN ")
+        s = INR_AMOUNT_REGEX.replace(s, " AMTTOKEN ")
+        s = DATE_SLASH_REGEX.replace(s, " DATETOKEN ")
+        s = DATE_ISO_REGEX.replace(s, " DATETOKEN ")
+        s = DATE_MON_REGEX.replace(s, " DATETOKEN ")
+        s = TIME_REGEX.replace(s, " TIMETOKEN ")
+        s = ACC_CLAUSE_REGEX.replace(s, " ACCTOKEN ")
+        s = MASKED_DIGITS_REGEX.replace(s, " ACCTOKEN ")
+        s = LONG_REF_REGEX.replace(s, " REFTOKEN ")
+        s = STANDALONE_NUM_REGEX.replace(s, " NUMTOKEN ")
+        val upper = s.uppercase()
+            .let { NOISE_PUNCT_REGEX.replace(it, " ") }
+            .let { MULTI_SPACE_REGEX.replace(it, " ") }
+            .trim()
+            .take(180)
+        return "$senderCore|$upper"
+    }
+
+    /**
+     * Best-effort deterministic extraction when starter templates + Gemini didn't match,
+     * enabled because the user previously manually edited/filed this exact message shape.
+     */
+    fun synthesizeMinimalParsedFromRule(
+        sender: String,
+        body: String,
+        receivedAtMillis: Long,
+        rule: SmsEditRule
+    ): ParsedSmsData? {
+        val bodyWithoutBal = BAL_CLAUSE_REGEX.replace(body, " ")
+        val amountStr = INR_CAPTURE_REGEX.find(bodyWithoutBal)?.groupValues?.getOrNull(1)
+            ?: BARE_AMOUNT_REGEX.find(bodyWithoutBal)?.groupValues?.getOrNull(1)
+            ?: return null
+        val amountPaise = SmsRegexEngine.parseInrAmountToPaise(amountStr) ?: return null
+        if (amountPaise <= 0L) return null
+
+        val directionFromRule = when (rule.targetCommandType) {
+            CommandType.INCOME, CommandType.BORROW, CommandType.REPAYMENT_RECEIVED -> SmsDirection.CREDIT
+            else -> SmsDirection.DEBIT
+        }
+        val direction = SmsRegexEngine.normalizeDirection("", body) ?: directionFromRule
+
+        val last4 = Regex("(?:A/c|Acct|Account|Card)\\s*(?:No\\.?|ending(?:\\s+with)?)?\\s*[Xx*]*(\\d{4})\\b", RegexOption.IGNORE_CASE)
+            .find(body)?.groupValues?.getOrNull(1)
+        val upiRef = Regex("(?:UPI\\s*(?:Ref(?:\\s*No\\.?|\\s*ID)?|Txn\\s*ID)|UTR|Ref(?:\\s*No\\.?|no)?)[:\\s#-]*([0-9]{10,16}|[A-Za-z0-9]{10,22})", RegexOption.IGNORE_CASE)
+            .find(body)?.groupValues?.getOrNull(1)
+
+        return ParsedSmsData(
+            amountPaise = amountPaise,
+            direction = direction,
+            accountLast4 = last4,
+            merchantRaw = rule.preferredPayee ?: rule.preferredPersonName,
+            dateEpochDay = DateUtils.epochDayFromMillis(receivedAtMillis),
+            timestampMillis = receivedAtMillis,
+            upiRef = upiRef,
+            mode = SmsRegexEngine.normalizePaymentMode(null, body, upiRef, SmsMessageFilter.inferBankDisplayName(sender, body)),
+            bankHint = SmsMessageFilter.inferBankDisplayName(sender, body),
+            templateQualityScore = 40
+        )
+    }
+
+    fun findBestMatch(
+        rules: List<SmsEditRule>,
+        sender: String,
+        body: String,
+        merchantRaw: String?
+    ): SmsEditRule? {
+        if (rules.isEmpty()) return null
+        val msgSig = buildMessageSignature(sender, body)
+        rules.firstOrNull { it.kind == SmsEditRuleKind.MESSAGE && it.signature == msgSig }
+            ?.let { return it }
+
+        val mKey = MerchantNormalizer.normalizeKey(merchantRaw)
+        if (mKey.isNotEmpty()) {
+            rules.firstOrNull { it.kind == SmsEditRuleKind.MERCHANT && it.signature == mKey }
+                ?.let { return it }
+            rules.firstOrNull {
+                it.kind == SmsEditRuleKind.MERCHANT &&
+                    MerchantNormalizer.tokenSimilarity(it.signature, mKey) >= 0.85
+            }?.let { return it }
+        }
+        return null
+    }
+
+    fun encode(rules: List<SmsEditRule>): String {
+        if (rules.isEmpty()) return "[]"
+        return buildString {
+            append('[')
+            rules.forEachIndexed { idx, r ->
+                if (idx > 0) append(',')
+                val map = linkedMapOf(
+                    "id" to r.id,
+                    "kind" to r.kind,
+                    "signature" to r.signature,
+                    "targetCommandType" to r.targetCommandType,
+                    "hitCount" to r.hitCount.toString(),
+                    "updatedAtMillis" to r.updatedAtMillis.toString()
+                )
+                r.preferredPayee?.let { map["preferredPayee"] = it }
+                r.preferredCategoryName?.let { map["preferredCategoryName"] = it }
+                r.preferredAccountId?.let { map["preferredAccountId"] = it.toString() }
+                r.preferredAccountName?.let { map["preferredAccountName"] = it }
+                r.preferredToAccountId?.let { map["preferredToAccountId"] = it.toString() }
+                r.preferredToAccountName?.let { map["preferredToAccountName"] = it }
+                r.preferredPersonName?.let { map["preferredPersonName"] = it }
+                r.preferredNote?.let { map["preferredNote"] = it }
+                r.sourceAccountLast4?.let { map["sourceAccountLast4"] = it }
+                r.sampleSnippet?.let { map["sampleSnippet"] = it }
+                append(SmsFieldMapCodec.encode(map))
+            }
+            append(']')
+        }
+    }
+
+    fun decode(json: String): List<SmsEditRule> {
+        val trimmed = json.trim()
+        if (trimmed.isEmpty() || trimmed == "[]") return emptyList()
+        val list = mutableListOf<SmsEditRule>()
+        var idx = 0
+        while (idx < trimmed.length) {
+            val open = trimmed.indexOf('{', idx)
+            if (open < 0) break
+            val close = findObjectEnd(trimmed, open)
+            if (close < 0) break
+            val obj = trimmed.substring(open, close + 1)
+            val map = SmsFieldMapCodec.decode(obj)
+            val id = map["id"].orEmpty().trim()
+            val kind = map["kind"].orEmpty().trim()
+            val sig = map["signature"].orEmpty().trim()
+            val targetType = map["targetCommandType"].orEmpty().trim()
+            if (id.isNotEmpty() && sig.isNotEmpty() && targetType.isNotEmpty()) {
+                list.add(
+                    SmsEditRule(
+                        id = id,
+                        kind = kind.ifBlank { SmsEditRuleKind.MESSAGE },
+                        signature = sig,
+                        targetCommandType = targetType,
+                        preferredPayee = map["preferredPayee"]?.takeIf { it.isNotBlank() },
+                        preferredCategoryName = map["preferredCategoryName"]?.takeIf { it.isNotBlank() },
+                        preferredAccountId = map["preferredAccountId"]?.toLongOrNull(),
+                        preferredAccountName = map["preferredAccountName"]?.takeIf { it.isNotBlank() },
+                        preferredToAccountId = map["preferredToAccountId"]?.toLongOrNull(),
+                        preferredToAccountName = map["preferredToAccountName"]?.takeIf { it.isNotBlank() },
+                        preferredPersonName = map["preferredPersonName"]?.takeIf { it.isNotBlank() },
+                        preferredNote = map["preferredNote"]?.takeIf { it.isNotBlank() },
+                        sourceAccountLast4 = map["sourceAccountLast4"]?.takeIf { it.isNotBlank() },
+                        sampleSnippet = map["sampleSnippet"]?.takeIf { it.isNotBlank() },
+                        hitCount = map["hitCount"]?.toIntOrNull() ?: 1,
+                        updatedAtMillis = map["updatedAtMillis"]?.toLongOrNull() ?: 0L
+                    )
+                )
+            }
+            idx = close + 1
+        }
+        return list
+    }
+
+    private fun findObjectEnd(s: String, start: Int): Int {
+        var inQuotes = false
+        var escaped = false
+        for (i in start until s.length) {
+            val c = s[i]
+            if (escaped) {
+                escaped = false
+                continue
+            }
+            if (c == '\\') {
+                escaped = true
+                continue
+            }
+            if (c == '"') {
+                inQuotes = !inQuotes
+                continue
+            }
+            if (!inQuotes && c == '}') return i
+        }
+        return -1
+    }
+}
+
+class SmsEditLearner(
+    private val db: XTrackDatabase,
+    private val prefs: PreferencesRepository,
+    private val merchantMemory: MerchantMemoryManager = MerchantMemoryManager(db)
+) {
+
+    suspend fun loadRules(): List<SmsEditRule> =
+        SmsEditRuleCodec.decode(prefs.getCurrent().smsEditRulesJson)
+
+    suspend fun findMatchingRule(sender: String, body: String, merchantRaw: String?): SmsEditRule? {
+        val rules = loadRules()
+        return SmsEditRuleCodec.findBestMatch(rules, sender, body, merchantRaw)
+    }
+
+    /**
+     * Inspects an approved Inbox SMS batch and remembers any edits made by the user
+     * (type change, payee rename, category edit, account / to-account selection, person, or custom note).
+     * Returns true if a rule was learned or updated.
+     */
+    suspend fun learnFromInboxConfirmation(
+        inboxItem: InboxItemEntity,
+        originalCommands: List<ProposedCommand>,
+        confirmedCommands: List<ProposedCommand>,
+        categories: List<CategoryEntity>
+    ): Boolean {
+        val meta = SmsInboxMetaCodec.extractFromCommandJson(inboxItem.parsedJson)
+        if (inboxItem.smsId == null && meta == null) return false
+
+        val confirmed = confirmedCommands.firstOrNull { it.type != CommandType.UNKNOWN } ?: return false
+        if (confirmed.type !in SUPPORTED_LEARNING_TYPES) return false
+
+        val original = originalCommands.firstOrNull { it.type != CommandType.UNKNOWN }
+        val wasEdited = original == null ||
+            original.type != confirmed.type ||
+            !norm(original.payee).equals(norm(confirmed.payee), ignoreCase = true) ||
+            !norm(original.categoryName).equals(norm(confirmed.categoryName), ignoreCase = true) ||
+            original.categoryId != confirmed.categoryId ||
+            original.accountId != confirmed.accountId ||
+            original.toAccountId != confirmed.toAccountId ||
+            !norm(original.personName).equals(norm(confirmed.personName), ignoreCase = true) ||
+            noteWasUserCustomized(original.note, confirmed.note) ||
+            meta?.isP2pCandidate == true ||
+            meta?.isUnknownAccount == true
+
+        if (!wasEdited) return false
+
+        val rawSms = inboxItem.smsId?.let { db.smsRawDao().getById(it) }
+        val sender = rawSms?.sender ?: meta?.sender.orEmpty()
+        val body = rawSms?.body ?: inboxItem.rawText
+        val resolvedCatName = confirmed.categoryName?.takeIf { it.isNotBlank() }
+            ?: confirmed.categoryId?.let { cid -> categories.firstOrNull { it.id == cid }?.name }
+
+        val customNote = if (noteWasUserCustomized(original?.note, confirmed.note)) {
+            confirmed.note?.trim()?.takeIf { it.isNotBlank() }
+        } else null
+
+        saveRulesForSms(
+            sender = sender,
+            body = body,
+            origMerchantRaw = meta?.merchantDisplay ?: original?.payee,
+            sourceLast4 = meta?.accountLast4,
+            targetType = confirmed.type,
+            payee = confirmed.payee ?: confirmed.personName,
+            categoryName = resolvedCatName,
+            accountId = confirmed.accountId,
+            accountName = confirmed.accountName,
+            toAccountId = confirmed.toAccountId,
+            toAccountName = confirmed.toAccountName,
+            personName = confirmed.personName,
+            customNote = customNote
+        )
+        return true
+    }
+
+    suspend fun learnFromManualTransactionSave(
+        sender: String,
+        body: String,
+        meta: SmsInboxMeta?,
+        tx: TransactionEntity,
+        accountName: String?,
+        toAccountName: String?,
+        categoryName: String?
+    ) {
+        val cmdType = when (tx.type) {
+            TransactionType.INCOME -> CommandType.INCOME
+            TransactionType.TRANSFER -> CommandType.TRANSFER
+            else -> CommandType.EXPENSE
+        }
+        val customNote = tx.note?.trim()?.takeIf {
+            it.isNotBlank() && !it.startsWith("SMS ·", ignoreCase = true)
+        }
+        saveRulesForSms(
+            sender = sender,
+            body = body,
+            origMerchantRaw = meta?.merchantDisplay ?: tx.payee,
+            sourceLast4 = meta?.accountLast4,
+            targetType = cmdType,
+            payee = tx.payee,
+            categoryName = categoryName,
+            accountId = tx.accountId,
+            accountName = accountName,
+            toAccountId = tx.toAccountId,
+            toAccountName = toAccountName,
+            personName = null,
+            customNote = customNote
+        )
+    }
+
+    suspend fun learnFromManualLedgerSave(
+        sender: String,
+        body: String,
+        meta: SmsInboxMeta?,
+        entry: LedgerEntryEntity,
+        personName: String,
+        accountName: String?
+    ) {
+        val cmdType = when (entry.kind) {
+            LedgerKind.BORROW -> CommandType.BORROW
+            LedgerKind.REPAY_RECEIVED -> CommandType.REPAYMENT_RECEIVED
+            LedgerKind.REPAY_PAID -> CommandType.REPAYMENT_PAID
+            else -> CommandType.LEND
+        }
+        val customNote = entry.note?.trim()?.takeIf {
+            it.isNotBlank() && !it.startsWith("SMS ·", ignoreCase = true)
+        }
+        saveRulesForSms(
+            sender = sender,
+            body = body,
+            origMerchantRaw = meta?.merchantDisplay ?: personName,
+            sourceLast4 = meta?.accountLast4,
+            targetType = cmdType,
+            payee = personName,
+            categoryName = null,
+            accountId = entry.accountId,
+            accountName = accountName,
+            toAccountId = null,
+            toAccountName = null,
+            personName = personName,
+            customNote = customNote
+        )
+    }
+
+    suspend fun deleteRuleById(ruleId: String) {
+        val current = loadRules()
+        val updated = current.filterNot { it.id == ruleId }
+        if (updated.size != current.size) {
+            prefs.setSmsEditRulesJson(SmsEditRuleCodec.encode(updated))
+        }
+    }
+
+    suspend fun deleteRulesForMerchantKey(merchantKey: String) {
+        db.merchantMemoryDao().deleteByKey(merchantKey)
+        val ruleId = "mer:$merchantKey"
+        deleteRuleById(ruleId)
+    }
+
+    private suspend fun saveRulesForSms(
+        sender: String,
+        body: String,
+        origMerchantRaw: String?,
+        sourceLast4: String?,
+        targetType: String,
+        payee: String?,
+        categoryName: String?,
+        accountId: Long?,
+        accountName: String?,
+        toAccountId: Long?,
+        toAccountName: String?,
+        personName: String?,
+        customNote: String?
+    ) {
+        val cleanPayee = payee?.trim()?.takeIf { it.isNotBlank() }
+        val cleanPerson = personName?.trim()?.takeIf { it.isNotBlank() }
+        val cleanCat = categoryName?.trim()?.takeIf { it.isNotBlank() }
+        val now = System.currentTimeMillis()
+        val snippet = body.trim().replace('\n', ' ').take(72)
+
+        val currentRules = loadRules().toMutableList()
+
+        fun upsertRule(rule: SmsEditRule) {
+            val idx = currentRules.indexOfFirst { it.id == rule.id }
+            if (idx >= 0) {
+                val prev = currentRules[idx]
+                currentRules[idx] = rule.copy(
+                    hitCount = prev.hitCount + 1,
+                    preferredNote = rule.preferredNote ?: prev.preferredNote,
+                    preferredToAccountId = rule.preferredToAccountId ?: prev.preferredToAccountId,
+                    preferredToAccountName = rule.preferredToAccountName ?: prev.preferredToAccountName
+                )
+            } else {
+                currentRules.add(0, rule)
+            }
+        }
+
+        val msgSig = SmsEditRuleCodec.buildMessageSignature(sender, body)
+        upsertRule(
+            SmsEditRule(
+                id = "msg:$msgSig",
+                kind = SmsEditRuleKind.MESSAGE,
+                signature = msgSig,
+                targetCommandType = targetType,
+                preferredPayee = cleanPayee,
+                preferredCategoryName = cleanCat,
+                preferredAccountId = accountId,
+                preferredAccountName = accountName,
+                preferredToAccountId = toAccountId,
+                preferredToAccountName = toAccountName,
+                preferredPersonName = cleanPerson,
+                preferredNote = customNote,
+                sourceAccountLast4 = sourceLast4,
+                sampleSnippet = snippet,
+                updatedAtMillis = now
+            )
+        )
+
+        val origKey = MerchantNormalizer.normalizeKey(origMerchantRaw)
+        val finalKey = MerchantNormalizer.normalizeKey(cleanPayee ?: cleanPerson)
+        val merchantKeys = listOf(origKey, finalKey).filter { it.isNotEmpty() }.distinct()
+        for (mKey in merchantKeys) {
+            upsertRule(
+                SmsEditRule(
+                    id = "mer:$mKey",
+                    kind = SmsEditRuleKind.MERCHANT,
+                    signature = mKey,
+                    targetCommandType = targetType,
+                    preferredPayee = cleanPayee,
+                    preferredCategoryName = cleanCat,
+                    preferredAccountId = accountId,
+                    preferredAccountName = accountName,
+                    preferredToAccountId = toAccountId,
+                    preferredToAccountName = toAccountName,
+                    preferredPersonName = cleanPerson,
+                    preferredNote = customNote,
+                    sourceAccountLast4 = sourceLast4,
+                    sampleSnippet = snippet,
+                    updatedAtMillis = now
+                )
+            )
+        }
+
+        // Keep up to 150 most recently used edit rules
+        val trimmed = currentRules
+            .sortedByDescending { it.updatedAtMillis }
+            .take(150)
+        prefs.setSmsEditRulesJson(SmsEditRuleCodec.encode(trimmed))
+
+        // Mirror into Room merchant_memory so Auto Capture screen & category hints stay unified
+        val memType = when (targetType) {
+            CommandType.INCOME -> MerchantMemoryType.INCOME
+            CommandType.TRANSFER -> MerchantMemoryType.TRANSFER
+            CommandType.LEND, CommandType.REPAYMENT_PAID -> MerchantMemoryType.LEDGER_LEND
+            CommandType.BORROW, CommandType.REPAYMENT_RECEIVED -> MerchantMemoryType.LEDGER_BORROW
+            else -> MerchantMemoryType.EXPENSE
+        }
+        val memCategory = when (targetType) {
+            CommandType.TRANSFER -> "Transfer"
+            CommandType.LEND, CommandType.BORROW, CommandType.REPAYMENT_RECEIVED, CommandType.REPAYMENT_PAID -> "People Ledger"
+            else -> cleanCat.orEmpty()
+        }
+        val displayLabel = cleanPayee ?: cleanPerson ?: origMerchantRaw?.trim().orEmpty()
+        if (origKey.isNotEmpty() && displayLabel.isNotBlank()) {
+            db.merchantMemoryDao().upsert(
+                com.example.data.local.MerchantMemoryEntity(
+                    merchantKey = origKey,
+                    displayName = displayLabel,
+                    category = memCategory,
+                    type = memType
+                )
+            )
+        }
+        if (finalKey.isNotEmpty() && finalKey != origKey && displayLabel.isNotBlank()) {
+            db.merchantMemoryDao().upsert(
+                com.example.data.local.MerchantMemoryEntity(
+                    merchantKey = finalKey,
+                    displayName = displayLabel,
+                    category = memCategory,
+                    type = memType
+                )
+            )
+        }
+    }
+
+    private fun noteWasUserCustomized(origNote: String?, newNote: String?): Boolean {
+        val o = origNote?.trim().orEmpty()
+        val n = newNote?.trim().orEmpty()
+        if (o == n) return false
+        if (n.isEmpty() || n.startsWith("SMS ·", ignoreCase = true)) return false
+        return true
+    }
+
+    private fun norm(s: String?): String = s?.trim().orEmpty()
+
+    companion object {
+        private val SUPPORTED_LEARNING_TYPES = setOf(
+            CommandType.EXPENSE,
+            CommandType.INCOME,
+            CommandType.TRANSFER,
+            CommandType.LEND,
+            CommandType.BORROW,
+            CommandType.REPAYMENT_RECEIVED,
+            CommandType.REPAYMENT_PAID
+        )
+    }
+}

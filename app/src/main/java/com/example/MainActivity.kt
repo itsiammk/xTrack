@@ -31,6 +31,7 @@ class MainActivity : FragmentActivity() {
     private var pendingDeepLinkInbox by mutableStateOf(false)
     private var pendingDeepLinkPlan by mutableStateOf(false)
     private var pendingDeepLinkRewards by mutableStateOf(false)
+    private var pendingDeepLinkAutoCapture by mutableStateOf(false)
     private var pendingDeepLinkReminderId by mutableStateOf<Long?>(null)
     private var pendingSharedText by mutableStateOf<String?>(null)
 
@@ -73,12 +74,14 @@ class MainActivity : FragmentActivity() {
                 pendingDeepLinkInbox = pendingDeepLinkInbox,
                 pendingDeepLinkPlan = pendingDeepLinkPlan,
                 pendingDeepLinkRewards = pendingDeepLinkRewards,
+                pendingDeepLinkAutoCapture = pendingDeepLinkAutoCapture,
                 pendingDeepLinkReminderId = pendingDeepLinkReminderId,
                 pendingSharedText = pendingSharedText,
                 onDeepLinksConsumed = {
                     pendingDeepLinkInbox = false
                     pendingDeepLinkPlan = false
                     pendingDeepLinkRewards = false
+                    pendingDeepLinkAutoCapture = false
                     pendingDeepLinkReminderId = null
                     pendingSharedText = null
                 }
@@ -128,6 +131,9 @@ class MainActivity : FragmentActivity() {
         }
         if (intent.getBooleanExtra(NotificationConstants.EXTRA_OPEN_REWARDS, false)) {
             pendingDeepLinkRewards = true
+        }
+        if (intent.getBooleanExtra(NotificationConstants.EXTRA_OPEN_AUTO_CAPTURE, false)) {
+            pendingDeepLinkAutoCapture = true
         }
         val remId = intent.getLongExtra(NotificationConstants.EXTRA_OPEN_REMINDER_ID, -1L)
         if (remId > 0L) {

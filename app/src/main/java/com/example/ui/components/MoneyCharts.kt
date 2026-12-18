@@ -429,9 +429,9 @@ fun DailyBarsChart(
                     )
                     val isSelected = selectedEpochDay == pt.epochDay
                     val barColor = when {
-                        isSelected -> colors.primary
+                        isSelected -> colors.destructive
                         selectedEpochDay != null -> colors.border
-                        else -> colors.foreground.copy(alpha = 0.78f)
+                        else -> colors.destructive.copy(alpha = 0.72f)
                     }
                     Column(
                         modifier = Modifier
@@ -552,7 +552,7 @@ fun SixMonthCashflowChart(
                     Text(
                         text = MoneyUtils.formatInr(active.expensePaise),
                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold).merge(TabularNumberStyle),
-                        color = colors.foreground
+                        color = if (active.expensePaise > 0L) colors.destructive else colors.mutedForeground
                     )
                 }
             }
@@ -611,7 +611,7 @@ fun SixMonthCashflowChart(
                                 .height(if (expRatio > 0f) (98f * expRatio).dp else 2.dp)
                                 .clip(RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp))
                                 .background(
-                                    if (expRatio > 0f) colors.primary.copy(alpha = barAlpha)
+                                    if (expRatio > 0f) colors.destructive.copy(alpha = barAlpha)
                                     else colors.border.copy(alpha = 0.45f)
                                 )
                         )
@@ -644,7 +644,7 @@ fun SixMonthCashflowChart(
                     Text("Income", style = MaterialTheme.typography.labelSmall, color = colors.mutedForeground)
                 }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                    Box(Modifier.size(8.dp).clip(CircleShape).background(colors.primary))
+                    Box(Modifier.size(8.dp).clip(CircleShape).background(colors.destructive))
                     Text("Expense", style = MaterialTheme.typography.labelSmall, color = colors.mutedForeground)
                 }
             }

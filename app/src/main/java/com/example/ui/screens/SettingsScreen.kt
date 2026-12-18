@@ -22,6 +22,7 @@ import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material.icons.outlined.Sms
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -56,8 +57,10 @@ import com.example.ui.components.XButtonSize
 import com.example.ui.components.XButtonVariant
 import com.example.ui.components.XCard
 import com.example.ui.components.XSeparator
+import com.example.ui.theme.AppColorTheme
 import com.example.ui.theme.AppFont
 import com.example.ui.theme.AppFontSize
+import com.example.ui.theme.ColorThemeMode
 import com.example.ui.theme.ThemeMode
 import com.example.ui.theme.XTheme
 
@@ -67,6 +70,8 @@ fun SettingsScreen(
     hasNotificationPermission: Boolean,
     canScheduleExactAlarms: Boolean,
     onSetThemeMode: (ThemeMode) -> Unit,
+    onSetAppColorTheme: (AppColorTheme) -> Unit = {},
+    onSetColorThemeMode: (ColorThemeMode) -> Unit = {},
     onSetAppFont: (AppFont) -> Unit,
     onSetAppFontSize: (AppFontSize) -> Unit = {},
     onSetAppLockEnabled: (Boolean) -> Unit,
@@ -93,6 +98,7 @@ fun SettingsScreen(
     onDeleteCategory: (CategoryEntity, Long?) -> Unit,
     onToggleRecurringRule: (RecurringRuleEntity) -> Unit,
     onDeleteRecurringRule: (Long) -> Unit,
+    onOpenAutoCapture: () -> Unit = {},
     onToast: (String) -> Unit
 ) {
     val colors = XTheme.colors
@@ -172,13 +178,19 @@ fun SettingsScreen(
         expandedSections = if (key in expandedSections) expandedSections - key else expandedSections + key
     }
 
+    val dimens = XTheme.dimens
     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         LazyColumn(
             modifier = Modifier
-                .widthIn(max = 840.dp)
+                .widthIn(max = dimens.maxContentWidth)
                 .fillMaxSize(),
-            contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            contentPadding = PaddingValues(
+                start = dimens.screenHorizontalPad,
+                end = dimens.screenHorizontalPad,
+                top = dimens.screenTopPad,
+                bottom = (24f * dimens.scale).dp
+            ),
+            verticalArrangement = Arrangement.spacedBy(dimens.sectionSpacing)
         ) {
             item(key = "settings_header") {
                 Row(
@@ -200,12 +212,17 @@ fun SettingsScreen(
                 }
             }
 
-            // 1. Appearance (Theme, Font & Size)
+            // 1. Appearance (Theme, Color themes, Font & Size)
             item(key = "sec_appearance") {
+                val activeThemeSummary = if (state.prefs.appColorTheme != AppColorTheme.DEFAULT) {
+                    "${state.prefs.appColorTheme.displayName} (${state.prefs.colorThemeMode.label})"
+                } else {
+                    state.prefs.themeMode.label
+                }
                 CollapsibleSettingsSection(
                     icon = Icons.Outlined.Palette,
                     title = "Appearance",
-                    summary = "${state.prefs.themeMode.label} · ${state.prefs.appFont.label} (${state.prefs.appFontSize.label})",
+                    summary = "$activeThemeSummary · ${state.prefs.appFont.label} (${state.prefs.appFontSize.label})",
                     expanded = "appearance" in expandedSections,
                     onToggle = { toggleSection("appearance") },
                     testTag = "settings_section_appearance"
@@ -213,6 +230,8 @@ fun SettingsScreen(
                     SettingsAppearanceContent(
                         state = state,
                         onSetThemeMode = onSetThemeMode,
+                        onSetAppColorTheme = onSetAppColorTheme,
+                        onSetColorThemeMode = onSetColorThemeMode,
                         onSetAppFont = onSetAppFont,
                         onSetAppFontSize = onSetAppFontSize
                     )
@@ -255,6 +274,50 @@ fun SettingsScreen(
                                 .onFailure { openAppDetailsSettings(context) }
                         }
                     )
+                }
+            }
+
+            // 2b. Auto Capture (SMS)
+            item(key = "sec_auto_capture") {
+                val smsSummary = if (state.prefs.smsAutoCaptureEnabled) {
+                    "On · Auto-save ≥${state.prefs.smsAutoSaveThreshold}%"
+                } else {
+                    "Off · Tap to track bank & UPI SMS automatically"
+                }
+                XCard(
+                    onClick = onOpenAutoCapture,
+                    contentPadding = 0.dp,
+                    modifier = Modifier.testTag("settings_section_auto_capture")
+                ) {
+                    SettingsLinkRow(
+                        title = "Auto Capture (SMS)",
+                        trailing = if (state.prefs.smsAutoCaptureEnabled) "On" else "Setup",
+                        onClick = onOpenAutoCapture
+                    )
+                    XSeparator()
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_auto_capture_summary"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        androidx.compose.foundation.layout.Spacer(Modifier.size(14.dp))
+                        Icon(
+                            imageVector = Icons.Outlined.Sms,
+                            contentDescription = null,
+                            tint = if (state.prefs.smsAutoCaptureEnabled) colors.primary else colors.mutedForeground,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = smsSummary,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.mutedForeground,
+                            modifier = Modifier.weight(1f)
+                        )
+                        androidx.compose.foundation.layout.Spacer(Modifier.size(14.dp))
+                    }
+                    androidx.compose.foundation.layout.Spacer(Modifier.size(10.dp))
                 }
             }
 

@@ -13,6 +13,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.Sms
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -36,10 +37,13 @@ import com.example.data.local.CategoryEntity
 import com.example.data.local.ExpenseItemEntity
 import com.example.data.local.PersonEntity
 import com.example.data.local.TransactionEntity
+import com.example.data.local.TransactionSource
 import com.example.data.local.TransactionType
 import com.example.domain.util.DateUtils
 import com.example.domain.util.MoneyUtils
 import com.example.ui.AddSheetRequest
+import com.example.ui.components.AmountDirection
+import com.example.ui.components.AmountDirectionText
 import com.example.ui.components.XButton
 import com.example.ui.components.XButtonSize
 import com.example.ui.components.XButtonVariant
@@ -71,6 +75,8 @@ internal fun MoneyDialogsAndSheets(
     onDismissFilterSheet: () -> Unit,
     filterType: String?,
     onFilterTypeChange: (String?) -> Unit,
+    filterSource: String? = null,
+    onFilterSourceChange: (String?) -> Unit = {},
     filterAccountId: Long?,
     onFilterAccountIdChange: (Long?) -> Unit,
     filterMinRupees: String,
@@ -96,7 +102,8 @@ internal fun MoneyDialogsAndSheets(
     onDeleteTransaction: (Long) -> Unit,
     onDuplicateTransaction: (TransactionEntity, List<ExpenseItemEntity>) -> Unit,
     onSetBudget: (Long, Long) -> Unit,
-    onSaveAccount: (AccountEntity) -> Unit
+    onSaveAccount: (AccountEntity) -> Unit,
+    onViewSourceSms: (Long) -> Unit = {}
 ) {
     val colors = XTheme.colors
 
@@ -109,15 +116,27 @@ internal fun MoneyDialogsAndSheets(
         val person = peopleById[tx.personId]
         XSheet(onDismiss = onDismissDetailTx, title = "Transaction details") {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    text = when (tx.type) {
-                        TransactionType.EXPENSE -> MoneyUtils.formatExpense(tx.amountPaise)
-                        TransactionType.INCOME -> MoneyUtils.formatIncome(tx.amountPaise)
-                        else -> MoneyUtils.formatInr(tx.amountPaise)
-                    },
-                    style = MaterialTheme.typography.headlineLarge.merge(TabularNumberStyle),
-                    color = if (tx.type == TransactionType.INCOME) colors.success else colors.foreground
-                )
+                when (tx.type) {
+                    TransactionType.EXPENSE -> AmountDirectionText(
+                        amountPaise = tx.amountPaise,
+                        direction = AmountDirection.SPENT,
+                        style = MaterialTheme.typography.headlineLarge,
+                        iconSize = 24.dp,
+                        showZeroNeutral = false
+                    )
+                    TransactionType.INCOME -> AmountDirectionText(
+                        amountPaise = tx.amountPaise,
+                        direction = AmountDirection.RECEIVED,
+                        style = MaterialTheme.typography.headlineLarge,
+                        iconSize = 24.dp,
+                        showZeroNeutral = false
+                    )
+                    else -> Text(
+                        text = MoneyUtils.formatInr(tx.amountPaise),
+                        style = MaterialTheme.typography.headlineLarge.merge(TabularNumberStyle),
+                        color = colors.foreground
+                    )
+                }
                 DetailRow("Type", tx.type.lowercase().replaceFirstChar { it.uppercase() })
                 DetailRow("Date", DateUtils.formatShortDate(tx.dateEpochDay))
                 DetailRow("Account", acc?.name ?: "-")
@@ -126,11 +145,33 @@ internal fun MoneyDialogsAndSheets(
                 if (!tx.payee.isNullOrBlank()) DetailRow("Payee", tx.payee)
                 if (person != null) DetailRow("Person", person.name)
                 if (!tx.note.isNullOrBlank()) DetailRow("Note", tx.note)
+                if (tx.source == TransactionSource.SMS || tx.autoSaved || tx.smsId != null) {
+                    val srcLabel = buildString {
+                        append(if (tx.autoSaved) "Auto-captured from SMS" else "Imported from SMS")
+                        tx.confidence?.let { append(" ($it%)") }
+                    }
+                    DetailRow("Source", srcLabel)
+                    if (!tx.upiRef.isNullOrBlank()) DetailRow("UPI Ref", tx.upiRef)
+                }
                 if (items.isNotEmpty()) {
                     XSeparator()
                     Text("Line items", style = MaterialTheme.typography.labelMedium, color = colors.mutedForeground)
                     items.forEach { li ->
                         DetailRow(li.name, MoneyUtils.formatInr(li.amountPaise))
+                    }
+                }
+                if (tx.smsId != null) {
+                    XButton(
+                        onClick = {
+                            onDismissDetailTx()
+                            onViewSourceSms(tx.smsId)
+                        },
+                        variant = XButtonVariant.Outline,
+                        size = XButtonSize.Sm,
+                        modifier = Modifier.fillMaxWidth().testTag("tx_detail_view_source_sms_button")
+                    ) {
+                        Icon(Icons.Outlined.Sms, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Text("View source SMS")
                     }
                 }
                 Spacer(Modifier.height(6.dp))
@@ -253,6 +294,9 @@ internal fun MoneyDialogsAndSheets(
         var dueDayText by remember(initial?.id) {
             mutableStateOf(initial?.dueDay?.toString().orEmpty())
         }
+        var accLast4 by remember(initial?.id) {
+            mutableStateOf(initial?.last4.orEmpty())
+        }
         var err by remember(initial?.id) { mutableStateOf<String?>(null) }
 
         val isCreditCard = AccountType.all[accTypeIdx] == AccountType.CREDIT_CARD
@@ -272,6 +316,12 @@ internal fun MoneyDialogsAndSheets(
                     options = listOf("Bank", "Cash", "UPI", "Credit card"),
                     selectedIndex = accTypeIdx,
                     onSelect = { accTypeIdx = it }
+                )
+                XInput(
+                    value = accLast4,
+                    onValueChange = { accLast4 = it.filter { ch -> ch.isDigit() }.take(4) },
+                    label = "Last 4 digits (optional, for SMS matching)",
+                    placeholder = "e.g. 4821"
                 )
                 XInput(
                     value = openingText,
@@ -332,7 +382,8 @@ internal fun MoneyDialogsAndSheets(
                                 archived = initial?.archived ?: false,
                                 creditLimitPaise = parsedLimit,
                                 statementDay = parsedStmt,
-                                dueDay = parsedDue
+                                dueDay = parsedDue,
+                                last4 = accLast4.takeIf { it.length == 4 }
                             )
                         )
                         onDismissAccountSheet()
@@ -347,6 +398,15 @@ internal fun MoneyDialogsAndSheets(
     if (showFilterSheet) {
         XSheet(onDismiss = onDismissFilterSheet, title = "Filter transactions") {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text("Source", style = MaterialTheme.typography.labelMedium, color = colors.foreground)
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    XChip("All", selected = filterSource == null, onClick = { onFilterSourceChange(null) })
+                    XChip("Auto (SMS)", selected = filterSource == TransactionSource.SMS, onClick = { onFilterSourceChange(TransactionSource.SMS) })
+                    XChip("Manual", selected = filterSource == TransactionSource.MANUAL, onClick = { onFilterSourceChange(TransactionSource.MANUAL) })
+                }
                 Text("Type", style = MaterialTheme.typography.labelMedium, color = colors.foreground)
                 Row(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
@@ -418,18 +478,32 @@ internal fun SummaryStatCard(
     label: String,
     value: String,
     valueColor: Color,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    direction: AmountDirection? = null,
+    amountPaise: Long = 0L
 ) {
-    XCard(modifier = modifier, contentPadding = 12.dp) {
+    val dimens = XTheme.dimens
+    XCard(modifier = modifier, contentPadding = dimens.cardPadding) {
         Text(label, style = MaterialTheme.typography.bodySmall, color = XTheme.colors.mutedForeground)
-        Spacer(Modifier.height(4.dp))
-        Text(
-            text = value,
-            style = MaterialTheme.typography.titleMedium.merge(TabularNumberStyle),
-            color = valueColor,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
+        Spacer(Modifier.height(dimens.tightSpacing))
+        if (direction != null) {
+            AmountDirectionText(
+                amountPaise = amountPaise,
+                direction = direction,
+                style = MaterialTheme.typography.titleMedium,
+                iconSize = dimens.iconSm,
+                showZeroNeutral = true,
+                neutralColor = XTheme.colors.foreground
+            )
+        } else {
+            Text(
+                text = value,
+                style = MaterialTheme.typography.titleMedium.merge(TabularNumberStyle),
+                color = valueColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
     }
 }
 

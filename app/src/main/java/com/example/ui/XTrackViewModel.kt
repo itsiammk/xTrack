@@ -30,11 +30,14 @@ import com.example.data.local.InboxInputType
 import com.example.data.local.InboxItemEntity
 import com.example.data.local.InboxStatus
 import com.example.data.local.LedgerEntryEntity
+import com.example.data.local.MerchantMemoryEntity
 import com.example.data.local.ParseErrorCode
+import com.example.data.local.ParseTemplateEntity
 import com.example.data.local.PersonEntity
 import com.example.data.local.RecurringRuleEntity
 import com.example.data.local.ReminderEntity
 import com.example.data.local.ReminderRepeat
+import com.example.data.local.SmsRawEntity
 import com.example.data.local.TodoEntity
 import com.example.data.local.TransactionEntity
 import com.example.data.local.TransactionType
@@ -43,7 +46,15 @@ import com.example.data.prefs.AppTimeZoneMode
 import com.example.data.prefs.LockTimeout
 import com.example.data.prefs.UserPrefs
 import com.example.domain.ExecutionUndoBatch
+import com.example.domain.sms.HistoricalSmsPreview
+import com.example.domain.sms.HistoricalSmsProgress
+import com.example.domain.sms.MerchantNormalizer
+import com.example.domain.sms.SmsInboxMetaCodec
+import com.example.domain.sms.SmsTrackedSenderCodec
+import com.example.domain.sms.TrackedSenderRule
 import com.example.domain.util.DateUtils
+import com.example.ui.theme.AppColorTheme
+import com.example.ui.theme.ColorThemeMode
 import com.example.ui.theme.ThemeMode
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -143,7 +154,16 @@ data class XTrackUiState(
     val isGeneratingBrief: Boolean = false,
     val monthlyBriefError: String? = null,
     val isTestingApiKey: Boolean = false,
-    val apiKeyTestResult: ApiKeyTestResult? = null
+    val apiKeyTestResult: ApiKeyTestResult? = null,
+    val smsRawLogs: List<SmsRawEntity> = emptyList(),
+    val parseTemplates: List<ParseTemplateEntity> = emptyList(),
+    val merchantMemories: List<MerchantMemoryEntity> = emptyList(),
+    val viewingSourceSms: SmsRawEntity? = null,
+    val showHistoricalScanSheet: Boolean = false,
+    val isScanningHistoricalPreview: Boolean = false,
+    val historicalScanPreview: HistoricalSmsPreview? = null,
+    val historicalScanProgress: HistoricalSmsProgress? = null,
+    val historicalScanError: String? = null
 ) {
     val activeAccounts: List<AccountEntity> get() = accounts.filter { !it.archived }
     val pendingInboxCount: Int
@@ -205,7 +225,31 @@ class XTrackViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             prefsRepo.prefsFlow.collect { prefs ->
                 DateUtils.setTimeZoneId(prefs.timeZoneMode.zoneId)
-                _uiState.update { it.copy(prefs = prefs) }
+                _uiState.update {
+                    it.copy(
+                        prefs = prefs,
+                        todayEpochDay = DateUtils.todayEpochDay()
+                    )
+                }
+            }
+        }
+
+        // Observe SMS auto-capture tables
+        viewModelScope.launch {
+            combine(
+                container.db.smsRawDao().observeRecent(250),
+                container.db.parseTemplateDao().observeAll(),
+                container.db.merchantMemoryDao().observeAll()
+            ) { raw, tpls, memories ->
+                Triple(raw, tpls, memories)
+            }.collect { (raw, tpls, memories) ->
+                _uiState.update {
+                    it.copy(
+                        smsRawLogs = raw,
+                        parseTemplates = tpls,
+                        merchantMemories = memories
+                    )
+                }
             }
         }
 
@@ -536,8 +580,12 @@ class XTrackViewModel(application: Application) : AndroidViewModel(application) 
     fun dismissReviewKeepForLater() {
         val session = _uiState.value.activeReview ?: return
         viewModelScope.launch {
-            // Persist any edits made in review back into parsedJson
-            val encoded = CommandJsonCodec.encode(session.commands)
+            // Persist any edits made in review back into parsedJson while keeping SMS metadata intact
+            var encoded = CommandJsonCodec.encode(session.commands)
+            val existingMeta = SmsInboxMetaCodec.extractFromCommandJson(session.inboxItem.parsedJson)
+            if (existingMeta != null) {
+                encoded = SmsInboxMetaCodec.attachToCommandJson(encoded, existingMeta)
+            }
             repo.updateInboxItem(
                 session.inboxItem.copy(
                     status = InboxStatus.READY_TO_REVIEW,
@@ -595,17 +643,31 @@ class XTrackViewModel(application: Application) : AndroidViewModel(application) 
             )
             prefsRepo.saveHabits(updatedHabits)
 
+            val learnedSmsRule = withContext(Dispatchers.IO) {
+                val learned = container.smsEditLearner.learnFromInboxConfirmation(
+                    inboxItem = inboxItem,
+                    originalCommands = originalCommands,
+                    confirmedCommands = confirmedCommands,
+                    categories = _uiState.value.categories
+                )
+                if (inboxItem.smsId != null) {
+                    container.smsProcessorPipeline.refreshDailySummaryNotification()
+                }
+                learned
+            }
+
             lastUndoBatch = batch
             batch.createdReminders.forEach { scheduler.schedule(it) }
             if (batch.touchedExpenseCategoryIds.isNotEmpty()) {
                 pipeline.evaluateBudgets(batch.touchedExpenseCategoryIds)
             }
             _uiState.update { it.copy(activeReview = null) }
+            val ruleSuffix = if (learnedSmsRule) " · Rule saved for similar SMS" else ""
             val label = when {
                 quickSave && confirmedCommands.size == 1 -> {
                     val summary = confirmedCommands.first().understood.takeIf { it.isNotBlank() }
                         ?: "Saved 1 entry"
-                    "Quick-saved: $summary"
+                    "Quick-saved: $summary$ruleSuffix"
                 }
                 batch.createdReminders.size == 1 && batch.count == 1 -> {
                     val r = batch.createdReminders.first()
@@ -620,8 +682,8 @@ class XTrackViewModel(application: Application) : AndroidViewModel(application) 
                     val base = if (batch.count == 1) "Saved 1 entry" else "Saved ${batch.count} entries"
                     "$base · Enable Notifications in Settings for reminder alerts"
                 }
-                batch.count == 1 -> "Saved 1 entry"
-                else -> "Saved ${batch.count} entries"
+                batch.count == 1 -> "Saved 1 entry$ruleSuffix"
+                else -> "Saved ${batch.count} entries$ruleSuffix"
             }
             emitToast(
                 message = label,
@@ -744,27 +806,113 @@ class XTrackViewModel(application: Application) : AndroidViewModel(application) 
                 if (old != null) old to oldItems else null
             } else null
 
-            val savedId = repo.saveTransaction(tx, items)
-            prefsRepo.setDefaultAccountId(tx.accountId)
-            if (sourceInboxId != null) {
-                repo.getInboxItem(sourceInboxId)?.let {
-                    repo.updateInboxItem(it.copy(status = InboxStatus.CONFIRMED, updatedAt = System.currentTimeMillis()))
+            val savedInboxItem = if (sourceInboxId != null) repo.getInboxItem(sourceInboxId) else null
+            val savedInboxMeta = savedInboxItem?.parsedJson?.let { SmsInboxMetaCodec.extractFromCommandJson(it) }
+            val linkedSmsId = savedInboxItem?.smsId ?: tx.smsId
+            val finalTx = if (savedInboxItem != null && (savedInboxItem.smsId != null || savedInboxMeta != null)) {
+                tx.copy(
+                    sourceInboxId = sourceInboxId,
+                    source = com.example.data.local.TransactionSource.SMS,
+                    smsId = savedInboxItem.smsId ?: tx.smsId,
+                    upiRef = savedInboxMeta?.upiRef ?: tx.upiRef,
+                    confidence = savedInboxItem.confidence ?: savedInboxMeta?.confidence ?: tx.confidence
+                )
+            } else {
+                tx
+            }
+
+            val savedId = repo.saveTransaction(finalTx, items)
+            prefsRepo.setDefaultAccountId(finalTx.accountId)
+            if (savedInboxItem != null) {
+                repo.updateInboxItem(savedInboxItem.copy(status = InboxStatus.CONFIRMED, updatedAt = System.currentTimeMillis()))
+                savedInboxItem.smsId?.let { sId ->
+                    withContext(Dispatchers.IO) {
+                        container.db.smsRawDao().updateStatus(sId, com.example.data.local.SmsProcessStatus.CONFIRMED)
+                    }
                 }
             }
-            if (tx.type == TransactionType.EXPENSE && tx.categoryId != null) {
-                pipeline.evaluateBudgets(setOf(tx.categoryId))
+            if (finalTx.type == TransactionType.EXPENSE && finalTx.categoryId != null) {
+                pipeline.evaluateBudgets(setOf(finalTx.categoryId))
             }
+
+            val accName = _uiState.value.accounts.firstOrNull { it.id == finalTx.accountId }?.name
+            val toAccName = finalTx.toAccountId?.let { tid -> _uiState.value.accounts.firstOrNull { it.id == tid }?.name }
+            val catObj = finalTx.categoryId?.let { cid -> _uiState.value.categories.firstOrNull { it.id == cid } }
+
+            // Learn full SMS edit rule when filing an SMS Inbox draft manually or editing an SMS-sourced transaction
+            val shouldLearnEditRule = (savedInboxItem != null && (savedInboxItem.smsId != null || savedInboxMeta != null)) ||
+                (isEdit && linkedSmsId != null)
+            if (shouldLearnEditRule) {
+                withContext(Dispatchers.IO) {
+                    val rawSms = linkedSmsId?.let { container.db.smsRawDao().getById(it) }
+                    val sender = rawSms?.sender ?: savedInboxMeta?.sender.orEmpty()
+                    val body = rawSms?.body ?: savedInboxItem?.rawText.orEmpty()
+                    if (body.isNotBlank()) {
+                        container.smsEditLearner.learnFromManualTransactionSave(
+                            sender = sender,
+                            body = body,
+                            meta = savedInboxMeta,
+                            tx = finalTx,
+                            accountName = accName,
+                            toAccountName = toAccName,
+                            categoryName = catObj?.name
+                        )
+                    }
+                    container.smsProcessorPipeline.refreshDailySummaryNotification()
+                }
+            }
+
+            // Merchant category learning & optional "apply to past similar entries" prompt
+            val categoryChanged = previousPair != null && previousPair.first.categoryId != finalTx.categoryId
+            val shouldLearnCategory = !finalTx.payee.isNullOrBlank() &&
+                finalTx.categoryId != null &&
+                finalTx.type != TransactionType.TRANSFER &&
+                (categoryChanged || finalTx.source == com.example.data.local.TransactionSource.SMS)
+
+            var similarPastIds = emptyList<Long>()
+            var learnedDisplay: String? = null
+            if (shouldLearnCategory && catObj != null) {
+                container.merchantMemoryManager.rememberCategory(finalTx.payee, catObj.name, finalTx.type)
+                learnedDisplay = MerchantNormalizer.toDisplayName(finalTx.payee) ?: finalTx.payee
+                if (categoryChanged) {
+                    similarPastIds = container.merchantMemoryManager.findPastSimilarIds(
+                        rawMerchant = finalTx.payee,
+                        targetCategoryId = catObj.id,
+                        excludeTxId = savedId
+                    )
+                }
+            }
+
             closeAddSheet()
-            emitToast(
-                if (isEdit) "Transaction updated" else "Saved entry",
-                actionLabel = "Undo",
-                durationMs = 8000L
-            ) {
-                viewModelScope.launch {
-                    if (isEdit && previousPair != null) {
-                        repo.saveTransaction(previousPair.first, previousPair.second)
-                    } else {
-                        repo.deleteTransaction(savedId)
+            if (similarPastIds.isNotEmpty() && finalTx.categoryId != null) {
+                val count = similarPastIds.size
+                val targetCatId = finalTx.categoryId
+                val label = learnedDisplay ?: "merchant"
+                emitToast(
+                    message = "Rule saved for $label ($count similar)",
+                    actionLabel = "Apply to $count",
+                    durationMs = 9000L
+                ) {
+                    viewModelScope.launch {
+                        val applied = container.merchantMemoryManager.applyCategoryToPastTransactions(
+                            txIds = similarPastIds,
+                            categoryId = targetCatId
+                        )
+                        emitToast("Updated $applied past entries for $label")
+                    }
+                }
+            } else {
+                emitToast(
+                    if (isEdit) "Transaction updated" else "Saved entry",
+                    actionLabel = "Undo",
+                    durationMs = 8000L
+                ) {
+                    viewModelScope.launch {
+                        if (isEdit && previousPair != null) {
+                            repo.saveTransaction(previousPair.first, previousPair.second)
+                        } else {
+                            repo.deleteTransaction(savedId)
+                        }
                     }
                 }
             }
@@ -794,11 +942,38 @@ class XTrackViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             val isEdit = entry.id != 0L
             val previous = if (isEdit) _uiState.value.ledgerEntries.firstOrNull { it.id == entry.id } else null
-            val id = repo.saveLedgerEntry(entry)
-            prefsRepo.setDefaultAccountId(entry.accountId)
-            if (sourceInboxId != null) {
-                repo.getInboxItem(sourceInboxId)?.let {
-                    repo.updateInboxItem(it.copy(status = InboxStatus.CONFIRMED, updatedAt = System.currentTimeMillis()))
+            val savedInboxItem = if (sourceInboxId != null) repo.getInboxItem(sourceInboxId) else null
+            val savedInboxMeta = savedInboxItem?.parsedJson?.let { SmsInboxMetaCodec.extractFromCommandJson(it) }
+            val finalEntry = if (sourceInboxId != null && entry.sourceInboxId == null) {
+                entry.copy(sourceInboxId = sourceInboxId)
+            } else entry
+
+            val id = repo.saveLedgerEntry(finalEntry)
+            prefsRepo.setDefaultAccountId(finalEntry.accountId)
+            if (savedInboxItem != null) {
+                repo.updateInboxItem(savedInboxItem.copy(status = InboxStatus.CONFIRMED, updatedAt = System.currentTimeMillis()))
+                if (savedInboxItem.smsId != null || savedInboxMeta != null) {
+                    withContext(Dispatchers.IO) {
+                        savedInboxItem.smsId?.let { sId ->
+                            container.db.smsRawDao().updateStatus(sId, com.example.data.local.SmsProcessStatus.CONFIRMED)
+                        }
+                        val rawSms = savedInboxItem.smsId?.let { container.db.smsRawDao().getById(it) }
+                        val sender = rawSms?.sender ?: savedInboxMeta?.sender.orEmpty()
+                        val body = rawSms?.body ?: savedInboxItem.rawText
+                        val personName = _uiState.value.people.firstOrNull { it.id == finalEntry.personId }?.name
+                            ?: container.db.personDao().getById(finalEntry.personId)?.name
+                            ?: "Person"
+                        val accountName = _uiState.value.accounts.firstOrNull { it.id == finalEntry.accountId }?.name
+                        container.smsEditLearner.learnFromManualLedgerSave(
+                            sender = sender,
+                            body = body,
+                            meta = savedInboxMeta,
+                            entry = finalEntry,
+                            personName = personName,
+                            accountName = accountName
+                        )
+                        container.smsProcessorPipeline.refreshDailySummaryNotification()
+                    }
                 }
             }
             closeAddSheet()
@@ -1112,6 +1287,8 @@ class XTrackViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun setThemeMode(mode: ThemeMode) = viewModelScope.launch { prefsRepo.setThemeMode(mode) }
+    fun setAppColorTheme(colorTheme: AppColorTheme) = viewModelScope.launch { prefsRepo.setAppColorTheme(colorTheme) }
+    fun setColorThemeMode(mode: ColorThemeMode) = viewModelScope.launch { prefsRepo.setColorThemeMode(mode) }
     fun setAppFont(font: com.example.ui.theme.AppFont) = viewModelScope.launch { prefsRepo.setAppFont(font) }
     fun setAppFontSize(fontSize: com.example.ui.theme.AppFontSize) = viewModelScope.launch { prefsRepo.setAppFontSize(fontSize) }
     fun setAppLockEnabled(enabled: Boolean) = viewModelScope.launch { prefsRepo.setAppLockEnabled(enabled) }
@@ -1439,4 +1616,278 @@ class XTrackViewModel(application: Application) : AndroidViewModel(application) 
 
     fun hasNotificationPermission(): Boolean = container.notifications.hasNotificationPermission()
     fun canScheduleExactAlarms(): Boolean = scheduler.canScheduleExact()
+
+    // ---- SMS Auto Capture (Stage 1+) ----
+
+    fun setSmsAutoCaptureEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            prefsRepo.setSmsAutoCaptureEnabled(enabled)
+            if (enabled) {
+                container.smsProcessorPipeline.ensureStarterTemplatesSeeded()
+                emitToast("Auto Capture enabled for bank & UPI SMS")
+            } else {
+                container.notifications.cancelSmsDailySummaryNotification()
+                emitToast("Auto Capture paused")
+            }
+        }
+    }
+
+    fun setSmsAutoSaveThreshold(threshold: Int) {
+        viewModelScope.launch {
+            prefsRepo.setSmsAutoSaveThreshold(threshold.coerceIn(50, 100))
+        }
+    }
+
+    fun markSmsPermissionPromptShown() {
+        viewModelScope.launch { prefsRepo.setSmsPermissionPromptShown(true) }
+    }
+
+    fun toggleTrackedSender(pattern: String) {
+        viewModelScope.launch {
+            val rules = SmsTrackedSenderCodec.decode(_uiState.value.prefs.smsTrackedSendersJson)
+            val updated = rules.map { rule ->
+                if (rule.pattern.equals(pattern, ignoreCase = true)) rule.copy(enabled = !rule.enabled) else rule
+            }
+            prefsRepo.setSmsTrackedSendersJson(SmsTrackedSenderCodec.encode(updated))
+        }
+    }
+
+    fun addCustomTrackedSender(pattern: String, displayName: String) {
+        val cleanPat = pattern.trim().uppercase()
+        if (cleanPat.isEmpty()) return
+        val cleanLabel = displayName.trim().ifBlank { cleanPat }
+        viewModelScope.launch {
+            val rules = SmsTrackedSenderCodec.decode(_uiState.value.prefs.smsTrackedSendersJson)
+            val filtered = rules.filterNot { it.pattern.equals(cleanPat, ignoreCase = true) }
+            val updated = filtered + TrackedSenderRule(pattern = cleanPat, displayName = cleanLabel, enabled = true)
+            prefsRepo.setSmsTrackedSendersJson(SmsTrackedSenderCodec.encode(updated))
+            emitToast("Added tracked sender $cleanPat")
+        }
+    }
+
+    fun removeTrackedSender(pattern: String) {
+        viewModelScope.launch {
+            val rules = SmsTrackedSenderCodec.decode(_uiState.value.prefs.smsTrackedSendersJson)
+            val updated = rules.filterNot { it.pattern.equals(pattern, ignoreCase = true) }
+            prefsRepo.setSmsTrackedSendersJson(SmsTrackedSenderCodec.encode(updated))
+        }
+    }
+
+    fun undoAutoSavedSmsTx(txId: Long) {
+        viewModelScope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                container.smsProcessorPipeline.undoAutoSavedTransaction(txId)
+            }
+            if (ok) {
+                emitToast("Reverted auto-saved SMS transaction")
+            }
+        }
+    }
+
+    fun confirmSmsInboxQuick(inboxItemId: Long) {
+        viewModelScope.launch {
+            val savedId = withContext(Dispatchers.IO) {
+                container.smsProcessorPipeline.confirmSmsInboxQuick(inboxItemId)
+            }
+            if (savedId != null) {
+                emitToast("Saved SMS transaction", actionLabel = "Undo") {
+                    viewModelScope.launch {
+                        container.smsProcessorPipeline.undoAutoSavedTransaction(savedId)
+                    }
+                }
+            } else {
+                val item = repo.getInboxItem(inboxItemId)
+                if (item != null) {
+                    if (item.status == InboxStatus.UNPARSED) {
+                        fileInboxManually(item)
+                    } else {
+                        openReviewForInbox(item)
+                    }
+                }
+            }
+        }
+    }
+
+    fun openSourceSmsById(smsId: Long) {
+        viewModelScope.launch {
+            val raw = _uiState.value.smsRawLogs.firstOrNull { it.id == smsId }
+                ?: withContext(Dispatchers.IO) { container.db.smsRawDao().getById(smsId) }
+            if (raw != null) {
+                _uiState.update { it.copy(viewingSourceSms = raw) }
+            } else {
+                emitToast("Original SMS text is no longer stored")
+            }
+        }
+    }
+
+    fun dismissSourceSmsPreview() {
+        _uiState.update { it.copy(viewingSourceSms = null) }
+    }
+
+    fun wipeRawSmsHistory() {
+        viewModelScope.launch {
+            val removed = withContext(Dispatchers.IO) {
+                container.smsProcessorPipeline.wipeAllRawSms()
+            }
+            emitToast("Cleared $removed raw SMS logs (saved transactions kept)")
+        }
+    }
+
+    fun resolveSmsP2pChoice(inboxItemId: Long, choice: String) {
+        viewModelScope.launch {
+            val createdId = withContext(Dispatchers.IO) {
+                container.smsProcessorPipeline.confirmSmsP2pChoice(inboxItemId, choice)
+            }
+            if (createdId != null) {
+                val label = when (choice) {
+                    com.example.data.local.MerchantMemoryType.LEDGER_LEND -> "Saved to People Ledger (Lent) & remembered"
+                    com.example.data.local.MerchantMemoryType.LEDGER_BORROW -> "Saved to People Ledger (Borrowed) & remembered"
+                    else -> "Saved transaction & remembered payee"
+                }
+                emitToast(label)
+            } else {
+                repo.getInboxItem(inboxItemId)?.let { openReviewForInbox(it) }
+            }
+        }
+    }
+
+    fun deleteMerchantMemory(merchantKey: String) {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                container.smsEditLearner.deleteRulesForMerchantKey(merchantKey)
+            }
+            emitToast("Removed learned merchant rule")
+        }
+    }
+
+    fun deleteSmsEditRule(ruleId: String) {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                container.smsEditLearner.deleteRuleById(ruleId)
+            }
+            emitToast("Removed learned edit rule")
+        }
+    }
+
+    fun resolveSmsUnknownAccount(
+        inboxItemId: Long,
+        existingAccountId: Long?,
+        newAccountName: String?,
+        newAccountType: String?,
+        last4: String?
+    ) {
+        viewModelScope.launch {
+            val txId = withContext(Dispatchers.IO) {
+                container.smsProcessorPipeline.linkOrCreateAccountAndConfirmInbox(
+                    inboxItemId = inboxItemId,
+                    existingAccountId = existingAccountId,
+                    newAccountName = newAccountName,
+                    newAccountType = newAccountType,
+                    last4 = last4
+                )
+            }
+            if (txId != null) {
+                emitToast("Linked ••${last4.orEmpty()} & saved transaction")
+            } else {
+                repo.getInboxItem(inboxItemId)?.let { openReviewForInbox(it) }
+            }
+        }
+    }
+
+    fun openHistoricalSmsScan() {
+        _uiState.update {
+            it.copy(
+                showHistoricalScanSheet = true,
+                isScanningHistoricalPreview = false,
+                historicalScanPreview = null,
+                historicalScanProgress = null,
+                historicalScanError = null
+            )
+        }
+    }
+
+    fun closeHistoricalSmsScan() {
+        val currentProg = _uiState.value.historicalScanProgress
+        if (currentProg != null && !currentProg.isFinished) return
+        _uiState.update {
+            it.copy(
+                showHistoricalScanSheet = false,
+                isScanningHistoricalPreview = false,
+                historicalScanPreview = null,
+                historicalScanProgress = null,
+                historicalScanError = null
+            )
+        }
+    }
+
+    fun resetHistoricalSmsPreview() {
+        _uiState.update {
+            it.copy(
+                isScanningHistoricalPreview = false,
+                historicalScanPreview = null,
+                historicalScanProgress = null,
+                historicalScanError = null
+            )
+        }
+    }
+
+    fun previewHistoricalSms(monthsBack: Int) {
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isScanningHistoricalPreview = true,
+                    historicalScanError = null,
+                    historicalScanProgress = null
+                )
+            }
+            try {
+                val preview = container.smsHistoricalScanner.preview(monthsBack)
+                _uiState.update {
+                    it.copy(
+                        isScanningHistoricalPreview = false,
+                        historicalScanPreview = preview
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                Log.e(TAG, "Historical SMS preview failed", t)
+                _uiState.update {
+                    it.copy(
+                        isScanningHistoricalPreview = false,
+                        historicalScanError = t.localizedMessage ?: "Couldn't read SMS inbox."
+                    )
+                }
+            }
+        }
+    }
+
+    fun startHistoricalSmsImport(allowGeminiFallback: Boolean) {
+        val preview = _uiState.value.historicalScanPreview ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(historicalScanError = null) }
+            try {
+                val finalProgress = container.smsHistoricalScanner.importBatch(
+                    preview = preview,
+                    allowGeminiFallback = allowGeminiFallback
+                ) { prog ->
+                    _uiState.update { it.copy(historicalScanProgress = prog) }
+                }
+                _uiState.update { it.copy(historicalScanProgress = finalProgress) }
+                emitToast(
+                    "Queued ${finalProgress.needsReview} SMS drafts in Inbox"
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                Log.e(TAG, "Historical SMS import failed", t)
+                _uiState.update {
+                    it.copy(
+                        historicalScanError = t.localizedMessage ?: "Import failed.",
+                        historicalScanProgress = it.historicalScanProgress?.copy(isFinished = true)
+                    )
+                }
+            }
+        }
+    }
 }

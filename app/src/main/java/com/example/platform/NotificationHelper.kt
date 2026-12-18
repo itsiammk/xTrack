@@ -27,11 +27,13 @@ object NotificationConstants {
     const val CHANNEL_TODAY_TASKS_ALERT = "xtrack_today_tasks_alert"
     const val CHANNEL_BUDGETS = "xtrack_budgets"
     const val CHANNEL_INBOX = "xtrack_inbox"
+    const val CHANNEL_SMS_CAPTURE = "xtrack_sms_capture"
 
     const val EXTRA_OPEN_REMINDER_ID = "extra_open_reminder_id"
     const val EXTRA_OPEN_INBOX = "extra_open_inbox"
     const val EXTRA_OPEN_PLAN = "extra_open_plan"
     const val EXTRA_OPEN_REWARDS = "extra_open_rewards"
+    const val EXTRA_OPEN_AUTO_CAPTURE = "extra_open_auto_capture"
 
     const val ACTION_REMINDER_DONE = "com.example.ACTION_REMINDER_DONE"
     const val ACTION_REMINDER_SNOOZE = "com.example.ACTION_REMINDER_SNOOZE"
@@ -39,13 +41,16 @@ object NotificationConstants {
     const val ACTION_REFRESH_TODAY_TASKS = "com.example.ACTION_REFRESH_TODAY_TASKS"
     const val ACTION_RENOTIFY_TODAY_TASKS = "com.example.ACTION_RENOTIFY_TODAY_TASKS"
     const val ACTION_TODAY_TASKS_DISMISSED = "com.example.ACTION_TODAY_TASKS_DISMISSED"
+    const val ACTION_SMS_UNDO_TX = "com.example.ACTION_SMS_UNDO_TX"
 
     const val EXTRA_REMINDER_ID = "extra_reminder_id"
     const val EXTRA_REMINDER_TITLE = "extra_reminder_title"
     const val EXTRA_REMINDER_NOTE = "extra_reminder_note"
     const val EXTRA_IS_DAY_BEFORE = "extra_is_day_before"
+    const val EXTRA_TX_ID = "extra_tx_id"
 
     const val ID_TODAY_TASKS = 50_001
+    const val ID_SMS_SUMMARY = 70_001
 }
 
 class NotificationHelper(private val context: Context) {
@@ -93,7 +98,15 @@ class NotificationHelper(private val context: Context) {
                     NotificationConstants.CHANNEL_INBOX,
                     "Inbox ready",
                     NotificationManager.IMPORTANCE_LOW
-                ).apply { description = "Notifications when offline entries are parsed and ready to review" }
+                ).apply { description = "Notifications when offline entries are parsed and ready to review" },
+                NotificationChannel(
+                    NotificationConstants.CHANNEL_SMS_CAPTURE,
+                    "SMS Auto Capture",
+                    NotificationManager.IMPORTANCE_DEFAULT
+                ).apply {
+                    description = "Daily summary of bank & UPI transactions auto-captured from SMS"
+                    lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                }
             )
             nm.createNotificationChannels(channels)
         }
@@ -469,6 +482,94 @@ class NotificationHelper(private val context: Context) {
 
         runCatching {
             NotificationManagerCompat.from(context).notify(notifId, notif)
+        }
+    }
+
+    fun showSmsDailySummaryNotification(
+        autoSavedCount: Int,
+        needsReviewCount: Int,
+        latestAutoTxId: Long? = null,
+        latestDesc: String? = null
+    ) {
+        if ((autoSavedCount <= 0 && needsReviewCount <= 0) || !hasNotificationPermission()) return
+        createChannels()
+
+        val openAutoIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(NotificationConstants.EXTRA_OPEN_AUTO_CAPTURE, true)
+        }
+        val openAutoPi = PendingIntent.getActivity(
+            context,
+            NotificationConstants.ID_SMS_SUMMARY + 1,
+            openAutoIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val openInboxIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(NotificationConstants.EXTRA_OPEN_INBOX, true)
+        }
+        val openInboxPi = PendingIntent.getActivity(
+            context,
+            NotificationConstants.ID_SMS_SUMMARY + 2,
+            openInboxIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val summaryTitle = when {
+            autoSavedCount == 0 && needsReviewCount > 0 ->
+                if (needsReviewCount == 1) "1 SMS draft ready for approval"
+                else "$needsReviewCount SMS drafts ready for approval"
+            needsReviewCount == 0 ->
+                if (autoSavedCount == 1) "1 SMS transaction saved"
+                else "$autoSavedCount SMS transactions saved"
+            else -> buildString {
+                append(if (autoSavedCount == 1) "1 transaction saved" else "$autoSavedCount transactions saved")
+                append(", ")
+                append(if (needsReviewCount == 1) "1 needs review" else "$needsReviewCount need review")
+            }
+        }
+        val bodyText = when {
+            latestDesc != null && autoSavedCount == 0 -> latestDesc
+            latestDesc != null -> "Latest: $latestDesc"
+            autoSavedCount == 0 -> "Tap to review, edit, or approve in Inbox"
+            else -> "Tap to review SMS transactions in xTrack"
+        }
+
+        val builder = NotificationCompat.Builder(context, NotificationConstants.CHANNEL_SMS_CAPTURE)
+            .setSmallIcon(R.drawable.ic_notification_bell)
+            .setContentTitle(summaryTitle)
+            .setContentText(bodyText)
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setOnlyAlertOnce(true)
+            .setAutoCancel(true)
+            .setContentIntent(if (needsReviewCount > 0) openInboxPi else openAutoPi)
+
+        if (autoSavedCount > 0 && latestAutoTxId != null && latestAutoTxId > 0L) {
+            val undoIntent = Intent(context, SmsActionReceiver::class.java).apply {
+                action = NotificationConstants.ACTION_SMS_UNDO_TX
+                putExtra(NotificationConstants.EXTRA_TX_ID, latestAutoTxId)
+            }
+            val undoPi = PendingIntent.getBroadcast(
+                context,
+                NotificationConstants.ID_SMS_SUMMARY + 3,
+                undoIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            builder.addAction(0, "Undo last", undoPi)
+        }
+        if (needsReviewCount > 0) {
+            builder.addAction(0, "Review Inbox", openInboxPi)
+        }
+
+        runCatching {
+            NotificationManagerCompat.from(context).notify(NotificationConstants.ID_SMS_SUMMARY, builder.build())
+        }
+    }
+
+    fun cancelSmsDailySummaryNotification() {
+        runCatching {
+            NotificationManagerCompat.from(context).cancel(NotificationConstants.ID_SMS_SUMMARY)
         }
     }
 

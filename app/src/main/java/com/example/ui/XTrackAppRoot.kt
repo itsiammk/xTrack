@@ -10,6 +10,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -69,9 +70,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -85,6 +88,7 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import com.example.R
 import com.example.ai.RuleParser
 import com.example.rewards.RewardToastEvent
 import com.example.rewards.RewardsOverlaysHost
@@ -96,8 +100,10 @@ import com.example.ui.components.XToastHost
 import com.example.ui.components.XToastState
 import com.example.ui.screens.AddSheet
 import com.example.ui.screens.AskYourDataSheet
+import com.example.ui.screens.AutoCaptureScreen
 import com.example.ui.screens.CompleteRecurringReminderSheet
 import com.example.ui.screens.ExportExcelSheet
+import com.example.ui.screens.HistoricalSmsImportSheet
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.InboxScreen
 import com.example.ui.screens.LockScreen
@@ -107,6 +113,7 @@ import com.example.ui.screens.PermissionsOnboardingSheet
 import com.example.ui.screens.PlanScreen
 import com.example.ui.screens.ReviewSheet
 import com.example.ui.screens.SettingsScreen
+import com.example.ui.screens.SourceSmsViewerSheet
 import com.example.ui.screens.rememberLivePermissionStatus
 import com.example.ui.theme.XTheme
 import com.example.ui.theme.XThemeBackdrop
@@ -119,6 +126,7 @@ object XRoutes {
     const val PLAN = "plan"
     const val SETTINGS = "settings"
     const val INBOX = "inbox"
+    const val AUTO_CAPTURE = "auto_capture"
 }
 
 private data class BottomTab(
@@ -145,6 +153,7 @@ fun XTrackAppRoot(
     pendingDeepLinkInbox: Boolean,
     pendingDeepLinkPlan: Boolean = false,
     pendingDeepLinkRewards: Boolean = false,
+    pendingDeepLinkAutoCapture: Boolean = false,
     pendingDeepLinkReminderId: Long?,
     pendingSharedText: String? = null,
     onDeepLinksConsumed: () -> Unit
@@ -226,6 +235,7 @@ fun XTrackAppRoot(
         pendingDeepLinkInbox,
         pendingDeepLinkPlan,
         pendingDeepLinkRewards,
+        pendingDeepLinkAutoCapture,
         pendingDeepLinkReminderId,
         pendingSharedText,
         isLocked
@@ -236,6 +246,9 @@ fun XTrackAppRoot(
                 onDeepLinksConsumed()
             } else if (pendingDeepLinkInbox) {
                 navController.navigate(XRoutes.INBOX) { launchSingleTop = true }
+                onDeepLinksConsumed()
+            } else if (pendingDeepLinkAutoCapture) {
+                navController.navigate(XRoutes.AUTO_CAPTURE) { launchSingleTop = true }
                 onDeepLinksConsumed()
             } else if (pendingDeepLinkRewards) {
                 planInitialTab = 3
@@ -261,6 +274,8 @@ fun XTrackAppRoot(
 
     XTrackTheme(
         themeMode = state.prefs.themeMode,
+        appColorTheme = state.prefs.appColorTheme,
+        colorThemeMode = state.prefs.colorThemeMode,
         appFont = state.prefs.appFont,
         appFontSize = state.prefs.appFontSize
     ) {
@@ -270,9 +285,10 @@ fun XTrackAppRoot(
         }
 
         val colors = XTheme.colors
+        val dimens = XTheme.dimens
         val backStackEntry by navController.currentBackStackEntryAsState()
         val currentRoute = backStackEntry?.destination?.route ?: XRoutes.HOME
-        val showNavChrome = currentRoute != XRoutes.INBOX
+        val showNavChrome = currentRoute != XRoutes.INBOX && currentRoute != XRoutes.AUTO_CAPTURE
         val showFab = currentRoute in setOf(XRoutes.HOME, XRoutes.MONEY, XRoutes.PEOPLE, XRoutes.PLAN)
 
         fun navigateTopLevel(route: String) {
@@ -349,12 +365,12 @@ fun XTrackAppRoot(
                                         defaultElevation = 2.dp,
                                         pressedElevation = 4.dp
                                     ),
-                                    modifier = Modifier.size(54.dp).testTag("fab_add")
+                                    modifier = Modifier.size(dimens.fabSize).testTag("fab_add")
                                 ) {
                                     Icon(
                                         imageVector = Icons.Outlined.Add,
                                         contentDescription = "Add entry",
-                                        modifier = Modifier.size(24.dp)
+                                        modifier = Modifier.size(dimens.iconLg)
                                     )
                                 }
                             }
@@ -456,6 +472,11 @@ fun XTrackAppRoot(
                                     state = state,
                                     onBack = { navController.popBackStack() },
                                     onOpenReview = { viewModel.openReviewForInbox(it) },
+                                    onConfirmSmsQuick = { viewModel.confirmSmsInboxQuick(it.id) },
+                                    onResolveSmsP2p = { item, choice -> viewModel.resolveSmsP2pChoice(item.id, choice) },
+                                    onLinkUnknownSmsAccount = { item, accId, newName, newType, last4 ->
+                                        viewModel.resolveSmsUnknownAccount(item.id, accId, newName, newType, last4)
+                                    },
                                     onRetryItem = { viewModel.retryInboxItem(it) },
                                     onRetryAll = { viewModel.retryAllWaiting() },
                                     onFileManually = { viewModel.fileInboxManually(it) },
@@ -467,7 +488,6 @@ fun XTrackAppRoot(
                                 MoneyScreen(
                                     state = state,
                                     onOpenExport = { viewModel.openExportSheet(true) },
-                                    onOpenAskAi = { viewModel.openAskDataSheet() },
                                     onRefreshMonthlyBrief = { viewModel.refreshMonthlyBrief() },
                                     onOpenAdd = { viewModel.openAddSheet(it) },
                                     onDeleteTransaction = { viewModel.deleteTransaction(it) },
@@ -475,7 +495,8 @@ fun XTrackAppRoot(
                                     onSetBudget = { cid, limit -> viewModel.setBudget(cid, limit) },
                                     onSaveAccount = { viewModel.saveAccount(it) },
                                     onClearExternalAccountFilter = { viewModel.setMoneyAccountFilter(null) },
-                                    onClearMoneyNavRequest = { viewModel.clearMoneyNavRequest() }
+                                    onClearMoneyNavRequest = { viewModel.clearMoneyNavRequest() },
+                                    onViewSourceSms = { viewModel.openSourceSmsById(it) }
                                 )
                             }
 
@@ -524,6 +545,8 @@ fun XTrackAppRoot(
                                     hasNotificationPermission = viewModel.hasNotificationPermission(),
                                     canScheduleExactAlarms = viewModel.canScheduleExactAlarms(),
                                     onSetThemeMode = { viewModel.setThemeMode(it) },
+                                    onSetAppColorTheme = { viewModel.setAppColorTheme(it) },
+                                    onSetColorThemeMode = { viewModel.setColorThemeMode(it) },
                                     onSetAppFont = { viewModel.setAppFont(it) },
                                     onSetAppFontSize = { viewModel.setAppFontSize(it) },
                                     onSetAppLockEnabled = { viewModel.setAppLockEnabled(it) },
@@ -550,7 +573,53 @@ fun XTrackAppRoot(
                                     onDeleteCategory = { cat, reassign -> viewModel.deleteOrReassignCategory(cat, reassign) },
                                     onToggleRecurringRule = { viewModel.toggleRecurringRule(it) },
                                     onDeleteRecurringRule = { viewModel.deleteRecurringRule(it) },
+                                    onOpenAutoCapture = {
+                                        navController.navigate(XRoutes.AUTO_CAPTURE) { launchSingleTop = true }
+                                    },
                                     onToast = { viewModel.emitToast(it) }
+                                )
+                            }
+
+                            composable(
+                                route = XRoutes.AUTO_CAPTURE,
+                                enterTransition = {
+                                    slideInHorizontally(tween(240)) { it / 4 } + fadeIn(tween(200))
+                                },
+                                exitTransition = {
+                                    fadeOut(tween(160))
+                                },
+                                popEnterTransition = {
+                                    fadeIn(tween(180))
+                                },
+                                popExitTransition = {
+                                    slideOutHorizontally(tween(220)) { it / 4 } + fadeOut(tween(180))
+                                }
+                            ) {
+                                AutoCaptureScreen(
+                                    state = state,
+                                    onBack = { navController.popBackStack() },
+                                    onSetEnabled = { viewModel.setSmsAutoCaptureEnabled(it) },
+                                    onSetThreshold = { viewModel.setSmsAutoSaveThreshold(it) },
+                                    onToggleTrackedSender = { viewModel.toggleTrackedSender(it) },
+                                    onAddTrackedSender = { pat, lbl -> viewModel.addCustomTrackedSender(pat, lbl) },
+                                    onRemoveTrackedSender = { viewModel.removeTrackedSender(it) },
+                                    onUndoAutoSaved = { viewModel.undoAutoSavedSmsTx(it) },
+                                    onOpenTransaction = { tx ->
+                                        val items = state.expenseItems.filter { it.transactionId == tx.id }
+                                        viewModel.openAddSheet(
+                                            AddSheetRequest(editTransaction = tx, editTransactionItems = items)
+                                        )
+                                    },
+                                    onViewSourceSms = { viewModel.openSourceSmsById(it) },
+                                    onOpenInbox = {
+                                        navController.navigate(XRoutes.INBOX) { launchSingleTop = true }
+                                    },
+                                    onOpenHistoricalImport = {
+                                        viewModel.openHistoricalSmsScan()
+                                     },
+                                    onWipeRawSms = { viewModel.wipeRawSmsHistory() },
+                                    onDeleteMerchantRule = { viewModel.deleteMerchantMemory(it) },
+                                    onDeleteEditRule = { viewModel.deleteSmsEditRule(it) }
                                 )
                             }
                         }
@@ -721,12 +790,39 @@ fun XTrackAppRoot(
                     viewModel = rewardsViewModel
                 )
 
+                // Source SMS viewer sheet
+                state.viewingSourceSms?.let { rawSms ->
+                    SourceSmsViewerSheet(
+                        sms = rawSms,
+                        onDismiss = { viewModel.dismissSourceSmsPreview() }
+                    )
+                }
+
+                // Historical SMS Import Sheet
+                if (state.showHistoricalScanSheet) {
+                    HistoricalSmsImportSheet(
+                        isScanningPreview = state.isScanningHistoricalPreview,
+                        preview = state.historicalScanPreview,
+                        progress = state.historicalScanProgress,
+                        errorMessage = state.historicalScanError,
+                        onPreview = { months -> viewModel.previewHistoricalSms(months) },
+                        onStartImport = { allowAi -> viewModel.startHistoricalSmsImport(allowAi) },
+                        onResetPreview = { viewModel.resetHistoricalSmsPreview() },
+                        onOpenInbox = {
+                            viewModel.closeHistoricalSmsScan()
+                            navController.navigate(XRoutes.INBOX) { launchSingleTop = true }
+                        },
+                        onDismiss = { viewModel.closeHistoricalSmsScan() }
+                    )
+                }
+
                 // First-launch Permissions Setup Sheet
                 if (showPermissionsOnboarding &&
                     state.activeReview == null &&
                     state.activeAddRequest == null &&
                     state.pendingCompleteReminder == null &&
-                    !state.showExportSheet
+                    !state.showExportSheet &&
+                    !state.showHistoricalScanSheet
                 ) {
                     PermissionsOnboardingSheet(
                         onDone = {
@@ -746,6 +842,9 @@ private fun XNavigationRail(
     onSelect: (String) -> Unit
 ) {
     val colors = XTheme.colors
+    val dimens = XTheme.dimens
+    val railItemShape = RoundedCornerShape(dimens.cardRadius)
+    val logoShape = RoundedCornerShape(dimens.chipRadius)
     Row(
         modifier = Modifier
             .fillMaxHeight()
@@ -755,28 +854,43 @@ private fun XNavigationRail(
     ) {
         Column(
             modifier = Modifier
-                .width(88.dp)
+                .width(dimens.navRailWidth)
                 .fillMaxHeight()
-                .padding(vertical = 16.dp, horizontal = 8.dp),
+                .padding(vertical = dimens.cardPaddingLg, horizontal = dimens.itemSpacing),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            verticalArrangement = Arrangement.spacedBy(dimens.itemSpacing)
         ) {
+            Box(
+                modifier = Modifier
+                    .size(dimens.headerLogoSize)
+                    .clip(logoShape)
+                    .border(1.dp, colors.border, logoShape)
+            ) {
+                Image(
+                    painter = painterResource(R.drawable.xtrack_logo_mark_1796919118629),
+                    contentDescription = "xTrack app logo",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
             Text(
                 text = "xTrack",
-                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.ExtraBold),
                 color = colors.primary,
-                modifier = Modifier.padding(bottom = 10.dp)
+                maxLines = 1,
+                modifier = Modifier.padding(bottom = dimens.tightSpacing)
             )
             bottomTabs.forEach { tab ->
                 val selected = currentRoute == tab.route
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .defaultMinSize(minHeight = 56.dp)
-                        .clip(RoundedCornerShape(14.dp))
+                        .defaultMinSize(minHeight = (54f * dimens.scale).coerceAtLeast(48f).dp)
+                        .clip(railItemShape)
                         .background(
                             when {
                                 selected && colors.isGlass -> Color(0x33FFFFFF)
+                                selected && colors.isFlatTheme -> colors.primary.copy(alpha = 0.14f)
                                 selected -> colors.muted
                                 else -> Color.Transparent
                             }
@@ -784,28 +898,33 @@ private fun XNavigationRail(
                         .then(
                             if (selected) Modifier.border(
                                 1.dp,
-                                if (colors.isGlass) Color(0x88FFFFFF) else colors.border,
-                                RoundedCornerShape(14.dp)
+                                when {
+                                    colors.isGlass -> Color(0x88FFFFFF)
+                                    colors.isFlatTheme -> colors.primary.copy(alpha = 0.35f)
+                                    else -> colors.border
+                                },
+                                railItemShape
                             ) else Modifier
                         )
                         .clickable { onSelect(tab.route) }
-                        .padding(vertical = 8.dp, horizontal = 4.dp)
+                        .padding(vertical = dimens.itemSpacing, horizontal = dimens.tightSpacing)
                         .testTag("rail_${tab.route}"),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                    verticalArrangement = Arrangement.spacedBy((3f * dimens.scale).dp)
                 ) {
+                    val activeTint = if (colors.isFlatTheme) colors.primary else colors.foreground
                     Icon(
                         imageVector = if (selected) tab.filledIcon else tab.outlinedIcon,
                         contentDescription = tab.label,
-                        tint = if (selected) colors.foreground else colors.mutedForeground,
-                        modifier = Modifier.size(20.dp)
+                        tint = if (selected) activeTint else colors.mutedForeground,
+                        modifier = Modifier.size(dimens.iconMd)
                     )
                     Text(
                         text = tab.label,
                         style = MaterialTheme.typography.labelSmall.copy(
                             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
                         ),
-                        color = if (selected) colors.foreground else colors.mutedForeground,
+                        color = if (selected) activeTint else colors.mutedForeground,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -828,6 +947,7 @@ private fun XBottomNavBar(
     onSelect: (String) -> Unit
 ) {
     val colors = XTheme.colors
+    val dimens = XTheme.dimens
     val haptics = LocalHapticFeedback.current
     if (colors.isGlass) {
         val pillShape = RoundedCornerShape(30.dp)
@@ -849,17 +969,17 @@ private fun XBottomNavBar(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .padding(horizontal = 12.dp, vertical = 6.dp)
+                .padding(horizontal = dimens.cardPadding, vertical = (6f * dimens.scale).dp)
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(58.dp)
+                    .height(dimens.navBarHeight)
                     .clip(pillShape)
                     .background(Color(0x99081428))
                     .background(glassBarBrush)
                     .border(1.dp, glassBarBorder, pillShape)
-                    .padding(horizontal = 6.dp),
+                    .padding(horizontal = (6f * dimens.scale).dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceEvenly
             ) {
@@ -895,17 +1015,17 @@ private fun XBottomNavBar(
                                     onSelect(tab.route)
                                 }
                             )
-                            .padding(vertical = 4.dp)
+                            .padding(vertical = dimens.tightSpacing)
                             .testTag("nav_${tab.route}"),
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                        verticalArrangement = Arrangement.spacedBy((2f * dimens.scale).dp)
                     ) {
                         Icon(
                             imageVector = if (selected) tab.filledIcon else tab.outlinedIcon,
                             contentDescription = tab.label,
                             tint = if (selected) colors.foreground else colors.mutedForeground,
                             modifier = Modifier
-                                .size(20.dp)
+                                .size(dimens.iconMd)
                                 .graphicsLayer {
                                     scaleX = iconScale
                                     scaleY = iconScale
@@ -936,15 +1056,19 @@ private fun XBottomNavBar(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(58.dp)
-                .padding(horizontal = 6.dp),
+                .height(dimens.navBarHeight)
+                .padding(horizontal = (6f * dimens.scale).dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceEvenly
         ) {
             bottomTabs.forEach { tab ->
                 val selected = currentRoute == tab.route
                 val pillBg by animateColorAsState(
-                    targetValue = if (selected) colors.muted else Color.Transparent,
+                    targetValue = when {
+                        selected && colors.isFlatTheme -> colors.primary.copy(alpha = 0.14f)
+                        selected -> colors.muted
+                        else -> Color.Transparent
+                    },
                     animationSpec = tween(180),
                     label = "nav_pill"
                 )
@@ -953,6 +1077,7 @@ private fun XBottomNavBar(
                     animationSpec = spring(dampingRatio = 0.65f, stiffness = 480f),
                     label = "nav_scale"
                 )
+                val activeTint = if (colors.isFlatTheme) colors.primary else colors.foreground
                 Column(
                     modifier = Modifier
                         .weight(1f)
@@ -968,27 +1093,31 @@ private fun XBottomNavBar(
                                 onSelect(tab.route)
                             }
                         )
-                        .padding(vertical = 4.dp)
+                        .padding(vertical = dimens.tightSpacing)
                         .testTag("nav_${tab.route}"),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                    verticalArrangement = Arrangement.spacedBy((2f * dimens.scale).dp)
                 ) {
                     Box(
                         modifier = Modifier
                             .clip(CircleShape)
                             .background(pillBg)
                             .then(
-                                if (selected) Modifier.border(1.dp, colors.border, CircleShape) else Modifier
+                                when {
+                                    selected && colors.isFlatTheme -> Modifier.border(1.dp, colors.primary.copy(alpha = 0.32f), CircleShape)
+                                    selected -> Modifier.border(1.dp, colors.border, CircleShape)
+                                    else -> Modifier
+                                }
                             )
-                            .padding(horizontal = 14.dp, vertical = 4.dp),
+                            .padding(horizontal = dimens.cardPaddingLg, vertical = dimens.tightSpacing),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = if (selected) tab.filledIcon else tab.outlinedIcon,
                             contentDescription = tab.label,
-                            tint = if (selected) colors.foreground else colors.mutedForeground,
+                            tint = if (selected) activeTint else colors.mutedForeground,
                             modifier = Modifier
-                                .size(20.dp)
+                                .size(dimens.iconMd)
                                 .graphicsLayer {
                                     scaleX = iconScale
                                     scaleY = iconScale
@@ -1000,7 +1129,7 @@ private fun XBottomNavBar(
                         style = MaterialTheme.typography.labelSmall.copy(
                             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
                         ),
-                        color = if (selected) colors.foreground else colors.mutedForeground,
+                        color = if (selected) activeTint else colors.mutedForeground,
                         maxLines = 1
                     )
                 }

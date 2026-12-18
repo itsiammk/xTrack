@@ -10,8 +10,10 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.ai.UserHabits
+import com.example.ui.theme.AppColorTheme
 import com.example.ui.theme.AppFont
 import com.example.ui.theme.AppFontSize
+import com.example.ui.theme.ColorThemeMode
 import com.example.ui.theme.ThemeMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -64,6 +66,8 @@ enum class AiModelTier(
 
 data class UserPrefs(
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
+    val appColorTheme: AppColorTheme = AppColorTheme.DEFAULT,
+    val colorThemeMode: ColorThemeMode = ColorThemeMode.SYSTEM,
     val appFont: AppFont = AppFont.MACBOOK,
     val appFontSize: AppFontSize = AppFontSize.M,
     val appLockEnabled: Boolean = false,
@@ -82,7 +86,14 @@ data class UserPrefs(
     val aiQuickSaveEnabled: Boolean = false,
     val aiHybridLocalEnabled: Boolean = true,
     val aiModelTier: AiModelTier = AiModelTier.AUTO_FAST,
-    val customAiModelId: String = ""
+    val customAiModelId: String = "",
+    val smsAutoCaptureEnabled: Boolean = false,
+    val smsAutoSaveThreshold: Int = 85,
+    val smsTrackedSendersJson: String = "",
+    val smsLastScanAtMillis: Long = 0L,
+    val smsLastScanSummary: String = "",
+    val smsPermissionPromptShown: Boolean = false,
+    val smsEditRulesJson: String = ""
 )
 
 class PreferencesRepository(private val context: Context) {
@@ -94,6 +105,8 @@ class PreferencesRepository(private val context: Context) {
 
     private object Keys {
         val THEME_MODE = stringPreferencesKey("theme_mode")
+        val APP_COLOR_THEME = stringPreferencesKey("app_color_theme")
+        val COLOR_THEME_MODE = stringPreferencesKey("color_theme_mode")
         val APP_FONT = stringPreferencesKey("app_font")
         val APP_FONT_SIZE = stringPreferencesKey("app_font_size")
         val APP_LOCK_ENABLED = booleanPreferencesKey("app_lock_enabled")
@@ -114,6 +127,13 @@ class PreferencesRepository(private val context: Context) {
         val AI_MODEL_TIER = stringPreferencesKey("ai_model_tier")
         val CUSTOM_AI_MODEL_ID = stringPreferencesKey("custom_ai_model_id")
         val MONTHLY_BRIEF_CACHE_JSON = stringPreferencesKey("ai_monthly_brief_cache_json")
+        val SMS_AUTO_CAPTURE_ENABLED = booleanPreferencesKey("sms_auto_capture_enabled")
+        val SMS_AUTO_SAVE_THRESHOLD = intPreferencesKey("sms_auto_save_threshold")
+        val SMS_TRACKED_SENDERS_JSON = stringPreferencesKey("sms_tracked_senders_json")
+        val SMS_LAST_SCAN_AT_MILLIS = longPreferencesKey("sms_last_scan_at_millis")
+        val SMS_LAST_SCAN_SUMMARY = stringPreferencesKey("sms_last_scan_summary")
+        val SMS_PERMISSION_PROMPT_SHOWN = booleanPreferencesKey("sms_permission_prompt_shown")
+        val SMS_EDIT_RULES_JSON = stringPreferencesKey("sms_edit_rules_json")
         val BUDGET_NOTIFIED_PREFIX = "budget_notified_"
         const val SYNC_APP_LOCK = "sync_app_lock_enabled"
     }
@@ -134,6 +154,10 @@ class PreferencesRepository(private val context: Context) {
         UserPrefs(
             themeMode = runCatching { ThemeMode.valueOf(prefs[Keys.THEME_MODE] ?: "SYSTEM") }
                 .getOrDefault(ThemeMode.SYSTEM),
+            appColorTheme = runCatching { AppColorTheme.valueOf(prefs[Keys.APP_COLOR_THEME] ?: AppColorTheme.DEFAULT.name) }
+                .getOrDefault(AppColorTheme.DEFAULT),
+            colorThemeMode = runCatching { ColorThemeMode.valueOf(prefs[Keys.COLOR_THEME_MODE] ?: ColorThemeMode.SYSTEM.name) }
+                .getOrDefault(ColorThemeMode.SYSTEM),
             appFont = runCatching { AppFont.valueOf(prefs[Keys.APP_FONT] ?: AppFont.MACBOOK.name) }
                 .getOrDefault(AppFont.MACBOOK),
             appFontSize = runCatching { AppFontSize.valueOf(prefs[Keys.APP_FONT_SIZE] ?: AppFontSize.M.name) }
@@ -157,7 +181,14 @@ class PreferencesRepository(private val context: Context) {
             aiHybridLocalEnabled = prefs[Keys.AI_HYBRID_LOCAL_ENABLED] ?: true,
             aiModelTier = runCatching { AiModelTier.valueOf(prefs[Keys.AI_MODEL_TIER] ?: AiModelTier.AUTO_FAST.name) }
                 .getOrDefault(AiModelTier.AUTO_FAST),
-            customAiModelId = prefs[Keys.CUSTOM_AI_MODEL_ID].orEmpty().trim()
+            customAiModelId = prefs[Keys.CUSTOM_AI_MODEL_ID].orEmpty().trim(),
+            smsAutoCaptureEnabled = prefs[Keys.SMS_AUTO_CAPTURE_ENABLED] ?: false,
+            smsAutoSaveThreshold = (prefs[Keys.SMS_AUTO_SAVE_THRESHOLD] ?: 85).coerceIn(50, 100),
+            smsTrackedSendersJson = prefs[Keys.SMS_TRACKED_SENDERS_JSON].orEmpty(),
+            smsLastScanAtMillis = prefs[Keys.SMS_LAST_SCAN_AT_MILLIS] ?: 0L,
+            smsLastScanSummary = prefs[Keys.SMS_LAST_SCAN_SUMMARY].orEmpty(),
+            smsPermissionPromptShown = prefs[Keys.SMS_PERMISSION_PROMPT_SHOWN] ?: false,
+            smsEditRulesJson = prefs[Keys.SMS_EDIT_RULES_JSON].orEmpty()
         )
     }
 
@@ -168,6 +199,14 @@ class PreferencesRepository(private val context: Context) {
 
     suspend fun setThemeMode(mode: ThemeMode) {
         context.xTrackDataStore.edit { it[Keys.THEME_MODE] = mode.name }
+    }
+
+    suspend fun setAppColorTheme(colorTheme: AppColorTheme) {
+        context.xTrackDataStore.edit { it[Keys.APP_COLOR_THEME] = colorTheme.name }
+    }
+
+    suspend fun setColorThemeMode(mode: ColorThemeMode) {
+        context.xTrackDataStore.edit { it[Keys.COLOR_THEME_MODE] = mode.name }
     }
 
     suspend fun setAppFont(font: AppFont) {
@@ -312,5 +351,32 @@ class PreferencesRepository(private val context: Context) {
 
     suspend fun setPermissionsPromptShown(shown: Boolean) {
         context.xTrackDataStore.edit { it[Keys.PERMISSIONS_PROMPT_SHOWN] = shown }
+    }
+
+    suspend fun setSmsAutoCaptureEnabled(enabled: Boolean) {
+        context.xTrackDataStore.edit { it[Keys.SMS_AUTO_CAPTURE_ENABLED] = enabled }
+    }
+
+    suspend fun setSmsAutoSaveThreshold(threshold: Int) {
+        context.xTrackDataStore.edit { it[Keys.SMS_AUTO_SAVE_THRESHOLD] = threshold.coerceIn(50, 100) }
+    }
+
+    suspend fun setSmsTrackedSendersJson(json: String) {
+        context.xTrackDataStore.edit { it[Keys.SMS_TRACKED_SENDERS_JSON] = json }
+    }
+
+    suspend fun setSmsLastScan(atMillis: Long, summary: String) {
+        context.xTrackDataStore.edit {
+            it[Keys.SMS_LAST_SCAN_AT_MILLIS] = atMillis
+            it[Keys.SMS_LAST_SCAN_SUMMARY] = summary
+        }
+    }
+
+    suspend fun setSmsPermissionPromptShown(shown: Boolean) {
+        context.xTrackDataStore.edit { it[Keys.SMS_PERMISSION_PROMPT_SHOWN] = shown }
+    }
+
+    suspend fun setSmsEditRulesJson(json: String) {
+        context.xTrackDataStore.edit { it[Keys.SMS_EDIT_RULES_JSON] = json }
     }
 }

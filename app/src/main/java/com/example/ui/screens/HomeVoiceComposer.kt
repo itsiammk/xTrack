@@ -335,19 +335,22 @@ internal fun HomeVoiceComposerCard(
     }
 
     val isExpanded = isFocused || composerText.isNotBlank() || isListeningInline
+    val dimens = XTheme.dimens
 
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        XCard(contentPadding = 10.dp) {
+    Column(verticalArrangement = Arrangement.spacedBy((6f * dimens.scale).dp)) {
+        XCard(contentPadding = 0.dp) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = dimens.itemSpacing, vertical = dimens.tightSpacing),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy((6f * dimens.scale).dp)
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     if (isListeningInline) {
                         Box(
                             modifier = Modifier
-                                .size(44.dp)
+                                .size((44f * dimens.scale).dp)
                                 .graphicsLayer {
                                     val pulse = 1.0f + smoothedRms * 0.28f
                                     scaleX = pulse
@@ -371,7 +374,7 @@ internal fun HomeVoiceComposerCard(
                         Icon(
                             imageVector = if (isListeningInline) Icons.Outlined.Stop else Icons.Outlined.Mic,
                             contentDescription = if (isListeningInline) "Stop listening" else "Start voice input",
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(dimens.iconMd)
                         )
                     }
                 }
@@ -387,8 +390,8 @@ internal fun HomeVoiceComposerCard(
                         isListeningInline -> "Listening…"
                         else -> stringResource(R.string.composer_placeholder)
                     },
-                    minHeight = if (isExpanded) 48.dp else 28.dp,
-                    maxLines = if (isExpanded) 5 else 2,
+                    minHeight = (20f * dimens.scale).dp,
+                    maxLines = if (isExpanded) 4 else 2,
                     borderless = true,
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                     keyboardActions = KeyboardActions(onSend = { submitCurrent() }),
@@ -407,7 +410,7 @@ internal fun HomeVoiceComposerCard(
                     Icon(
                         imageVector = Icons.AutoMirrored.Outlined.Send,
                         contentDescription = "Send to Inbox",
-                        modifier = Modifier.size(16.dp)
+                        modifier = Modifier.size(dimens.iconSm)
                     )
                 }
             }
@@ -417,13 +420,17 @@ internal fun HomeVoiceComposerCard(
                 enter = fadeIn() + expandVertically(),
                 exit = fadeOut() + shrinkVertically()
             ) {
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    XSeparator(modifier = Modifier.padding(top = 6.dp, bottom = 2.dp))
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = dimens.itemSpacing, end = dimens.itemSpacing, bottom = (6f * dimens.scale).dp)
+                ) {
+                    XSeparator(modifier = Modifier.padding(vertical = (2f * dimens.scale).dp))
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        horizontalArrangement = Arrangement.spacedBy((6f * dimens.scale).dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         sampleComposerPrompts.forEach { sample ->
@@ -440,11 +447,11 @@ internal fun HomeVoiceComposerCard(
                             ) {
                                 Box(
                                     modifier = Modifier
-                                        .defaultMinSize(minHeight = 30.dp)
+                                        .defaultMinSize(minHeight = (28f * dimens.scale).dp)
                                         .clip(RoundedCornerShape(999.dp))
                                         .background(colors.secondary.copy(alpha = 0.72f))
                                         .border(1.dp, colors.border.copy(alpha = 0.85f), RoundedCornerShape(999.dp))
-                                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                                        .padding(horizontal = dimens.chipHorizontalPad, vertical = dimens.tightSpacing),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Text(
@@ -466,22 +473,23 @@ internal fun HomeVoiceComposerCard(
             enter = fadeIn() + expandVertically(),
             exit = fadeOut() + shrinkVertically()
         ) {
+            val statusShape = RoundedCornerShape(dimens.cardRadius)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .defaultMinSize(minHeight = 48.dp)
-                    .clip(RoundedCornerShape(12.dp))
+                    .clip(statusShape)
                     .background(if (!isOnline && waitingInboxCount > 0) colors.warningMuted else colors.secondary.copy(alpha = 0.65f))
                     .border(
                         1.dp,
                         if (!isOnline && waitingInboxCount > 0) colors.warning.copy(alpha = 0.35f) else colors.border,
-                        RoundedCornerShape(12.dp)
+                        statusShape
                     )
                     .clickable(onClick = onOpenInbox)
-                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                    .padding(horizontal = dimens.cardPadding, vertical = dimens.sectionSpacing)
                     .testTag("composer_status_strip"),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.spacedBy(dimens.sectionSpacing)
             ) {
                 if (isParsingInForeground) {
                     CircularProgressIndicator(

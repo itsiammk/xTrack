@@ -105,6 +105,7 @@ internal fun HomeDueSoonSection(
     onOpenRewards: () -> Unit
 ) {
     val colors = XTheme.colors
+    val dimens = XTheme.dimens
     val haptics = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val completingKeys = remember { mutableStateListOf<String>() }
@@ -121,7 +122,7 @@ internal fun HomeDueSoonSection(
         completingKeys.removeAll { it !in activeKeys }
     }
 
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy((6f * dimens.scale).dp)) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -129,12 +130,12 @@ internal fun HomeDueSoonSection(
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(dimens.itemSpacing)
             ) {
                 Box(
                     modifier = Modifier
-                        .size(26.dp)
-                        .clip(RoundedCornerShape(8.dp))
+                        .size((26f * dimens.scale).dp)
+                        .clip(RoundedCornerShape(dimens.controlRadius))
                         .background(
                             when {
                                 overdueCount > 0 -> colors.destructiveMuted
@@ -152,7 +153,7 @@ internal fun HomeDueSoonSection(
                             totalDueSoon > 0 -> colors.warning
                             else -> colors.success
                         },
-                        modifier = Modifier.size(15.dp)
+                        modifier = Modifier.size(dimens.iconSm)
                     )
                 }
                 Text(
@@ -171,9 +172,9 @@ internal fun HomeDueSoonSection(
                     .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                     .clip(RoundedCornerShape(999.dp))
                     .clickable(onClick = onViewAllPlan)
-                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                    .padding(horizontal = dimens.chipHorizontalPad, vertical = dimens.tightSpacing),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(2.dp)
+                horizontalArrangement = Arrangement.spacedBy((2f * dimens.scale).dp)
             ) {
                 Text(
                     text = "Plan",
@@ -184,21 +185,21 @@ internal fun HomeDueSoonSection(
                     imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
                     contentDescription = "Open Plan",
                     tint = colors.mutedForeground,
-                    modifier = Modifier.size(16.dp)
+                    modifier = Modifier.size(dimens.iconSm)
                 )
             }
         }
 
         if (totalDueSoon == 0) {
-            XCard(contentPadding = 10.dp) {
+            XCard(contentPadding = dimens.cardPadding) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    horizontalArrangement = Arrangement.spacedBy(dimens.sectionSpacing)
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(30.dp)
+                            .size((30f * dimens.scale).dp)
                             .clip(CircleShape)
                             .background(colors.successMuted),
                         contentAlignment = Alignment.Center
@@ -207,7 +208,7 @@ internal fun HomeDueSoonSection(
                             imageVector = Icons.Outlined.CheckCircleOutline,
                             contentDescription = null,
                             tint = colors.success,
-                            modifier = Modifier.size(16.dp)
+                            modifier = Modifier.size(dimens.iconSm)
                         )
                     }
                     Text(
@@ -221,10 +222,10 @@ internal fun HomeDueSoonSection(
                 }
             }
         } else {
-            XCard(contentPadding = 6.dp) {
+            XCard(contentPadding = (6f * dimens.scale).dp) {
                 Column(
                     modifier = Modifier.animateContentSize(animationSpec = tween(220)),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                    verticalArrangement = Arrangement.spacedBy(dimens.tightSpacing)
                 ) {
                     dueSoon.forEach { item ->
                         val itemKey = when (item) {
@@ -467,6 +468,7 @@ internal fun HomeBuyListSection(
     onToggleBuy: (BuyItemEntity) -> Unit
 ) {
     val colors = XTheme.colors
+    val dimens = XTheme.dimens
     val haptics = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val completingBuyIds = remember { mutableStateListOf<Long>() }
@@ -476,7 +478,7 @@ internal fun HomeBuyListSection(
         completingBuyIds.removeAll { it !in visibleIds }
     }
 
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy((6f * dimens.scale).dp)) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -484,12 +486,12 @@ internal fun HomeBuyListSection(
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(dimens.itemSpacing)
             ) {
                 Box(
                     modifier = Modifier
-                        .size(26.dp)
-                        .clip(RoundedCornerShape(8.dp))
+                        .size((26f * dimens.scale).dp)
+                        .clip(RoundedCornerShape(dimens.controlRadius))
                         .background(colors.primary.copy(alpha = 0.14f)),
                     contentAlignment = Alignment.Center
                 ) {
@@ -497,7 +499,7 @@ internal fun HomeBuyListSection(
                         imageVector = Icons.Outlined.ShoppingBag,
                         contentDescription = null,
                         tint = colors.primary,
-                        modifier = Modifier.size(15.dp)
+                        modifier = Modifier.size(dimens.iconSm)
                     )
                 }
                 Text(
@@ -511,29 +513,29 @@ internal fun HomeBuyListSection(
             }
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(2.dp)
+                horizontalArrangement = Arrangement.spacedBy((2f * dimens.scale).dp)
             ) {
                 Box(
                     modifier = Modifier
                         .size(48.dp)
-                        .clip(RoundedCornerShape(10.dp))
+                        .clip(RoundedCornerShape(dimens.chipRadius))
                         .clickable { onOpenAdd(AddSheetRequest(RuleParser.ManualTab.BUY)) }
                         .testTag("home_buy_quick_add"),
                     contentAlignment = Alignment.Center
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(34.dp)
-                            .clip(RoundedCornerShape(9.dp))
+                            .size(dimens.avatarSize)
+                            .clip(RoundedCornerShape(dimens.controlRadius))
                             .background(colors.secondary)
-                            .border(1.dp, colors.border, RoundedCornerShape(9.dp)),
+                            .border(1.dp, colors.border, RoundedCornerShape(dimens.controlRadius)),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = Icons.Outlined.Add,
                             contentDescription = "Add buy item",
                             tint = colors.foreground,
-                            modifier = Modifier.size(17.dp)
+                            modifier = Modifier.size(dimens.iconSm)
                         )
                     }
                 }
@@ -542,9 +544,9 @@ internal fun HomeBuyListSection(
                         .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                         .clip(RoundedCornerShape(999.dp))
                         .clickable(onClick = onViewAllBuy)
-                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                        .padding(horizontal = dimens.chipHorizontalPad, vertical = dimens.tightSpacing),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    horizontalArrangement = Arrangement.spacedBy((2f * dimens.scale).dp)
                 ) {
                     Text(
                         text = "See all",
@@ -555,7 +557,7 @@ internal fun HomeBuyListSection(
                         imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
                         contentDescription = "See all buy items",
                         tint = colors.mutedForeground,
-                        modifier = Modifier.size(16.dp)
+                        modifier = Modifier.size(dimens.iconSm)
                     )
                 }
             }

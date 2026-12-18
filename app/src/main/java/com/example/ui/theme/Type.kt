@@ -1,6 +1,7 @@
 package com.example.ui.theme
 
 import androidx.compose.material3.Typography
+import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
@@ -23,12 +24,13 @@ enum class AppFont(
 enum class AppFontSize(
     val label: String,
     val subtitle: String,
-    val scale: Float
+    val scale: Float,
+    val uiScale: Float
 ) {
-    XS("XS", "Compact & dense", 0.85f),
-    S("S", "Slightly smaller", 0.93f),
-    M("M", "Standard balanced", 1.0f),
-    L("L", "Larger & easier to read", 1.12f)
+    XS("XS", "Compact & dense", 0.85f, 0.84f),
+    S("S", "Slightly smaller", 0.93f, 0.92f),
+    M("M", "Standard balanced", 1.0f, 1.0f),
+    L("L", "Larger & easier to read", 1.12f, 1.14f)
 }
 
 private fun singleFileFontFamily(resId: Int): FontFamily = FontFamily(
@@ -57,6 +59,8 @@ val TabularNumberStyle = TextStyle(
     fontFeatureSettings = "tnum"
 )
 
+private val CompactPlatformStyle = PlatformTextStyle(includeFontPadding = false)
+
 fun typographyFor(appFont: AppFont, fontSize: AppFontSize = AppFontSize.M): Typography {
     val family = fontFamilyFor(appFont)
     val isMono = appFont == AppFont.CONSOLE
@@ -72,7 +76,8 @@ fun typographyFor(appFont: AppFont, fontSize: AppFontSize = AppFontSize.M): Typo
             fontSize = (28f * scale).sp,
             lineHeight = (34f * sizeScale).sp,
             letterSpacing = if (isMono) (-0.3).sp else (-0.6).sp,
-            fontFeatureSettings = "tnum"
+            fontFeatureSettings = "tnum",
+            platformStyle = CompactPlatformStyle
         ),
         headlineLarge = TextStyle(
             fontFamily = family,
@@ -80,63 +85,73 @@ fun typographyFor(appFont: AppFont, fontSize: AppFontSize = AppFontSize.M): Typo
             fontSize = (24f * scale).sp,
             lineHeight = (32f * sizeScale).sp,
             letterSpacing = tightTracking,
-            fontFeatureSettings = "tnum"
+            fontFeatureSettings = "tnum",
+            platformStyle = CompactPlatformStyle
         ),
         titleLarge = TextStyle(
             fontFamily = family,
             fontWeight = FontWeight.SemiBold,
             fontSize = (20f * scale).sp,
             lineHeight = (28f * sizeScale).sp,
-            letterSpacing = mediumTracking
+            letterSpacing = mediumTracking,
+            platformStyle = CompactPlatformStyle
         ),
         titleMedium = TextStyle(
             fontFamily = family,
             fontWeight = FontWeight.SemiBold,
             fontSize = (16f * scale).sp,
             lineHeight = (24f * sizeScale).sp,
-            letterSpacing = (-0.15).sp
+            letterSpacing = (-0.15).sp,
+            platformStyle = CompactPlatformStyle
         ),
         titleSmall = TextStyle(
             fontFamily = family,
             fontWeight = FontWeight.Medium,
             fontSize = (14f * scale).sp,
-            lineHeight = (20f * sizeScale).sp
+            lineHeight = (20f * sizeScale).sp,
+            platformStyle = CompactPlatformStyle
         ),
         bodyLarge = TextStyle(
             fontFamily = family,
             fontWeight = FontWeight.Normal,
             fontSize = (14f * scale).sp,
-            lineHeight = (20f * sizeScale).sp
+            lineHeight = (20f * sizeScale).sp,
+            platformStyle = CompactPlatformStyle
         ),
         bodyMedium = TextStyle(
             fontFamily = family,
             fontWeight = FontWeight.Normal,
             fontSize = (14f * scale).sp,
-            lineHeight = (20f * sizeScale).sp
+            lineHeight = (20f * sizeScale).sp,
+            platformStyle = CompactPlatformStyle
         ),
         bodySmall = TextStyle(
             fontFamily = family,
             fontWeight = FontWeight.Normal,
             fontSize = (12f * scale).sp,
-            lineHeight = (16f * sizeScale).sp
+            lineHeight = (16f * sizeScale).sp,
+            platformStyle = CompactPlatformStyle
         ),
         labelLarge = TextStyle(
             fontFamily = family,
             fontWeight = FontWeight.Medium,
             fontSize = (14f * scale).sp,
-            lineHeight = (20f * sizeScale).sp
+            lineHeight = (20f * sizeScale).sp,
+            platformStyle = CompactPlatformStyle
         ),
         labelMedium = TextStyle(
             fontFamily = family,
             fontWeight = FontWeight.Medium,
             fontSize = (12f * scale).sp,
-            lineHeight = (16f * sizeScale).sp
+            lineHeight = (16f * sizeScale).sp,
+            platformStyle = CompactPlatformStyle
         ),
         labelSmall = TextStyle(
             fontFamily = family,
             fontWeight = FontWeight.Medium,
             fontSize = (11f * scale).sp,
-            lineHeight = (14f * sizeScale).sp
+            lineHeight = (14f * sizeScale).sp,
+            platformStyle = CompactPlatformStyle
         )
     )
 }

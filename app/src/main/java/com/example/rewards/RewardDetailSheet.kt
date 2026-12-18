@@ -197,7 +197,7 @@ fun RedeemOfferSheet(
                         onValueChange = { codeText = it },
                         label = "Coupon code / credentials (optional)",
                         placeholder = "Paste voucher code, PIN, or OTT login note…",
-                        minHeight = 84.dp,
+                        minHeight = 60.dp,
                         modifier = Modifier.testTag("reward_redeem_code_input")
                     )
                     Row(

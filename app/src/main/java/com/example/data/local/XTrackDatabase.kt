@@ -29,9 +29,12 @@ import com.example.rewards.RewardRedemptionEntity
         RewardAccountEntity::class,
         RewardCardEntity::class,
         RewardOfferEntity::class,
-        RewardRedemptionEntity::class
+        RewardRedemptionEntity::class,
+        SmsRawEntity::class,
+        ParseTemplateEntity::class,
+        MerchantMemoryEntity::class
     ],
-    version = 6,
+    version = 7,
     exportSchema = false
 )
 abstract class XTrackDatabase : RoomDatabase() {
@@ -48,6 +51,9 @@ abstract class XTrackDatabase : RoomDatabase() {
     abstract fun budgetDao(): BudgetDao
     abstract fun inboxDao(): InboxDao
     abstract fun rewardDao(): RewardDao
+    abstract fun smsRawDao(): SmsRawDao
+    abstract fun parseTemplateDao(): ParseTemplateDao
+    abstract fun merchantMemoryDao(): MerchantMemoryDao
 
     companion object {
         const val DB_NAME = "xtrack.db"
@@ -144,6 +150,63 @@ abstract class XTrackDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE accounts ADD COLUMN last4 TEXT")
+                db.execSQL("ALTER TABLE transactions ADD COLUMN source TEXT NOT NULL DEFAULT 'Manual'")
+                db.execSQL("ALTER TABLE transactions ADD COLUMN smsId INTEGER")
+                db.execSQL("ALTER TABLE transactions ADD COLUMN upiRef TEXT")
+                db.execSQL("ALTER TABLE transactions ADD COLUMN confidence INTEGER NOT NULL DEFAULT 100")
+                db.execSQL("ALTER TABLE transactions ADD COLUMN autoSaved INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_transactions_upiRef` ON `transactions` (`upiRef`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_transactions_smsId` ON `transactions` (`smsId`)")
+
+                db.execSQL("ALTER TABLE inbox_items ADD COLUMN smsId INTEGER")
+                db.execSQL("ALTER TABLE inbox_items ADD COLUMN confidence INTEGER")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_inbox_items_smsId` ON `inbox_items` (`smsId`)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `sms_raw` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `sender` TEXT NOT NULL,
+                        `body` TEXT NOT NULL,
+                        `receivedAt` INTEGER NOT NULL,
+                        `processedStatus` TEXT NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_sms_raw_receivedAt` ON `sms_raw` (`receivedAt`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_sms_raw_processedStatus` ON `sms_raw` (`processedStatus`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_sms_raw_sender_receivedAt` ON `sms_raw` (`sender`, `receivedAt`)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `parse_templates` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `senderPattern` TEXT NOT NULL,
+                        `regex` TEXT NOT NULL,
+                        `fieldMap` TEXT NOT NULL,
+                        `createdBy` TEXT NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_parse_templates_senderPattern` ON `parse_templates` (`senderPattern`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_parse_templates_createdBy` ON `parse_templates` (`createdBy`)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `merchant_memory` (
+                        `merchantKey` TEXT PRIMARY KEY NOT NULL,
+                        `displayName` TEXT NOT NULL,
+                        `category` TEXT NOT NULL,
+                        `type` TEXT NOT NULL
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         @Volatile
         private var INSTANCE: XTrackDatabase? = null
 
@@ -155,7 +218,14 @@ abstract class XTrackDatabase : RoomDatabase() {
                     DB_NAME
                 )
                     .setJournalMode(JournalMode.WRITE_AHEAD_LOGGING)
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+                    .addMigrations(
+                        MIGRATION_1_2,
+                        MIGRATION_2_3,
+                        MIGRATION_3_4,
+                        MIGRATION_4_5,
+                        MIGRATION_5_6,
+                        MIGRATION_6_7
+                    )
                     .build()
                     .also { INSTANCE = it }
             }

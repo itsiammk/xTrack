@@ -50,6 +50,7 @@ fun XButton(
     content: @Composable RowScope.() -> Unit
 ) {
     val colors = XTheme.colors
+    val dimens = XTheme.dimens
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
 
@@ -90,11 +91,11 @@ fun XButton(
         label = "xbutton_scale"
     )
 
-    val shape = RoundedCornerShape(8.dp)
+    val shape = RoundedCornerShape(dimens.controlRadius)
     val contentPadding = when (size) {
-        XButtonSize.Sm -> PaddingValues(horizontal = 12.dp, vertical = 8.dp)
-        XButtonSize.Md -> PaddingValues(horizontal = 16.dp, vertical = 10.dp)
-        XButtonSize.Lg -> PaddingValues(horizontal = 20.dp, vertical = 12.dp)
+        XButtonSize.Sm -> PaddingValues(horizontal = dimens.buttonHorizontalPadSm, vertical = dimens.buttonVerticalPadSm)
+        XButtonSize.Md -> PaddingValues(horizontal = dimens.buttonHorizontalPadMd, vertical = dimens.buttonVerticalPadMd)
+        XButtonSize.Lg -> PaddingValues(horizontal = dimens.buttonHorizontalPadLg, vertical = dimens.buttonVerticalPadLg)
         XButtonSize.Icon -> PaddingValues(0.dp)
     }
 
@@ -102,7 +103,7 @@ fun XButton(
         XButtonSize.Icon -> Modifier.size(48.dp)
         XButtonSize.Sm -> Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
         XButtonSize.Md -> Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-        XButtonSize.Lg -> Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 52.dp)
+        XButtonSize.Lg -> Modifier.defaultMinSize(minWidth = 48.dp, minHeight = (52f * dimens.scale).coerceAtLeast(48f).dp)
     }
 
     Box(
@@ -129,7 +130,7 @@ fun XButton(
         CompositionLocalProvider(LocalContentColor provides fg) {
             ProvideTextStyle(MaterialTheme.typography.labelLarge) {
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy((6f * dimens.scale).dp),
                     verticalAlignment = Alignment.CenterVertically,
                     content = content
                 )

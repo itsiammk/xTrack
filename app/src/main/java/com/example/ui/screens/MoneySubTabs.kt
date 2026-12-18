@@ -60,11 +60,15 @@ import com.example.data.local.CategoryEntity
 import com.example.data.local.CategoryKind
 import com.example.data.local.ExpenseItemEntity
 import com.example.data.local.TransactionEntity
+import com.example.data.local.TransactionSource
 import com.example.data.local.TransactionType
 import com.example.domain.util.CreditCardCycleUtils
 import com.example.domain.util.DateUtils
+import com.example.domain.util.LedgerCalculator
 import com.example.domain.util.MoneyUtils
 import com.example.ui.AddSheetRequest
+import com.example.ui.components.AmountDirection
+import com.example.ui.components.AmountDirectionText
 import com.example.ui.components.CategoryIcons
 import com.example.ui.components.XBadge
 import com.example.ui.components.XBadgeVariant
@@ -92,6 +96,8 @@ internal fun LazyListScope.moneyTransactionsTab(
     onClearFilterAccount: () -> Unit,
     filterDay: Long?,
     onClearFilterDay: () -> Unit,
+    filterSource: String? = null,
+    onClearFilterSource: () -> Unit = {},
     filterMinRupees: String,
     filterMaxRupees: String,
     onClearAmountFilter: () -> Unit,
@@ -141,12 +147,18 @@ internal fun LazyListScope.moneyTransactionsTab(
             }
 
             val hasFilters = filterType != null || filterCategoryId != null || filterAccountId != null ||
-                filterDay != null || filterMinRupees.isNotBlank() || filterMaxRupees.isNotBlank()
+                filterDay != null || filterSource != null || filterMinRupees.isNotBlank() || filterMaxRupees.isNotBlank()
             if (hasFilters) {
                 Row(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
+                    filterSource?.let { s ->
+                        DismissibleFilterBadge(
+                            if (s == TransactionSource.SMS) "Source: Auto (SMS)" else "Source: Manual",
+                            onClearFilterSource
+                        )
+                    }
                     filterType?.let { t ->
                         DismissibleFilterBadge("Type: ${t.lowercase()}", onClearFilterType)
                     }
@@ -182,14 +194,9 @@ internal fun LazyListScope.moneyTransactionsTab(
         }
     } else {
         groupedTx.forEach { (day, dayList) ->
-            var dayNetExpense = 0L
-            var dayNetIncome = 0L
-            dayList.forEach { tx ->
-                when (tx.type) {
-                    TransactionType.EXPENSE -> dayNetExpense += tx.amountPaise
-                    TransactionType.INCOME -> dayNetIncome += tx.amountPaise
-                }
-            }
+            val daySummaryTotals = LedgerCalculator.summarizeTransactionsForDay(dayList, day)
+            val dayNetExpense = daySummaryTotals.spentPaise
+            val dayNetIncome = daySummaryTotals.receivedPaise
             item(key = "hdr_$day", contentType = "tx_day_header") {
                 val colors = XTheme.colors
                 Row(
@@ -202,17 +209,28 @@ internal fun LazyListScope.moneyTransactionsTab(
                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                         color = colors.mutedForeground
                     )
-                    val daySummary = when {
-                        dayNetExpense > 0L -> MoneyUtils.formatExpense(dayNetExpense)
-                        dayNetIncome > 0L -> MoneyUtils.formatIncome(dayNetIncome)
-                        else -> ""
-                    }
-                    if (daySummary.isNotBlank()) {
-                        Text(
-                            text = daySummary,
-                            style = MaterialTheme.typography.labelMedium.merge(TabularNumberStyle),
-                            color = if (dayNetExpense == 0L && dayNetIncome > 0L) colors.success else colors.mutedForeground
-                        )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (dayNetIncome > 0L) {
+                            AmountDirectionText(
+                                amountPaise = dayNetIncome,
+                                direction = AmountDirection.RECEIVED,
+                                style = MaterialTheme.typography.labelMedium,
+                                iconSize = 13.dp,
+                                showZeroNeutral = false
+                            )
+                        }
+                        if (dayNetExpense > 0L) {
+                            AmountDirectionText(
+                                amountPaise = dayNetExpense,
+                                direction = AmountDirection.SPENT,
+                                style = MaterialTheme.typography.labelMedium,
+                                iconSize = 13.dp,
+                                showZeroNeutral = false
+                            )
+                        }
                     }
                 }
             }
@@ -232,15 +250,6 @@ internal fun LazyListScope.moneyTransactionsTab(
                 val caption = when (tx.type) {
                     TransactionType.TRANSFER -> tx.note?.ifBlank { "Transfer" } ?: "Transfer"
                     else -> listOfNotNull(cat?.name, acc?.name).joinToString(" · ")
-                }
-                val amountDisplay = when (tx.type) {
-                    TransactionType.EXPENSE -> MoneyUtils.formatExpense(tx.amountPaise)
-                    TransactionType.INCOME -> MoneyUtils.formatIncome(tx.amountPaise)
-                    else -> MoneyUtils.formatInr(tx.amountPaise)
-                }
-                val amountColor = when (tx.type) {
-                    TransactionType.INCOME -> colors.success
-                    else -> colors.foreground
                 }
                 val isFirst = idx == 0
                 val isLast = idx == dayList.lastIndex
@@ -328,18 +337,19 @@ internal fun LazyListScope.moneyTransactionsTab(
                             )
                     ) {
                         if (idx > 0) XSeparator()
+                        val dimens = XTheme.dimens
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .defaultMinSize(minHeight = 56.dp)
+                                .defaultMinSize(minHeight = (52f * dimens.scale).coerceAtLeast(48f).dp)
                                 .clickable { onSelectTransaction(tx) }
-                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                                .padding(horizontal = dimens.cardPaddingLg, vertical = dimens.cardPadding),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            horizontalArrangement = Arrangement.spacedBy(dimens.cardPadding)
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(38.dp)
+                                    .size(dimens.avatarSize)
                                     .clip(CircleShape)
                                     .background(colors.muted),
                                 contentAlignment = Alignment.Center
@@ -349,7 +359,7 @@ internal fun LazyListScope.moneyTransactionsTab(
                                     else CategoryIcons.iconFor(cat?.icon),
                                     contentDescription = null,
                                     tint = colors.foreground,
-                                    modifier = Modifier.size(18.dp)
+                                    modifier = Modifier.size(dimens.iconMd)
                                 )
                             }
                             Column(modifier = Modifier.weight(1f)) {
@@ -364,6 +374,9 @@ internal fun LazyListScope.moneyTransactionsTab(
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
+                                    if (tx.autoSaved || tx.source == TransactionSource.SMS) {
+                                        XBadge("Auto", variant = XBadgeVariant.Secondary)
+                                    }
                                     if (tx.dateEpochDay > today) {
                                         XBadge("Future", variant = XBadgeVariant.Outline)
                                     }
@@ -376,11 +389,27 @@ internal fun LazyListScope.moneyTransactionsTab(
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
-                            Text(
-                                text = amountDisplay,
-                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold).merge(TabularNumberStyle),
-                                color = amountColor
-                            )
+                            when (tx.type) {
+                                TransactionType.EXPENSE -> AmountDirectionText(
+                                    amountPaise = tx.amountPaise,
+                                    direction = AmountDirection.SPENT,
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    iconSize = 14.dp,
+                                    showZeroNeutral = false
+                                )
+                                TransactionType.INCOME -> AmountDirectionText(
+                                    amountPaise = tx.amountPaise,
+                                    direction = AmountDirection.RECEIVED,
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    iconSize = 14.dp,
+                                    showZeroNeutral = false
+                                )
+                                else -> Text(
+                                    text = MoneyUtils.formatInr(tx.amountPaise),
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold).merge(TabularNumberStyle),
+                                    color = colors.foreground
+                                )
+                            }
                         }
                     }
                 }
@@ -414,17 +443,18 @@ internal fun LazyListScope.moneyCategoriesTab(
             ratio >= 0.8f -> colors.warning
             else -> colors.success
         }
-        XCard(contentPadding = 14.dp) {
+        val dimens = XTheme.dimens
+        XCard(contentPadding = dimens.cardPaddingLg) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.spacedBy(dimens.sectionSpacing)
             ) {
                 Box(
-                    modifier = Modifier.size(36.dp).clip(CircleShape).background(colors.muted),
+                    modifier = Modifier.size(dimens.avatarSize).clip(CircleShape).background(colors.muted),
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(CategoryIcons.iconFor(cat.icon), contentDescription = null, tint = colors.foreground, modifier = Modifier.size(18.dp))
+                    Icon(CategoryIcons.iconFor(cat.icon), contentDescription = null, tint = colors.foreground, modifier = Modifier.size(dimens.iconMd))
                 }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(cat.name, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium), color = colors.foreground)
@@ -470,20 +500,21 @@ internal fun LazyListScope.moneyAccountsTab(
         } else {
             MoneyUtils.formatInr(bal)
         }
+        val dimens = XTheme.dimens
         XCard(
             onClick = { onSelectAccountFilter(acc.id) },
-            contentPadding = 14.dp
+            contentPadding = dimens.cardPaddingLg
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.spacedBy(dimens.sectionSpacing)
             ) {
                 Box(
-                    modifier = Modifier.size(38.dp).clip(CircleShape).background(colors.muted),
+                    modifier = Modifier.size(dimens.avatarSize).clip(CircleShape).background(colors.muted),
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(CategoryIcons.iconFor(acc.type.lowercase()), contentDescription = null, tint = colors.foreground, modifier = Modifier.size(18.dp))
+                    Icon(CategoryIcons.iconFor(acc.type.lowercase()), contentDescription = null, tint = colors.foreground, modifier = Modifier.size(dimens.iconMd))
                 }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(

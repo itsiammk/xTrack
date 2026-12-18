@@ -623,7 +623,7 @@ fun AddEditRewardOfferSheet(
                 onValueChange = { notes = it },
                 label = "Notes (optional)",
                 placeholder = "e.g. Claim via HDFC SmartBuy portal",
-                minHeight = 68.dp
+                minHeight = 52.dp
             )
 
             if (editing != null) {

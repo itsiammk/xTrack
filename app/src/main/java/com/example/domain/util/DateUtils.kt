@@ -64,6 +64,8 @@ object DateUtils {
         )
     }
 
+    fun epochDayToStartMillis(epochDay: Long): Long = toLocalTriggerMillis(epochDay, "00:00")
+
     fun hourOfDayMillis(millis: Long = System.currentTimeMillis()): Int {
         val cal = Calendar.getInstance(appTimeZone()).apply { timeInMillis = millis }
         return cal.get(Calendar.HOUR_OF_DAY)

@@ -17,7 +17,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.ChevronLeft
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Download
@@ -47,9 +46,11 @@ import com.example.data.local.LedgerKind
 import com.example.data.local.TransactionEntity
 import com.example.data.local.TransactionType
 import com.example.domain.util.DateUtils
+import com.example.domain.util.LedgerCalculator
 import com.example.domain.util.MoneyUtils
 import com.example.ui.AddSheetRequest
 import com.example.ui.XTrackUiState
+import com.example.ui.components.AmountDirection
 import com.example.ui.components.CategoryDonutChart
 import com.example.ui.components.CategorySlice
 import com.example.ui.components.DailyBarsChart
@@ -75,7 +76,6 @@ enum class MoneyRange(val label: String) {
 fun MoneyScreen(
     state: XTrackUiState,
     onOpenExport: () -> Unit,
-    onOpenAskAi: () -> Unit = {},
     onRefreshMonthlyBrief: () -> Unit = {},
     onOpenAdd: (AddSheetRequest) -> Unit,
     onDeleteTransaction: (Long) -> Unit,
@@ -83,7 +83,8 @@ fun MoneyScreen(
     onSetBudget: (Long, Long) -> Unit,
     onSaveAccount: (AccountEntity) -> Unit,
     onClearExternalAccountFilter: () -> Unit,
-    onClearMoneyNavRequest: () -> Unit = {}
+    onClearMoneyNavRequest: () -> Unit = {},
+    onViewSourceSms: (Long) -> Unit = {}
 ) {
     val colors = XTheme.colors
     val today = state.todayEpochDay
@@ -98,6 +99,7 @@ fun MoneyScreen(
     // Filters
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var filterType by remember { mutableStateOf<String?>(null) }
+    var filterSource by remember { mutableStateOf<String?>(null) }
     var filterCategoryId by remember { mutableStateOf<Long?>(null) }
     var filterAccountId by remember { mutableStateOf<Long?>(null) }
     var filterDay by remember { mutableStateOf<Long?>(null) }
@@ -143,6 +145,7 @@ fun MoneyScreen(
             lastResetImportGen = state.importGeneration
             searchQuery = ""
             filterType = null
+            filterSource = null
             filterCategoryId = null
             filterAccountId = null
             filterDay = null
@@ -213,8 +216,11 @@ fun MoneyScreen(
         state.ledgerEntries.filter { it.dateEpochDay in startDay..endDay }
     }
 
-    val spentTotal = remember(periodTx) { periodTx.filter { it.type == TransactionType.EXPENSE }.sumOf { it.amountPaise } }
-    val receivedTotal = remember(periodTx) { periodTx.filter { it.type == TransactionType.INCOME }.sumOf { it.amountPaise } }
+    val periodSummary = remember(state.transactions, startDay, endDay) {
+        LedgerCalculator.summarizeTransactionsForRange(state.transactions, startDay, endDay)
+    }
+    val spentTotal = periodSummary.spentPaise
+    val receivedTotal = periodSummary.receivedPaise
     val lentTotal = remember(periodLedger) { periodLedger.filter { it.kind == LedgerKind.LEND }.sumOf { it.amountPaise } }
     val borrowedTotal = remember(periodLedger) { periodLedger.filter { it.kind == LedgerKind.BORROW }.sumOf { it.amountPaise } }
     val netTotal = receivedTotal - spentTotal
@@ -270,13 +276,14 @@ fun MoneyScreen(
     }
 
     val filteredTx = remember(
-        periodTx, searchQuery, filterType, filterCategoryId, filterAccountId,
+        periodTx, searchQuery, filterType, filterSource, filterCategoryId, filterAccountId,
         filterDay, filterMinRupees, filterMaxRupees, categoriesById, accountsById
     ) {
         val q = searchQuery.trim().lowercase()
         val minP = MoneyUtils.parseHinglishAmountToPaise(filterMinRupees)
         val maxP = MoneyUtils.parseHinglishAmountToPaise(filterMaxRupees)
         periodTx.filter { tx ->
+            if (filterSource != null && tx.source != filterSource) return@filter false
             if (filterType != null && tx.type != filterType) return@filter false
             if (filterCategoryId != null && tx.categoryId != filterCategoryId) return@filter false
             if (filterAccountId != null && tx.accountId != filterAccountId && tx.toAccountId != filterAccountId) return@filter false
@@ -299,6 +306,7 @@ fun MoneyScreen(
         filteredTx.groupBy { it.dateEpochDay }.entries.sortedByDescending { it.key }
     }
 
+    val dimens = XTheme.dimens
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val isWide = maxWidth >= 700.dp
 
@@ -307,8 +315,13 @@ fun MoneyScreen(
                 .widthIn(max = 960.dp)
                 .align(Alignment.TopCenter)
                 .fillMaxSize(),
-            contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 72.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            contentPadding = PaddingValues(
+                start = dimens.screenHorizontalPad,
+                end = dimens.screenHorizontalPad,
+                top = dimens.screenTopPad,
+                bottom = dimens.screenBottomPad
+            ),
+            verticalArrangement = Arrangement.spacedBy(dimens.sectionSpacing)
         ) {
             // Top header
             item {
@@ -318,28 +331,14 @@ fun MoneyScreen(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text("Money", style = MaterialTheme.typography.titleLarge, color = colors.foreground)
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    XButton(
+                        onClick = onOpenExport,
+                        variant = XButtonVariant.Outline,
+                        size = XButtonSize.Sm,
+                        modifier = Modifier.testTag("money_export_button")
                     ) {
-                        XButton(
-                            onClick = onOpenAskAi,
-                            variant = XButtonVariant.Outline,
-                            size = XButtonSize.Sm,
-                            modifier = Modifier.testTag("money_ask_ai_button")
-                        ) {
-                            Icon(Icons.Outlined.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Text("Ask AI")
-                        }
-                        XButton(
-                            onClick = onOpenExport,
-                            variant = XButtonVariant.Outline,
-                            size = XButtonSize.Sm,
-                            modifier = Modifier.testTag("money_export_button")
-                        ) {
-                            Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Text("Export")
-                        }
+                        Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Text("Export")
                     }
                 }
             }
@@ -350,7 +349,8 @@ fun MoneyScreen(
                     XSegmentedControl(
                         options = MoneyRange.entries.map { it.label },
                         selectedIndex = rangeIndex,
-                        onSelect = { rangeIndex = it; filterDay = null }
+                        onSelect = { rangeIndex = it; filterDay = null },
+                        modifier = Modifier.fillMaxWidth()
                     )
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -394,14 +394,18 @@ fun MoneyScreen(
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 SummaryStatCard(
                                     label = "Spent",
-                                    value = if (spentTotal > 0L) MoneyUtils.formatExpense(spentTotal) else "₹0",
+                                    value = MoneyUtils.formatExpense(spentTotal),
                                     valueColor = colors.foreground,
+                                    direction = AmountDirection.SPENT,
+                                    amountPaise = spentTotal,
                                     modifier = Modifier.weight(1f)
                                 )
                                 SummaryStatCard(
                                     label = "Received",
-                                    value = if (receivedTotal > 0L) MoneyUtils.formatIncome(receivedTotal) else "₹0",
+                                    value = MoneyUtils.formatIncome(receivedTotal),
                                     valueColor = if (receivedTotal > 0L) colors.success else colors.foreground,
+                                    direction = AmountDirection.RECEIVED,
+                                    amountPaise = receivedTotal,
                                     modifier = Modifier.weight(1f)
                                 )
                             }
@@ -430,12 +434,19 @@ fun MoneyScreen(
                                         Text(
                                             text = MoneyUtils.formatInr(netTotal, showPlus = netTotal > 0L),
                                             style = MaterialTheme.typography.titleMedium.merge(TabularNumberStyle),
-                                            color = if (netTotal > 0L) colors.success else colors.foreground
+                                            color = when {
+                                                netTotal > 0L -> colors.success
+                                                netTotal < 0L -> colors.destructive
+                                                else -> colors.foreground
+                                            }
                                         )
                                     }
                                     if (dailyPoints.size >= 2) {
                                         Box(modifier = Modifier.weight(1f).padding(start = 24.dp)) {
-                                            TrendSparkline(values = dailyPoints.map { it.amountPaise })
+                                            TrendSparkline(
+                                                values = dailyPoints.map { it.amountPaise },
+                                                lineColor = if (colors.isFlatTheme) colors.destructive else colors.foreground
+                                            )
                                         }
                                     }
                                 }
@@ -457,14 +468,18 @@ fun MoneyScreen(
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             SummaryStatCard(
                                 label = "Spent",
-                                value = if (spentTotal > 0L) MoneyUtils.formatExpense(spentTotal) else "₹0",
+                                value = MoneyUtils.formatExpense(spentTotal),
                                 valueColor = colors.foreground,
+                                direction = AmountDirection.SPENT,
+                                amountPaise = spentTotal,
                                 modifier = Modifier.weight(1f)
                             )
                             SummaryStatCard(
                                 label = "Received",
-                                value = if (receivedTotal > 0L) MoneyUtils.formatIncome(receivedTotal) else "₹0",
+                                value = MoneyUtils.formatIncome(receivedTotal),
                                 valueColor = if (receivedTotal > 0L) colors.success else colors.foreground,
+                                direction = AmountDirection.RECEIVED,
+                                amountPaise = receivedTotal,
                                 modifier = Modifier.weight(1f)
                             )
                         }
@@ -488,19 +503,26 @@ fun MoneyScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                Column {
-                                    Text("Net (Received − Spent)", style = MaterialTheme.typography.bodySmall, color = colors.mutedForeground)
-                                    Text(
-                                        text = MoneyUtils.formatInr(netTotal, showPlus = netTotal > 0L),
-                                        style = MaterialTheme.typography.titleMedium.merge(TabularNumberStyle),
-                                        color = if (netTotal > 0L) colors.success else colors.foreground
-                                    )
-                                }
-                                if (dailyPoints.size >= 2) {
-                                    Box(modifier = Modifier.weight(1f).padding(start = 24.dp)) {
-                                        TrendSparkline(values = dailyPoints.map { it.amountPaise })
+                                    Column {
+                                        Text("Net (Received − Spent)", style = MaterialTheme.typography.bodySmall, color = colors.mutedForeground)
+                                        Text(
+                                            text = MoneyUtils.formatInr(netTotal, showPlus = netTotal > 0L),
+                                            style = MaterialTheme.typography.titleMedium.merge(TabularNumberStyle),
+                                            color = when {
+                                                netTotal > 0L -> colors.success
+                                                netTotal < 0L -> colors.destructive
+                                                else -> colors.foreground
+                                            }
+                                        )
                                     }
-                                }
+                                    if (dailyPoints.size >= 2) {
+                                        Box(modifier = Modifier.weight(1f).padding(start = 24.dp)) {
+                                            TrendSparkline(
+                                                values = dailyPoints.map { it.amountPaise },
+                                                lineColor = if (colors.isFlatTheme) colors.destructive else colors.foreground
+                                            )
+                                        }
+                                    }
                             }
                         }
                     }
@@ -517,8 +539,8 @@ fun MoneyScreen(
 
             // Chart card
             item {
-                XCard(contentPadding = 14.dp) {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                XCard(contentPadding = dimens.cardPaddingLg) {
+                    Column(verticalArrangement = Arrangement.spacedBy(dimens.sectionSpacing)) {
                         Text(
                             text = "Breakdown",
                             style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
@@ -531,7 +553,7 @@ fun MoneyScreen(
                             modifier = Modifier.fillMaxWidth()
                         )
                     }
-                    Spacer(Modifier.height(12.dp))
+                    Spacer(Modifier.height(dimens.cardPadding))
                     when (chartMode) {
                         0 -> CategoryDonutChart(
                             slices = categorySlices,
@@ -554,12 +576,13 @@ fun MoneyScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(if (colors.isGlass) Color(0xD9081428) else colors.background)
-                        .padding(vertical = 4.dp)
+                        .padding(vertical = (2f * dimens.scale).dp)
                 ) {
                     XSegmentedControl(
                         options = listOf("Transactions", "Categories", "Accounts"),
                         selectedIndex = subTab,
-                        onSelect = { subTab = it }
+                        onSelect = { subTab = it },
+                        modifier = Modifier.fillMaxWidth()
                     )
                 }
             }
@@ -577,6 +600,8 @@ fun MoneyScreen(
                     onClearFilterAccount = { filterAccountId = null },
                     filterDay = filterDay,
                     onClearFilterDay = { filterDay = null },
+                    filterSource = filterSource,
+                    onClearFilterSource = { filterSource = null },
                     filterMinRupees = filterMinRupees,
                     filterMaxRupees = filterMaxRupees,
                     onClearAmountFilter = { filterMinRupees = ""; filterMaxRupees = "" },
@@ -637,6 +662,8 @@ fun MoneyScreen(
         onDismissFilterSheet = { showFilterSheet = false },
         filterType = filterType,
         onFilterTypeChange = { filterType = it },
+        filterSource = filterSource,
+        onFilterSourceChange = { filterSource = it },
         filterAccountId = filterAccountId,
         onFilterAccountIdChange = { filterAccountId = it },
         filterMinRupees = filterMinRupees,
@@ -645,6 +672,7 @@ fun MoneyScreen(
         onFilterMaxRupeesChange = { filterMaxRupees = it },
         onResetAllFilters = {
             filterType = null
+            filterSource = null
             filterCategoryId = null
             filterAccountId = null
             filterDay = null
@@ -670,6 +698,7 @@ fun MoneyScreen(
         onDeleteTransaction = onDeleteTransaction,
         onDuplicateTransaction = onDuplicateTransaction,
         onSetBudget = onSetBudget,
-        onSaveAccount = onSaveAccount
+        onSaveAccount = onSaveAccount,
+        onViewSourceSms = onViewSourceSms
     )
 }

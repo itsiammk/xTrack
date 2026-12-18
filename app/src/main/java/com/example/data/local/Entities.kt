@@ -75,6 +75,47 @@ object ParseErrorCode {
     const val UNKNOWN = "UNKNOWN"
 }
 
+object TransactionSource {
+    const val MANUAL = "Manual"
+    const val SMS = "SMS"
+}
+
+object SmsProcessStatus {
+    const val PENDING = "PENDING"
+    const val AUTO_SAVED = "AUTO_SAVED"
+    const val CONFIRMED = "CONFIRMED"
+    const val NEEDS_REVIEW = "NEEDS_REVIEW"
+    const val IGNORED = "IGNORED"
+    const val MERGED_DUPLICATE = "MERGED_DUPLICATE"
+    const val REFUND_NETTED = "REFUND_NETTED"
+    const val UNDONE = "UNDONE"
+    const val FAILED = "FAILED"
+}
+
+object TemplateCreator {
+    const val STARTER = "STARTER"
+    const val GEMINI = "GEMINI"
+    const val USER = "USER"
+}
+
+object MerchantMemoryType {
+    const val EXPENSE = "EXPENSE"
+    const val INCOME = "INCOME"
+    const val LEDGER_LEND = "LEDGER_LEND"
+    const val LEDGER_BORROW = "LEDGER_BORROW"
+    const val TRANSFER = "TRANSFER"
+}
+
+object SmsPaymentMode {
+    const val UPI = "UPI"
+    const val CARD = "CARD"
+    const val NEFT = "NEFT"
+    const val IMPS = "IMPS"
+    const val ATM = "ATM"
+    const val BANK = "BANK"
+    const val OTHER = "OTHER"
+}
+
 @Entity(tableName = "accounts")
 data class AccountEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
@@ -84,7 +125,8 @@ data class AccountEntity(
     val archived: Boolean = false,
     val creditLimitPaise: Long? = null,
     val statementDay: Int? = null, // 1..31
-    val dueDay: Int? = null // 1..31
+    val dueDay: Int? = null, // 1..31
+    val last4: String? = null // optional 4-digit card/account suffix for SMS auto-mapping
 )
 
 @Entity(tableName = "categories")
@@ -105,7 +147,9 @@ data class CategoryEntity(
         Index(value = ["accountId"]),
         Index(value = ["personId"]),
         Index(value = ["createdAt"]),
-        Index(value = ["accountId", "amountPaise", "createdAt"])
+        Index(value = ["accountId", "amountPaise", "createdAt"]),
+        Index(value = ["upiRef"]),
+        Index(value = ["smsId"])
     ]
 )
 data class TransactionEntity(
@@ -120,7 +164,12 @@ data class TransactionEntity(
     val note: String? = null,
     val dateEpochDay: Long,
     val createdAt: Long = System.currentTimeMillis(),
-    val sourceInboxId: Long? = null
+    val sourceInboxId: Long? = null,
+    val source: String = TransactionSource.MANUAL, // Manual | SMS
+    val smsId: Long? = null,
+    val upiRef: String? = null,
+    val confidence: Int = 100, // 0..100
+    val autoSaved: Boolean = false
 )
 
 @Entity(
@@ -235,7 +284,8 @@ data class BudgetEntity(
     tableName = "inbox_items",
     indices = [
         Index(value = ["status"]),
-        Index(value = ["status", "updatedAt"])
+        Index(value = ["status", "updatedAt"]),
+        Index(value = ["smsId"])
     ]
 )
 data class InboxItemEntity(
@@ -247,5 +297,43 @@ data class InboxItemEntity(
     val parsedJson: String? = null,
     val attempts: Int = 0,
     val createdAt: Long = System.currentTimeMillis(),
-    val updatedAt: Long = System.currentTimeMillis()
+    val updatedAt: Long = System.currentTimeMillis(),
+    val smsId: Long? = null,
+    val confidence: Int? = null
+)
+
+@Entity(
+    tableName = "sms_raw",
+    indices = [
+        Index(value = ["receivedAt"]),
+        Index(value = ["processedStatus"]),
+        Index(value = ["sender", "receivedAt"])
+    ]
+)
+data class SmsRawEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val sender: String,
+    val body: String,
+    val receivedAt: Long,
+    val processedStatus: String = SmsProcessStatus.PENDING
+)
+
+@Entity(
+    tableName = "parse_templates",
+    indices = [Index(value = ["senderPattern"]), Index(value = ["createdBy"])]
+)
+data class ParseTemplateEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val senderPattern: String,
+    val regex: String,
+    val fieldMap: String, // JSON map of capture group indices -> field names + fixed metadata
+    val createdBy: String = TemplateCreator.STARTER // STARTER | GEMINI | USER
+)
+
+@Entity(tableName = "merchant_memory")
+data class MerchantMemoryEntity(
+    @PrimaryKey val merchantKey: String,
+    val displayName: String,
+    val category: String,
+    val type: String = MerchantMemoryType.EXPENSE // EXPENSE | INCOME | LEDGER_LEND | LEDGER_BORROW | TRANSFER
 )

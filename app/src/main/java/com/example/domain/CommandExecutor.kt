@@ -18,11 +18,15 @@ import com.example.data.local.RecurringFrequency
 import com.example.data.local.RecurringRuleEntity
 import com.example.data.local.ReminderEntity
 import com.example.data.local.ReminderRepeat
+import com.example.data.local.SmsProcessStatus
 import com.example.data.local.TodoEntity
 import com.example.data.local.TransactionEntity
+import com.example.data.local.TransactionSource
 import com.example.data.local.TransactionType
 import com.example.data.local.XTrackDatabase
 import com.example.data.prefs.PreferencesRepository
+import com.example.domain.sms.MerchantMemoryManager
+import com.example.domain.sms.SmsInboxMetaCodec
 import com.example.domain.util.DateUtils
 import com.example.domain.util.MoneyUtils
 import com.example.rewards.RewardCycleCalculator
@@ -373,6 +377,10 @@ class CommandExecutor(
             if (inboxItemId != null) {
                 previousInbox = db.inboxDao().getById(inboxItemId)
             }
+            val smsMeta = SmsInboxMetaCodec.extractFromCommandJson(previousInbox?.parsedJson)
+            val smsIdForBatch = previousInbox?.smsId ?: smsMeta?.smsId
+            val smsConfidence = previousInbox?.confidence ?: smsMeta?.confidence ?: 100
+            val memoryManager = MerchantMemoryManager(db)
 
             suspend fun resolveOrCreateCategory(name: String?, id: Long?, kind: String): Long? {
                 if (id != null && existingCategories.any { it.id == id }) return id
@@ -423,7 +431,11 @@ class CommandExecutor(
                             payee = cmd.payee?.takeIf { it.isNotBlank() },
                             note = cmd.note?.takeIf { it.isNotBlank() },
                             dateEpochDay = day,
-                            sourceInboxId = inboxItemId
+                            sourceInboxId = inboxItemId,
+                            source = if (smsIdForBatch != null) TransactionSource.SMS else TransactionSource.MANUAL,
+                            smsId = smsIdForBatch,
+                            upiRef = smsMeta?.upiRef,
+                            confidence = smsConfidence
                         )
                         val txId = db.transactionDao().insert(tx)
                         val validItems = cmd.items.filter { it.name.isNotBlank() && (it.amountPaise ?: 0L) > 0L }
@@ -438,6 +450,11 @@ class CommandExecutor(
                                     ExpenseItemEntity(transactionId = txId, name = label, amountPaise = li.amountPaise!!)
                                 }
                             )
+                        }
+                        if (smsIdForBatch != null && !cmd.payee.isNullOrBlank() && catId != null) {
+                            existingCategories.firstOrNull { it.id == catId }?.let { cat ->
+                                memoryManager.rememberCategory(cmd.payee, cat.name, TransactionType.EXPENSE)
+                            }
                         }
                         createdTxIds.add(txId)
                         if (catId != null) touchedExpenseCatIds.add(catId)
@@ -460,9 +477,18 @@ class CommandExecutor(
                                 payee = cmd.payee?.takeIf { it.isNotBlank() },
                                 note = cmd.note?.takeIf { it.isNotBlank() },
                                 dateEpochDay = day,
-                                sourceInboxId = inboxItemId
+                                sourceInboxId = inboxItemId,
+                                source = if (smsIdForBatch != null) TransactionSource.SMS else TransactionSource.MANUAL,
+                                smsId = smsIdForBatch,
+                                upiRef = smsMeta?.upiRef,
+                                confidence = smsConfidence
                             )
                         )
+                        if (smsIdForBatch != null && !cmd.payee.isNullOrBlank() && catId != null) {
+                            existingCategories.firstOrNull { it.id == catId }?.let { cat ->
+                                memoryManager.rememberCategory(cmd.payee, cat.name, TransactionType.INCOME)
+                            }
+                        }
                         createdTxIds.add(txId)
                         lastUsedAccountId = accId
                         savedCount++
@@ -482,7 +508,11 @@ class CommandExecutor(
                                 toAccountId = toId,
                                 note = cmd.note?.takeIf { it.isNotBlank() },
                                 dateEpochDay = day,
-                                sourceInboxId = inboxItemId
+                                sourceInboxId = inboxItemId,
+                                source = if (smsIdForBatch != null) TransactionSource.SMS else TransactionSource.MANUAL,
+                                smsId = smsIdForBatch,
+                                upiRef = smsMeta?.upiRef,
+                                confidence = smsConfidence
                             )
                         )
                         createdTxIds.add(txId)
@@ -635,6 +665,9 @@ class CommandExecutor(
                         updatedAt = System.currentTimeMillis()
                     )
                 )
+                previousInbox!!.smsId?.let { sId ->
+                    db.smsRawDao().updateStatus(sId, SmsProcessStatus.CONFIRMED)
+                }
             }
         }
 

@@ -145,14 +145,20 @@ fun PlanScreen(
         onTabChanged(selectedTab)
     }
 
+    val dimens = XTheme.dimens
     BoxWithConstraints(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         LazyColumn(
             state = listState,
             modifier = Modifier
                 .fillMaxSize()
-                .widthIn(max = 840.dp),
-            contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 72.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+                .widthIn(max = dimens.maxContentWidth),
+            contentPadding = PaddingValues(
+                start = dimens.screenHorizontalPad,
+                end = dimens.screenHorizontalPad,
+                top = dimens.screenTopPad,
+                bottom = dimens.screenBottomPad
+            ),
+            verticalArrangement = Arrangement.spacedBy(dimens.sectionSpacing)
         ) {
         item(key = "plan_header") {
             Row(
@@ -230,7 +236,7 @@ fun PlanScreen(
                 ),
                 selectedIndex = selectedTab,
                 onSelect = { selectedTab = it; doneExpanded = false },
-                scrollable = true
+                modifier = Modifier.fillMaxWidth().testTag("plan_tabs_bar")
             )
         }
 

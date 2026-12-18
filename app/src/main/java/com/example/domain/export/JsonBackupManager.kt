@@ -13,15 +13,21 @@ import com.example.data.local.InboxInputType
 import com.example.data.local.InboxItemEntity
 import com.example.data.local.InboxStatus
 import com.example.data.local.LedgerEntryEntity
+import com.example.data.local.MerchantMemoryEntity
+import com.example.data.local.MerchantMemoryType
+import com.example.data.local.ParseTemplateEntity
 import com.example.data.local.PersonEntity
 import com.example.data.local.RecurringRuleEntity
 import com.example.data.local.ReminderEntity
+import com.example.data.local.TemplateCreator
 import com.example.data.local.TodoEntity
 import com.example.data.local.TransactionEntity
+import com.example.data.local.TransactionSource
 import com.example.data.local.XTrackDatabase
 import com.example.data.prefs.AiModelTier
 import com.example.data.prefs.AppTimeZoneMode
 import com.example.data.prefs.PreferencesRepository
+import com.example.domain.sms.StarterSmsTemplates
 import com.example.domain.util.DateUtils
 import com.example.rewards.RewardAccountEntity
 import com.example.rewards.RewardCardEntity
@@ -80,7 +86,8 @@ class JsonBackupManager(
             "accounts", "categories", "people", "transactions",
             "ledgerEntries", "buyItems", "todos", "reminders",
             "budgets", "recurringRules", "inboxItems",
-            "rewardAccounts", "rewardCards", "rewardOffers", "rewardRedemptions"
+            "rewardAccounts", "rewardCards", "rewardOffers", "rewardRedemptions",
+            "merchantMemories", "parseTemplates"
         )
 
         /** Parses and validates a JSON backup without mutating the database. Throws if invalid. */
@@ -130,12 +137,14 @@ class JsonBackupManager(
 
         val root = JSONObject()
         root.put("app", "xTrack")
-        root.put("version", 4)
+        root.put("version", 5)
         root.put("exportedAt", System.currentTimeMillis())
         root.put("includesRewardCodes", includeRewardCodes)
 
         root.put("preferences", JSONObject().apply {
             put("themeMode", currentPrefs.themeMode.name)
+            put("appColorTheme", currentPrefs.appColorTheme.name)
+            put("colorThemeMode", currentPrefs.colorThemeMode.name)
             put("appFont", currentPrefs.appFont.name)
             put("appFontSize", currentPrefs.appFontSize.name)
             put("defaultAccountId", currentPrefs.defaultAccountId)
@@ -151,6 +160,14 @@ class JsonBackupManager(
                 put("customAiModelId", currentPrefs.customAiModelId)
             }
             put("permissionsPromptShown", currentPrefs.permissionsPromptShown)
+            put("smsAutoCaptureEnabled", currentPrefs.smsAutoCaptureEnabled)
+            put("smsAutoSaveThreshold", currentPrefs.smsAutoSaveThreshold)
+            if (currentPrefs.smsTrackedSendersJson.isNotBlank()) {
+                put("smsTrackedSendersJson", currentPrefs.smsTrackedSendersJson)
+            }
+            if (currentPrefs.smsEditRulesJson.isNotBlank()) {
+                put("smsEditRulesJson", currentPrefs.smsEditRulesJson)
+            }
         })
 
         root.put("habits", habits.toJsonObject())
@@ -166,6 +183,7 @@ class JsonBackupManager(
                     if (a.creditLimitPaise != null) put("creditLimitPaise", a.creditLimitPaise)
                     if (a.statementDay != null) put("statementDay", a.statementDay)
                     if (a.dueDay != null) put("dueDay", a.dueDay)
+                    if (!a.last4.isNullOrBlank()) put("last4", a.last4)
                 })
             }
         })
@@ -208,6 +226,11 @@ class JsonBackupManager(
                     put("dateEpochDay", t.dateEpochDay)
                     put("createdAt", t.createdAt)
                     t.sourceInboxId?.let { put("sourceInboxId", it) }
+                    put("source", t.source)
+                    t.smsId?.let { put("smsId", it) }
+                    t.upiRef?.let { put("upiRef", it) }
+                    put("confidence", t.confidence)
+                    put("autoSaved", t.autoSaved)
                 })
             }
         })
@@ -323,6 +346,31 @@ class JsonBackupManager(
                     put("attempts", item.attempts)
                     put("createdAt", item.createdAt)
                     put("updatedAt", item.updatedAt)
+                    item.smsId?.let { put("smsId", it) }
+                    item.confidence?.let { put("confidence", it) }
+                })
+            }
+        })
+
+        root.put("merchantMemories", JSONArray().apply {
+            db.merchantMemoryDao().getAll().sortedBy { it.merchantKey }.forEach { m ->
+                put(JSONObject().apply {
+                    put("merchantKey", m.merchantKey)
+                    put("displayName", m.displayName)
+                    put("category", m.category)
+                    put("type", m.type)
+                })
+            }
+        })
+
+        root.put("parseTemplates", JSONArray().apply {
+            db.parseTemplateDao().getAll().sortedBy { it.id }.forEach { tpl ->
+                put(JSONObject().apply {
+                    put("id", tpl.id)
+                    put("senderPattern", tpl.senderPattern)
+                    put("regex", tpl.regex)
+                    put("fieldMap", tpl.fieldMap)
+                    put("createdBy", tpl.createdBy)
                 })
             }
         })
@@ -425,6 +473,10 @@ class JsonBackupManager(
                 db.reminderDao().deleteAll()
                 db.budgetDao().deleteAll()
                 db.inboxDao().deleteAll()
+                db.merchantMemoryDao().deleteAll()
+                if (root.optJSONArray("parseTemplates") != null) {
+                    db.parseTemplateDao().deleteAll()
+                }
                 db.personDao().deleteAll()
                 db.categoryDao().deleteAll()
                 db.accountDao().deleteAll()
@@ -443,6 +495,10 @@ class JsonBackupManager(
                     val incomingLimit = if (o.has("creditLimitPaise") && !o.isNull("creditLimitPaise")) o.optLong("creditLimitPaise").takeIf { it > 0L } else null
                     val incomingStmt = if (o.has("statementDay") && !o.isNull("statementDay")) o.optInt("statementDay").takeIf { it in 1..31 } else null
                     val incomingDue = if (o.has("dueDay") && !o.isNull("dueDay")) o.optInt("dueDay").takeIf { it in 1..31 } else null
+                    val incomingLast4 = o.optNullableString("last4")
+                        ?.filter { it.isDigit() }
+                        ?.takeLast(4)
+                        ?.takeIf { it.length == 4 }
                     val existing = if (!replaceAll) {
                         existingAccounts.firstOrNull {
                             it.name.trim().equals(name, ignoreCase = true) && it.type == type
@@ -456,7 +512,8 @@ class JsonBackupManager(
                             openingBalancePaise = if (existing.openingBalancePaise == 0L && incomingOpening != 0L) incomingOpening else existing.openingBalancePaise,
                             creditLimitPaise = existing.creditLimitPaise ?: incomingLimit,
                             statementDay = existing.statementDay ?: incomingStmt,
-                            dueDay = existing.dueDay ?: incomingDue
+                            dueDay = existing.dueDay ?: incomingDue,
+                            last4 = existing.last4 ?: incomingLast4
                         )
                         if (mergedAcc != existing) {
                             db.accountDao().update(mergedAcc)
@@ -473,7 +530,8 @@ class JsonBackupManager(
                             archived = incomingArchived,
                             creditLimitPaise = incomingLimit,
                             statementDay = incomingStmt,
-                            dueDay = incomingDue
+                            dueDay = incomingDue,
+                            last4 = incomingLast4
                         )
                         val insertedId = db.accountDao().insert(entity)
                         existingAccounts.add(entity.copy(id = insertedId))
@@ -579,7 +637,9 @@ class JsonBackupManager(
                         parsedJson = o.optNullableString("parsedJson"),
                         attempts = o.optInt("attempts", 0),
                         createdAt = o.optLong("createdAt", System.currentTimeMillis()),
-                        updatedAt = o.optLong("updatedAt", System.currentTimeMillis())
+                        updatedAt = o.optLong("updatedAt", System.currentTimeMillis()),
+                        smsId = o.optNullableLong("smsId"),
+                        confidence = if (o.has("confidence") && !o.isNull("confidence")) o.optInt("confidence") else null
                     )
                     val fp = inboxFingerprint(candidate)
                     val dup = if (!replaceAll) existingInboxMap[fp] else null
@@ -624,7 +684,12 @@ class JsonBackupManager(
                         note = o.optNullableString("note"),
                         dateEpochDay = o.optLong("dateEpochDay", DateUtils.todayEpochDay()),
                         createdAt = o.optLong("createdAt", System.currentTimeMillis()),
-                        sourceInboxId = mappedSourceInbox
+                        sourceInboxId = mappedSourceInbox,
+                        source = o.optNullableString("source") ?: TransactionSource.MANUAL,
+                        smsId = o.optNullableLong("smsId"),
+                        upiRef = o.optNullableString("upiRef"),
+                        confidence = if (o.has("confidence") && !o.isNull("confidence")) o.optInt("confidence", 100) else 100,
+                        autoSaved = o.optBoolean("autoSaved", false)
                     )
                     val fp = txFingerprint(candidate)
                     val dup = if (!replaceAll) existingTxKeys[fp] else null
@@ -1046,6 +1111,66 @@ class JsonBackupManager(
                     }
                 }
             }
+
+            // 11d. Merchant Memory & Parse Templates (SMS auto-capture learning)
+            val existingMemKeys = if (!replaceAll) {
+                db.merchantMemoryDao().getAll().mapTo(mutableSetOf()) { it.merchantKey }
+            } else mutableSetOf()
+            root.optJSONArray("merchantMemories")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val mKey = o.optNullableString("merchantKey") ?: continue
+                    val dName = o.optNullableString("displayName") ?: mKey
+                    val cat = o.optNullableString("category").orEmpty()
+                    val mType = o.optNullableString("type") ?: MerchantMemoryType.EXPENSE
+                    if (!replaceAll && mKey in existingMemKeys) {
+                        skippedDuplicates++
+                    } else {
+                        db.merchantMemoryDao().upsert(
+                            MerchantMemoryEntity(
+                                merchantKey = mKey,
+                                displayName = dName,
+                                category = cat,
+                                type = mType
+                            )
+                        )
+                        existingMemKeys.add(mKey)
+                        importedCount++
+                    }
+                }
+            }
+
+            val existingTplKeys = db.parseTemplateDao().getAll()
+                .mapTo(mutableSetOf()) { "${it.senderPattern.trim().uppercase()}|${it.regex}" }
+            root.optJSONArray("parseTemplates")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val sPat = o.optNullableString("senderPattern") ?: continue
+                    val rx = o.optNullableString("regex") ?: continue
+                    val fMap = o.optNullableString("fieldMap") ?: continue
+                    val createdBy = o.optNullableString("createdBy") ?: TemplateCreator.USER
+                    val fp = "${sPat.trim().uppercase()}|$rx"
+                    if (fp in existingTplKeys) {
+                        if (!replaceAll) skippedDuplicates++
+                    } else {
+                        val oldId = o.optLong("id", 0L)
+                        db.parseTemplateDao().insert(
+                            ParseTemplateEntity(
+                                id = if (replaceAll && oldId > 0L) oldId else 0L,
+                                senderPattern = sPat,
+                                regex = rx,
+                                fieldMap = fMap,
+                                createdBy = createdBy
+                            )
+                        )
+                        existingTplKeys.add(fp)
+                        importedCount++
+                    }
+                }
+            }
+            if (db.parseTemplateDao().count() == 0) {
+                db.parseTemplateDao().insertAll(StarterSmsTemplates.defaults())
+            }
         }
         } catch (t: Throwable) {
             // Rollback any newly written vault files if the DB transaction aborted
@@ -1110,6 +1235,12 @@ class JsonBackupManager(
             importedPrefsObj.optNullableString("themeMode")?.let { modeName ->
                 runCatching { ThemeMode.valueOf(modeName) }.getOrNull()?.let { prefs.setThemeMode(it) }
             }
+            importedPrefsObj.optNullableString("appColorTheme")?.let { ctName ->
+                runCatching { com.example.ui.theme.AppColorTheme.valueOf(ctName) }.getOrNull()?.let { prefs.setAppColorTheme(it) }
+            }
+            importedPrefsObj.optNullableString("colorThemeMode")?.let { ctmName ->
+                runCatching { com.example.ui.theme.ColorThemeMode.valueOf(ctmName) }.getOrNull()?.let { prefs.setColorThemeMode(it) }
+            }
             importedPrefsObj.optNullableString("appFont")?.let { fontName ->
                 runCatching { AppFont.valueOf(fontName) }.getOrNull()?.let { prefs.setAppFont(it) }
             }
@@ -1130,6 +1261,18 @@ class JsonBackupManager(
             }
             if (importedPrefsObj.has("permissionsPromptShown") && !importedPrefsObj.isNull("permissionsPromptShown")) {
                 prefs.setPermissionsPromptShown(importedPrefsObj.optBoolean("permissionsPromptShown", false))
+            }
+            if (importedPrefsObj.has("smsAutoCaptureEnabled") && !importedPrefsObj.isNull("smsAutoCaptureEnabled")) {
+                prefs.setSmsAutoCaptureEnabled(importedPrefsObj.optBoolean("smsAutoCaptureEnabled", false))
+            }
+            if (importedPrefsObj.has("smsAutoSaveThreshold") && !importedPrefsObj.isNull("smsAutoSaveThreshold")) {
+                prefs.setSmsAutoSaveThreshold(importedPrefsObj.optInt("smsAutoSaveThreshold", 85))
+            }
+            importedPrefsObj.optNullableString("smsTrackedSendersJson")?.let { rulesJson ->
+                prefs.setSmsTrackedSendersJson(rulesJson)
+            }
+            importedPrefsObj.optNullableString("smsEditRulesJson")?.let { editRulesJson ->
+                prefs.setSmsEditRulesJson(editRulesJson)
             }
         }
 

@@ -83,7 +83,7 @@ internal fun ReviewInlineAmountField(
             .clip(shape)
             .background(bgColor)
             .border(borderWidth, borderColor, shape)
-            .padding(horizontal = 10.dp, vertical = 6.dp)
+            .padding(horizontal = 10.dp, vertical = 5.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -180,7 +180,7 @@ internal fun ReviewInlineTextField(
             .clip(shape)
             .background(bgColor)
             .border(borderWidth, borderColor, shape)
-            .padding(horizontal = 10.dp, vertical = 6.dp)
+            .padding(horizontal = 10.dp, vertical = 5.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -267,7 +267,7 @@ internal fun ReviewFieldPill(
                 }
             )
             .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 7.dp)
+            .padding(horizontal = 10.dp, vertical = 5.dp)
     ) {
         Text(
             text = label,

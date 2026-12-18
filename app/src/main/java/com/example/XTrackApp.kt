@@ -3,6 +3,8 @@ package com.example
 import android.app.Application
 import com.example.ai.CommandParser
 import com.example.ai.GeminiCommandParser
+import com.example.ai.SmsAiParser
+import com.example.ai.SmsGeminiFallbackParser
 import com.example.ai.XTrackAiAssistant
 import com.example.data.local.XTrackDatabase
 import com.example.data.prefs.PreferencesRepository
@@ -11,6 +13,10 @@ import com.example.domain.CommandExecutor
 import com.example.domain.InboxPipeline
 import com.example.domain.export.ExcelExporter
 import com.example.domain.export.JsonBackupManager
+import com.example.domain.sms.MerchantMemoryManager
+import com.example.domain.sms.SmsEditLearner
+import com.example.domain.sms.SmsHistoricalScanner
+import com.example.domain.sms.SmsProcessorPipeline
 import com.example.domain.util.DateUtils
 import com.example.platform.ConnectivityMonitor
 import com.example.platform.NotificationHelper
@@ -34,6 +40,9 @@ class AppContainer(context: Application) {
     val rewardRepository: RewardRepository by lazy { RewardRepository(db, rewardCodeVault, rewardAlarmHelper) }
     val commandParser: CommandParser by lazy { GeminiCommandParser(prefs) }
     val aiAssistant: XTrackAiAssistant by lazy { XTrackAiAssistant(prefs) }
+    val smsAiParser: SmsAiParser by lazy { SmsGeminiFallbackParser(prefs) }
+    val merchantMemoryManager: MerchantMemoryManager by lazy { MerchantMemoryManager(db) }
+    val smsEditLearner: SmsEditLearner by lazy { SmsEditLearner(db, prefs, merchantMemoryManager) }
     val commandExecutor: CommandExecutor by lazy { CommandExecutor(db, prefs, rewardRepository) }
     val inboxPipeline: InboxPipeline by lazy {
         InboxPipeline(
@@ -44,6 +53,21 @@ class AppContainer(context: Application) {
             connectivity = connectivity,
             notifications = notifications
         )
+    }
+    val smsProcessorPipeline: SmsProcessorPipeline by lazy {
+        SmsProcessorPipeline(
+            db = db,
+            prefs = prefs,
+            notifications = notifications,
+            inboxPipeline = inboxPipeline,
+            connectivity = connectivity,
+            smsAiParser = smsAiParser,
+            merchantMemory = merchantMemoryManager,
+            smsEditLearner = smsEditLearner
+        )
+    }
+    val smsHistoricalScanner: SmsHistoricalScanner by lazy {
+        SmsHistoricalScanner(context, db, prefs, smsProcessorPipeline)
     }
     val excelExporter: ExcelExporter by lazy { ExcelExporter(context, db) }
     val jsonBackupManager: JsonBackupManager by lazy { JsonBackupManager(context, db, prefs, rewardCodeVault) }
@@ -64,6 +88,7 @@ class XTrackApp : Application() {
                 DateUtils.setTimeZoneId(userPrefs.timeZoneMode.zoneId)
             }
             runCatching { container.notifications.createChannels() }
+            runCatching { container.smsProcessorPipeline.ensureStarterTemplatesSeeded() }
             runCatching { InboxPipeline.scheduleDailyWorker(this@XTrackApp) }
             runCatching { InboxPipeline.schedulePendingTasksWorker(this@XTrackApp) }
         }

@@ -35,6 +35,8 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.ArrowDownward
+import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material3.HorizontalDivider
@@ -52,12 +54,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
@@ -67,8 +73,64 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.example.domain.util.MoneyUtils
+import com.example.ui.theme.TabularNumberStyle
 import com.example.ui.theme.XColors
 import com.example.ui.theme.XTheme
+
+enum class AmountDirection { SPENT, RECEIVED }
+
+@Composable
+fun AmountDirectionText(
+    amountPaise: Long,
+    direction: AmountDirection,
+    style: TextStyle,
+    modifier: Modifier = Modifier,
+    iconSize: Dp = XTheme.dimens.iconXs,
+    showZeroNeutral: Boolean = true,
+    neutralColor: Color = XTheme.colors.foreground,
+    neutralText: String = "₹0"
+) {
+    val colors = XTheme.colors
+    val dimens = XTheme.dimens
+    if (amountPaise == 0L && showZeroNeutral) {
+        Text(
+            text = neutralText,
+            style = style.merge(TabularNumberStyle),
+            color = neutralColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = modifier
+        )
+        return
+    }
+    val tint = if (direction == AmountDirection.SPENT) colors.destructive else colors.success
+    val icon = if (direction == AmountDirection.SPENT) Icons.Outlined.ArrowUpward else Icons.Outlined.ArrowDownward
+    val formatted = if (direction == AmountDirection.SPENT) {
+        MoneyUtils.formatExpense(amountPaise)
+    } else {
+        MoneyUtils.formatIncome(amountPaise)
+    }
+    Row(
+        modifier = modifier,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy((3f * dimens.scale).dp)
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = if (direction == AmountDirection.SPENT) "Spent" else "Received",
+            tint = tint,
+            modifier = Modifier.size(iconSize)
+        )
+        Text(
+            text = formatted,
+            style = style.merge(TabularNumberStyle),
+            color = tint,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
 
 fun Modifier.xSurfaceBackgroundAndSheen(colors: XColors): Modifier {
     val bgMod = if (colors.cardBrush != null) {
@@ -99,13 +161,16 @@ fun Modifier.xSurfaceBackgroundAndSheen(colors: XColors): Modifier {
 fun XCard(
     modifier: Modifier = Modifier,
     onClick: (() -> Unit)? = null,
-    contentPadding: Dp = 14.dp,
+    contentPadding: Dp = XTheme.dimens.cardPaddingLg,
     header: (@Composable () -> Unit)? = null,
     footer: (@Composable () -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit
 ) {
     val colors = XTheme.colors
-    val shape = RoundedCornerShape(if (colors.isGlass || colors.isAurora) 18.dp else 12.dp)
+    val dimens = XTheme.dimens
+    val shape = RoundedCornerShape(
+        if (colors.isGlass || colors.isAurora) (dimens.cardRadius + 4.dp) else dimens.cardRadius
+    )
     val borderMod = if (colors.cardBorderBrush != null) {
         Modifier.border(1.dp, colors.cardBorderBrush, shape)
     } else {
@@ -119,7 +184,14 @@ fun XCard(
 
     Column(modifier = baseMod) {
         if (header != null) {
-            Box(modifier = Modifier.padding(start = contentPadding, end = contentPadding, top = contentPadding, bottom = 8.dp)) {
+            Box(
+                modifier = Modifier.padding(
+                    start = contentPadding,
+                    end = contentPadding,
+                    top = contentPadding,
+                    bottom = dimens.itemSpacing
+                )
+            ) {
                 header()
             }
         }
@@ -127,14 +199,14 @@ fun XCard(
             modifier = Modifier.padding(
                 start = contentPadding,
                 end = contentPadding,
-                top = if (header != null) 4.dp else contentPadding,
-                bottom = if (footer != null) 8.dp else contentPadding
+                top = if (header != null) dimens.tightSpacing else contentPadding,
+                bottom = if (footer != null) dimens.itemSpacing else contentPadding
             ),
             content = content
         )
         if (footer != null) {
             XSeparator()
-            Box(modifier = Modifier.padding(horizontal = contentPadding, vertical = 12.dp)) {
+            Box(modifier = Modifier.padding(horizontal = contentPadding, vertical = dimens.cardPadding)) {
                 footer()
             }
         }
@@ -151,6 +223,7 @@ fun XBadge(
     leadingIcon: ImageVector? = null
 ) {
     val colors = XTheme.colors
+    val dimens = XTheme.dimens
     val bg = when (variant) {
         XBadgeVariant.Default -> colors.primary
         XBadgeVariant.Secondary -> colors.muted
@@ -180,16 +253,19 @@ fun XBadge(
             .clip(shape)
             .background(bg)
             .then(if (border != null) Modifier.border(border, shape) else Modifier)
-            .padding(horizontal = 8.dp, vertical = 3.dp),
+            .padding(
+                horizontal = (8f * dimens.scale * dimens.widthFactor).dp,
+                vertical = (2.5f * dimens.scale).dp
+            ),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp)
+        horizontalArrangement = Arrangement.spacedBy(dimens.tightSpacing)
     ) {
         if (leadingIcon != null) {
             Icon(
                 imageVector = leadingIcon,
                 contentDescription = null,
                 tint = fg,
-                modifier = Modifier.size(12.dp)
+                modifier = Modifier.size((12f * dimens.scale).dp)
             )
         }
         Text(
@@ -221,6 +297,7 @@ fun XInput(
     inputModifier: Modifier = Modifier
 ) {
     val colors = XTheme.colors
+    val dimens = XTheme.dimens
     var focused by remember { mutableStateOf(false) }
     val borderColor by animateColorAsState(
         targetValue = when {
@@ -231,7 +308,7 @@ fun XInput(
         animationSpec = tween(150),
         label = "xinput_border"
     )
-    val shape = RoundedCornerShape(8.dp)
+    val shape = RoundedCornerShape(dimens.controlRadius)
 
     Column(modifier = modifier) {
         if (!label.isNullOrBlank()) {
@@ -239,7 +316,7 @@ fun XInput(
                 text = label,
                 style = MaterialTheme.typography.labelMedium,
                 color = if (errorText != null) colors.destructive else colors.foreground,
-                modifier = Modifier.padding(bottom = 6.dp)
+                modifier = Modifier.padding(bottom = dimens.tightSpacing)
             )
         }
         Row(
@@ -249,12 +326,17 @@ fun XInput(
                 .clip(shape)
                 .background(if (enabled) colors.inputBackground else colors.muted)
                 .border(if (focused || errorText != null) 1.5.dp else 1.dp, borderColor, shape)
-                .padding(horizontal = 12.dp, vertical = 10.dp),
+                .padding(start = dimens.inputHorizontalPad, end = if (trailingContent != null) dimens.tightSpacing else dimens.inputHorizontalPad),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(dimens.itemSpacing)
         ) {
             if (leadingContent != null) leadingContent()
-            Box(modifier = Modifier.weight(1f)) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(vertical = dimens.inputTextVerticalPad),
+                contentAlignment = Alignment.CenterStart
+            ) {
                 if (value.isEmpty() && placeholder.isNotEmpty()) {
                     Text(
                         text = placeholder,
@@ -285,14 +367,14 @@ fun XInput(
                 text = errorText,
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.destructive,
-                modifier = Modifier.padding(top = 4.dp)
+                modifier = Modifier.padding(top = (3f * dimens.scale).dp)
             )
         } else if (helperText != null) {
             Text(
                 text = helperText,
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.mutedForeground,
-                modifier = Modifier.padding(top = 4.dp)
+                modifier = Modifier.padding(top = (3f * dimens.scale).dp)
             )
         }
     }
@@ -305,7 +387,7 @@ fun XTextarea(
     modifier: Modifier = Modifier,
     label: String? = null,
     placeholder: String = "",
-    minHeight: Dp = 84.dp,
+    minHeight: Dp = XTheme.dimens.textareaMinHeight,
     maxLines: Int = 5,
     errorText: String? = null,
     borderless: Boolean = false,
@@ -314,6 +396,7 @@ fun XTextarea(
     inputModifier: Modifier = Modifier
 ) {
     val colors = XTheme.colors
+    val dimens = XTheme.dimens
     var focused by remember { mutableStateOf(false) }
     val borderColor by animateColorAsState(
         targetValue = when {
@@ -324,7 +407,8 @@ fun XTextarea(
         animationSpec = tween(150),
         label = "xtextarea_border"
     )
-    val shape = RoundedCornerShape(8.dp)
+    val shape = RoundedCornerShape(dimens.controlRadius)
+    val vPad = dimens.selectVerticalPad
 
     Column(modifier = modifier) {
         if (!label.isNullOrBlank()) {
@@ -332,7 +416,7 @@ fun XTextarea(
                 text = label,
                 style = MaterialTheme.typography.labelMedium,
                 color = if (errorText != null) colors.destructive else colors.foreground,
-                modifier = Modifier.padding(bottom = 6.dp)
+                modifier = Modifier.padding(bottom = dimens.tightSpacing)
             )
         }
         Box(
@@ -345,7 +429,7 @@ fun XTextarea(
                         .clip(shape)
                         .background(colors.inputBackground)
                         .border(if (focused || errorText != null) 1.5.dp else 1.dp, borderColor, shape)
-                        .padding(12.dp)
+                        .padding(horizontal = dimens.inputHorizontalPad, vertical = vPad)
                 )
         ) {
             if (value.isEmpty() && placeholder.isNotEmpty()) {
@@ -365,7 +449,7 @@ fun XTextarea(
                 keyboardActions = keyboardActions,
                 modifier = inputModifier
                     .fillMaxWidth()
-                    .heightIn(min = (minHeight - 24.dp).coerceAtLeast(22.dp))
+                    .heightIn(min = if (borderless) minHeight else (minHeight - vPad * 2).coerceAtLeast(20.dp))
                     .onFocusChanged { focused = it.isFocused }
             )
         }
@@ -374,7 +458,7 @@ fun XTextarea(
                 text = errorText,
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.destructive,
-                modifier = Modifier.padding(top = 4.dp)
+                modifier = Modifier.padding(top = (3f * dimens.scale).dp)
             )
         }
     }
@@ -391,7 +475,8 @@ fun XSelectTrigger(
     leadingIcon: ImageVector? = null
 ) {
     val colors = XTheme.colors
-    val shape = RoundedCornerShape(8.dp)
+    val dimens = XTheme.dimens
+    val shape = RoundedCornerShape(dimens.controlRadius)
     val borderColor = if (errorText != null) colors.destructive else colors.input
 
     Column(modifier = modifier) {
@@ -400,7 +485,7 @@ fun XSelectTrigger(
                 text = label,
                 style = MaterialTheme.typography.labelMedium,
                 color = if (errorText != null) colors.destructive else colors.foreground,
-                modifier = Modifier.padding(bottom = 6.dp)
+                modifier = Modifier.padding(bottom = dimens.tightSpacing)
             )
         }
         Row(
@@ -411,16 +496,16 @@ fun XSelectTrigger(
                 .background(colors.inputBackground)
                 .border(1.dp, borderColor, shape)
                 .clickable(role = Role.Button, onClick = onClick)
-                .padding(horizontal = 12.dp, vertical = 10.dp),
+                .padding(horizontal = dimens.inputHorizontalPad, vertical = dimens.selectVerticalPad),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(dimens.itemSpacing)
         ) {
             if (leadingIcon != null) {
                 Icon(
                     imageVector = leadingIcon,
                     contentDescription = null,
                     tint = colors.mutedForeground,
-                    modifier = Modifier.size(18.dp)
+                    modifier = Modifier.size(dimens.iconMd)
                 )
             }
             Text(
@@ -435,7 +520,7 @@ fun XSelectTrigger(
                 imageVector = Icons.Outlined.KeyboardArrowDown,
                 contentDescription = "Select",
                 tint = colors.mutedForeground,
-                modifier = Modifier.size(20.dp)
+                modifier = Modifier.size(dimens.iconMd)
             )
         }
         if (errorText != null) {
@@ -443,7 +528,7 @@ fun XSelectTrigger(
                 text = errorText,
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.destructive,
-                modifier = Modifier.padding(top = 4.dp)
+                modifier = Modifier.padding(top = (3f * dimens.scale).dp)
             )
         }
     }
@@ -543,58 +628,106 @@ fun XSegmentedControl(
     scrollable: Boolean = false
 ) {
     val colors = XTheme.colors
+    val dimens = XTheme.dimens
     val fontScale = LocalDensity.current.fontScale
-    val useScrollable = scrollable || options.size >= 5 || (options.size >= 3 && fontScale > 1.15f)
-    val containerShape = RoundedCornerShape(8.dp)
-    val itemShape = RoundedCornerShape(6.dp)
+    val useScrollable = scrollable
+    val itemRadius = (dimens.controlRadius - 2.dp).coerceAtLeast(4.dp)
+    val itemShape = RoundedCornerShape(itemRadius)
+    val hasLongLabels = options.size >= 4 &&
+        ((fontScale * dimens.scale * dimens.widthFactor) > 1.05f || options.any { it.length > 9 })
+    val trackColor = colors.muted
+    val trackBorderColor = colors.border
+    val showTrackBorder = colors.isFlatTheme
+    val outerRadius = dimens.controlRadius
+    val trackVisualHeight = dimens.tabTrackHeight
+
     val rowMod = modifier
-        .clip(containerShape)
-        .background(colors.muted)
-        .padding(3.dp)
-        .then(if (useScrollable) Modifier.horizontalScroll(rememberScrollState()) else Modifier.fillMaxWidth())
+        .fillMaxWidth()
+        .drawBehind {
+            val trackH = trackVisualHeight.toPx().coerceAtMost(size.height)
+            val topY = (size.height - trackH) / 2f
+            val rPx = outerRadius.toPx()
+            drawRoundRect(
+                color = trackColor,
+                topLeft = Offset(0f, topY),
+                size = Size(size.width, trackH),
+                cornerRadius = CornerRadius(rPx, rPx)
+            )
+            if (showTrackBorder) {
+                drawRoundRect(
+                    color = trackBorderColor,
+                    topLeft = Offset(0f, topY),
+                    size = Size(size.width, trackH),
+                    cornerRadius = CornerRadius(rPx, rPx),
+                    style = Stroke(width = 1.dp.toPx())
+                )
+            }
+        }
+        .padding(horizontal = 3.dp)
+        .then(if (useScrollable) Modifier.horizontalScroll(rememberScrollState()) else Modifier)
 
     Row(
         modifier = rowMod,
-        horizontalArrangement = Arrangement.spacedBy(2.dp)
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
         options.forEachIndexed { index, label ->
             val selected = index == selectedIndex
+            val targetBg = when {
+                selected && colors.isFlatTheme -> colors.primary
+                selected -> colors.inputBackground
+                else -> Color.Transparent
+            }
             val bg by animateColorAsState(
-                targetValue = if (selected) colors.inputBackground else Color.Transparent,
+                targetValue = targetBg,
                 animationSpec = tween(150),
                 label = "xseg_bg"
             )
-            val horizontalPad = when {
-                useScrollable -> 14.dp
-                options.size == 4 -> 6.dp
-                else -> 12.dp
+            val basePad = when {
+                useScrollable -> 12f
+                options.size >= 5 -> 4f
+                options.size == 4 -> 5f
+                else -> 10f
             }
-            val labelStyle = if (!useScrollable && options.size >= 4 && fontScale > 1.1f) {
+            val horizontalPad = (basePad * dimens.scale * dimens.widthFactor).dp
+            val labelStyle = if (!useScrollable && (hasLongLabels || options.size >= 5)) {
                 MaterialTheme.typography.labelSmall
             } else {
                 MaterialTheme.typography.labelMedium
             }
+            val selectedTextColor = if (colors.isFlatTheme) colors.primaryForeground else colors.foreground
             Box(
                 modifier = (if (useScrollable) Modifier else Modifier.weight(1f))
                     .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                     .clip(itemShape)
-                    .background(bg)
-                    .then(
-                        if (selected) Modifier.border(0.75.dp, colors.border, itemShape) else Modifier
-                    )
-                    .clickable(role = Role.Tab) { onSelect(index) }
-                    .padding(horizontal = horizontalPad, vertical = 10.dp),
+                    .clickable(role = Role.Tab) { onSelect(index) },
                 contentAlignment = Alignment.Center
             ) {
-                Text(
-                    text = label,
-                    style = labelStyle.copy(
-                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
-                    ),
-                    color = if (selected) colors.foreground else colors.mutedForeground,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                Box(
+                    modifier = (if (useScrollable) Modifier else Modifier.fillMaxWidth())
+                        .defaultMinSize(minHeight = dimens.tabPillMinHeight)
+                        .clip(itemShape)
+                        .background(bg)
+                        .then(
+                            when {
+                                selected && colors.isFlatTheme -> Modifier.border(0.75.dp, colors.primary, itemShape)
+                                selected -> Modifier.border(0.75.dp, colors.border, itemShape)
+                                else -> Modifier
+                            }
+                        )
+                        .padding(horizontal = horizontalPad, vertical = dimens.tabVerticalPad),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = label,
+                        style = labelStyle.copy(
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                        ),
+                        color = if (selected) selectedTextColor else colors.mutedForeground,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
         }
     }
@@ -676,15 +809,16 @@ fun XEmptyState(
     onAction: (() -> Unit)? = null
 ) {
     val colors = XTheme.colors
+    val dimens = XTheme.dimens
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(vertical = 28.dp, horizontal = 16.dp),
+            .padding(vertical = (28f * dimens.scale).dp, horizontal = dimens.sheetHorizontalPad),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Box(
             modifier = Modifier
-                .size(44.dp)
+                .size((44f * dimens.scale).dp)
                 .clip(CircleShape)
                 .background(colors.muted)
                 .border(1.dp, colors.border, CircleShape),
@@ -694,23 +828,23 @@ fun XEmptyState(
                 imageVector = icon,
                 contentDescription = null,
                 tint = colors.mutedForeground,
-                modifier = Modifier.size(20.dp)
+                modifier = Modifier.size(dimens.iconMd)
             )
         }
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(dimens.cardPadding))
         Text(
             text = title,
             style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
             color = colors.foreground
         )
-        Spacer(Modifier.height(4.dp))
+        Spacer(Modifier.height(dimens.tightSpacing))
         Text(
             text = description,
             style = MaterialTheme.typography.bodySmall,
             color = colors.mutedForeground
         )
         if (actionLabel != null && onAction != null) {
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(dimens.cardPaddingLg))
             XButton(onClick = onAction, size = XButtonSize.Sm) {
                 Text(actionLabel)
             }
@@ -727,7 +861,8 @@ fun XChip(
     leadingIcon: ImageVector? = null
 ) {
     val colors = XTheme.colors
-    val shape = RoundedCornerShape(10.dp)
+    val dimens = XTheme.dimens
+    val shape = RoundedCornerShape(dimens.chipRadius)
     val bg = if (selected) colors.primary else colors.inputBackground
     val fg = if (selected) colors.primaryForeground else colors.foreground
     Box(
@@ -739,20 +874,20 @@ fun XChip(
     ) {
         Row(
             modifier = Modifier
-                .defaultMinSize(minHeight = 36.dp)
+                .defaultMinSize(minHeight = dimens.chipMinHeight)
                 .clip(shape)
                 .background(bg)
                 .border(1.dp, if (selected) colors.primary else colors.border, shape)
-                .padding(horizontal = 11.dp, vertical = 7.dp),
+                .padding(horizontal = dimens.chipHorizontalPad, vertical = dimens.chipVerticalPad),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp)
+            horizontalArrangement = Arrangement.spacedBy((5f * dimens.scale).dp)
         ) {
             if (leadingIcon != null) {
                 Icon(
                     imageVector = leadingIcon,
                     contentDescription = null,
                     tint = if (selected) fg else colors.mutedForeground,
-                    modifier = Modifier.size(15.dp)
+                    modifier = Modifier.size(dimens.iconSm)
                 )
             }
             Text(
