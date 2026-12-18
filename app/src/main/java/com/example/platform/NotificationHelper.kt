@@ -284,12 +284,11 @@ class NotificationHelper(private val context: Context) {
                 .setSilent(true)
         }
 
-        runCatching {
-            if (alertUser) {
-                nm.cancel(NotificationConstants.ID_TODAY_TASKS)
-            }
-            nm.notify(NotificationConstants.ID_TODAY_TASKS, builder.build())
-        }
+        postNotificationSafely(
+            id = NotificationConstants.ID_TODAY_TASKS,
+            notification = builder.build(),
+            cancelFirst = alertUser
+        )
         return count
     }
 
@@ -352,12 +351,10 @@ class NotificationHelper(private val context: Context) {
             .addAction(0, "Snooze 1 day", snoozePi)
             .build()
 
-        runCatching {
-            NotificationManagerCompat.from(context).notify(
-                (20_000 + reminderId.toInt() * 2 + if (isDayBefore) 1 else 0),
-                notif
-            )
-        }
+        postNotificationSafely(
+            id = (20_000 + reminderId.toInt() * 2 + if (isDayBefore) 1 else 0),
+            notification = notif
+        )
     }
 
     fun showBudgetNotification(
@@ -391,9 +388,7 @@ class NotificationHelper(private val context: Context) {
             .setContentIntent(openPi)
             .build()
 
-        runCatching {
-            NotificationManagerCompat.from(context).notify((30_000 + categoryId).toInt(), notif)
-        }
+        postNotificationSafely((30_000 + categoryId).toInt(), notif)
     }
 
     fun showInboxReadyNotification(readyCount: Int) {
@@ -418,9 +413,7 @@ class NotificationHelper(private val context: Context) {
             .setContentIntent(openPi)
             .build()
 
-        runCatching {
-            NotificationManagerCompat.from(context).notify(40_001, notif)
-        }
+        postNotificationSafely(40_001, notif)
     }
 
     fun showRewardNotification(
@@ -449,9 +442,7 @@ class NotificationHelper(private val context: Context) {
             .setContentIntent(openPi)
             .build()
 
-        runCatching {
-            NotificationManagerCompat.from(context).notify(notifId, notif)
-        }
+        postNotificationSafely(notifId, notif)
     }
 
     fun showCreditCardDueNotification(
@@ -480,9 +471,7 @@ class NotificationHelper(private val context: Context) {
             .setContentIntent(openPi)
             .build()
 
-        runCatching {
-            NotificationManagerCompat.from(context).notify(notifId, notif)
-        }
+        postNotificationSafely(notifId, notif)
     }
 
     fun showSmsDailySummaryNotification(
@@ -562,9 +551,7 @@ class NotificationHelper(private val context: Context) {
             builder.addAction(0, "Review Inbox", openInboxPi)
         }
 
-        runCatching {
-            NotificationManagerCompat.from(context).notify(NotificationConstants.ID_SMS_SUMMARY, builder.build())
-        }
+        postNotificationSafely(NotificationConstants.ID_SMS_SUMMARY, builder.build())
     }
 
     fun cancelSmsDailySummaryNotification() {
@@ -577,5 +564,26 @@ class NotificationHelper(private val context: Context) {
         val nm = NotificationManagerCompat.from(context)
         nm.cancel(20_000 + reminderId.toInt() * 2)
         nm.cancel(20_000 + reminderId.toInt() * 2 + 1)
+    }
+
+    private fun postNotificationSafely(
+        id: Int,
+        notification: Notification,
+        cancelFirst: Boolean = false
+    ) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+        val nm = NotificationManagerCompat.from(context)
+        try {
+            if (cancelFirst) {
+                nm.cancel(id)
+            }
+            nm.notify(id, notification)
+        } catch (_: SecurityException) {
+            // Permission revoked concurrently
+        }
     }
 }
