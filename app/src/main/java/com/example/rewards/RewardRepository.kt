@@ -10,6 +10,13 @@ data class BlueprintCopyResult(
     val offersCopied: Int
 )
 
+data class BlueprintImportResult(
+    val accountsCreated: Int,
+    val cardsCreated: Int,
+    val offersCreated: Int,
+    val message: String
+)
+
 class RewardRepository(
     private val db: XTrackDatabase,
     private val vault: RewardCodeVault,
@@ -22,13 +29,24 @@ class RewardRepository(
     val offersFlow: Flow<List<RewardOfferEntity>> = dao.observeOffers()
     val redemptionsFlow: Flow<List<RewardRedemptionEntity>> = dao.observeRedemptions()
 
+    suspend fun ensureBlueprintIds() {
+        val accounts = dao.getAccounts()
+        for (acc in accounts) {
+            if (acc.blueprintId.isNullOrBlank()) {
+                dao.updateAccount(acc.copy(blueprintId = RewardBlueprintCodec.generateBlueprintId()))
+            }
+        }
+    }
+
     suspend fun saveAccount(account: RewardAccountEntity): Long {
         return if (account.id == 0L) {
             val existing = dao.getAccounts()
             val nextOrder = (existing.maxOfOrNull { it.sortOrder } ?: -1) + 1
-            dao.insertAccount(account.copy(name = account.name.trim(), sortOrder = nextOrder))
+            val bpId = account.blueprintId?.takeIf { it.isNotBlank() } ?: RewardBlueprintCodec.generateBlueprintId()
+            dao.insertAccount(account.copy(name = account.name.trim(), sortOrder = nextOrder, blueprintId = bpId))
         } else {
-            dao.updateAccount(account.copy(name = account.name.trim()))
+            val bpId = account.blueprintId?.takeIf { it.isNotBlank() } ?: RewardBlueprintCodec.generateBlueprintId()
+            dao.updateAccount(account.copy(name = account.name.trim(), blueprintId = bpId))
             account.id
         }
     }
@@ -49,7 +67,8 @@ class RewardRepository(
             val newAccountId = dao.insertAccount(
                 RewardAccountEntity(
                     name = cleanName,
-                    sortOrder = nextOrder
+                    sortOrder = nextOrder,
+                    blueprintId = RewardBlueprintCodec.generateBlueprintId()
                 )
             )
             val sourceCards = dao.getCardsForAccount(sourceAccountId)
@@ -245,6 +264,109 @@ class RewardRepository(
 
     fun decryptCode(redemption: RewardRedemptionEntity): String? =
         vault.decryptCode(redemption.codeEncrypted)
+
+    suspend fun exportAccountBlueprint(accountId: Long, includeLast4: Boolean = false): BlueprintExport? {
+        ensureBlueprintIds()
+        val acc = dao.getAccounts().firstOrNull { it.id == accountId } ?: return null
+        val cards = dao.getCardsForAccount(accountId)
+        val offersByCard = cards.associate { it.id to dao.getOffersForCard(it.id) }
+        return RewardBlueprintCodec.encodeSingleAccount(acc, cards, offersByCard, includeLast4)
+    }
+
+    suspend fun exportAllBlueprint(includeLast4: Boolean = false): BlueprintExport {
+        ensureBlueprintIds()
+        return RewardBlueprintCodec.encodeAllAccounts(
+            accounts = dao.getAccounts(),
+            cards = dao.getCards(),
+            offers = dao.getAllOffers(),
+            includeLast4 = includeLast4
+        )
+    }
+
+    /**
+     * Imports a Rewards structure from either:
+     * 1. A portable Blueprint code (`XTRW1:...` or raw JSON) from any device, OR
+     * 2. A local short Blueprint ID (`XTRW-XXXX-XXXX`) present in this device's database.
+     */
+    suspend fun importBlueprint(rawInput: String): BlueprintImportResult {
+        val trimmed = rawInput.trim()
+        if (trimmed.isEmpty()) {
+            return BlueprintImportResult(0, 0, 0, "Paste a Blueprint ID or XTRW1 code first.")
+        }
+        if (RewardBlueprintCodec.isShortBlueprintId(trimmed)) {
+            val local = dao.getAccountByBlueprintId(RewardBlueprintCodec.normalizeShortId(trimmed))
+                ?: return BlueprintImportResult(
+                    0, 0, 0,
+                    "Short ID not found on this device. Paste the full XTRW1:... share code to import from another phone."
+                )
+            val copied = duplicateAccountBlueprint(
+                sourceAccountId = local.id,
+                newAccountName = "${local.name} (Copy)",
+                keepLast4 = false
+            )
+            return BlueprintImportResult(
+                accountsCreated = 1,
+                cardsCreated = copied.cardsCopied,
+                offersCreated = copied.offersCopied,
+                message = "Cloned ${local.name} (${copied.cardsCopied} cards, ${copied.offersCopied} offers)"
+            )
+        }
+
+        val decoded = RewardBlueprintCodec.decode(trimmed)
+            ?: return BlueprintImportResult(0, 0, 0, "Invalid blueprint code. Expected XTRW1:... or valid JSON.")
+
+        val created = db.withTransaction {
+            var order = (dao.getAccounts().maxOfOrNull { it.sortOrder } ?: -1) + 1
+            var accCount = 0
+            var cardCount = 0
+            var offerCount = 0
+            for (accData in decoded.accounts) {
+                val accId = dao.insertAccount(
+                    RewardAccountEntity(
+                        name = accData.name,
+                        sortOrder = order++,
+                        blueprintId = RewardBlueprintCodec.generateBlueprintId()
+                    )
+                )
+                accCount++
+                for (cardData in accData.cards) {
+                    val cardId = dao.insertCard(
+                        RewardCardEntity(
+                            accountId = accId,
+                            name = cardData.name,
+                            type = cardData.type,
+                            last4 = cardData.last4
+                        )
+                    )
+                    cardCount++
+                    for (offerData in cardData.offers) {
+                        dao.insertOffer(
+                            RewardOfferEntity(
+                                cardId = cardId,
+                                title = offerData.title,
+                                frequency = offerData.frequency,
+                                customIntervalMonths = offerData.customIntervalMonths,
+                                cycleBasis = offerData.cycleBasis,
+                                anchorDate = offerData.anchorDate,
+                                valueInr = offerData.valueInr,
+                                notes = offerData.notes,
+                                isActive = offerData.isActive
+                            )
+                        )
+                        offerCount++
+                    }
+                }
+            }
+            BlueprintImportResult(
+                accountsCreated = accCount,
+                cardsCreated = cardCount,
+                offersCreated = offerCount,
+                message = "Created $accCount account${if (accCount == 1) "" else "s"}, $cardCount cards & $offerCount offers"
+            )
+        }
+        alarmHelper.rescheduleAll(db)
+        return created
+    }
 
     suspend fun rescheduleAlarms() {
         alarmHelper.rescheduleAll(db)

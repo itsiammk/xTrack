@@ -25,6 +25,7 @@ import androidx.compose.material.icons.outlined.CardGiftcard
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.QrCode2
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -78,7 +79,8 @@ fun LazyListScope.rewardsTabItems(
     onDecryptCode: suspend (RewardRedemptionEntity) -> String?,
     onToggleCodeUsed: (RewardRedemptionEntity, Boolean) -> Unit,
     onToast: (String) -> Unit,
-    searchQuery: String = ""
+    searchQuery: String = "",
+    onOpenBlueprint: (RewardAccountEntity?, Int) -> Unit = { _, _ -> }
 ) {
     // Cold-start empty state: no accounts yet
     if (state.accounts.isEmpty()) {
@@ -89,6 +91,14 @@ fun LazyListScope.rewardsTabItems(
                 description = "Add an account & card to track monthly, quarterly, or yearly card perks and encrypted voucher codes.",
                 actionLabel = "Add your first account",
                 onAction = onAddAccount
+            )
+            Spacer(Modifier.height(8.dp))
+            XChip(
+                label = "Import Blueprint ID",
+                selected = false,
+                onClick = { onOpenBlueprint(null, 1) },
+                leadingIcon = Icons.Outlined.QrCode2,
+                modifier = Modifier.testTag("rewards_empty_import_blueprint")
             )
         }
         return
@@ -157,14 +167,54 @@ fun LazyListScope.rewardsTabItems(
             )
         }
         runningIndex += 1
+        // Blueprint ID toolbar row (always handy to share or import reward infrastructure)
+        item(key = "rewards_blueprint_bar") {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                XChip(
+                    label = "Share Blueprint",
+                    selected = false,
+                    onClick = { onOpenBlueprint(null, 0) },
+                    leadingIcon = Icons.Outlined.QrCode2,
+                    modifier = Modifier.testTag("rewards_share_blueprint_chip")
+                )
+                XChip(
+                    label = "Import ID",
+                    selected = false,
+                    onClick = { onOpenBlueprint(null, 1) },
+                    modifier = Modifier.testTag("rewards_import_blueprint_chip")
+                )
+            }
+        }
+        runningIndex += 1
     } else {
         item(key = "rewards_setup_hint") {
-            Text(
-                text = "Tap + on an account to add a card, then + on a card to add recurring offers.",
-                style = MaterialTheme.typography.bodySmall,
-                color = XTheme.colors.mutedForeground,
-                modifier = Modifier.padding(vertical = 2.dp)
-            )
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = "Tap + on an account to add a card, then + on a card to add recurring offers.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = XTheme.colors.mutedForeground,
+                    modifier = Modifier.padding(vertical = 2.dp)
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    XChip(
+                        label = "Share Blueprint",
+                        selected = false,
+                        onClick = { onOpenBlueprint(null, 0) },
+                        leadingIcon = Icons.Outlined.QrCode2
+                    )
+                    XChip(
+                        label = "Import ID",
+                        selected = false,
+                        onClick = { onOpenBlueprint(null, 1) }
+                    )
+                }
+            }
         }
         runningIndex += 1
     }
@@ -261,6 +311,7 @@ fun LazyListScope.rewardsTabItems(
                         onAddCard = { onAddCardForAccount(accUi.account.id) },
                         onEdit = { onEditAccount(accUi.account) },
                         onDuplicateBlueprint = { onDuplicateAccountBlueprint(accUi) },
+                        onShareBlueprint = { onOpenBlueprint(accUi.account, 0) },
                         onMoveUp = { onMoveAccount(accUi.account.id, -1) },
                         onMoveDown = { onMoveAccount(accUi.account.id, +1) },
                         onDelete = { onDeleteAccount(accUi.account) }

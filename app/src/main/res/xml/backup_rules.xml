@@ -3,6 +3,7 @@
     <include domain="database" path="xtrack.db" />
     <include domain="database" path="xtrack.db-shm" />
     <include domain="database" path="xtrack.db-wal" />
+    <include domain="file" path="datastore/" />
     <include domain="sharedpref" path="." />
     <exclude domain="sharedpref" path="com.google.firebase.appcheck.debug.store." />
 </full-backup-content>

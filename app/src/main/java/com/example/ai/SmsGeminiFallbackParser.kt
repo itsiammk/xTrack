@@ -11,6 +11,8 @@ import com.example.domain.sms.ParsedSmsData
 import com.example.domain.sms.SmsDirection
 import com.example.domain.sms.SmsFilterDecision
 import com.example.domain.sms.SmsMessageFilter
+import com.example.domain.sms.SmsParseSource
+import com.example.domain.sms.SmsPiiScrubber
 import com.example.domain.sms.SmsRegexEngine
 import com.example.domain.util.DateUtils
 import com.google.firebase.Firebase
@@ -20,6 +22,7 @@ import com.google.firebase.ai.type.Schema
 import com.google.firebase.ai.type.content
 import com.google.firebase.ai.type.generationConfig
 import com.google.firebase.ai.type.thinkingConfig
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeout
 import org.json.JSONArray
 import org.json.JSONObject
@@ -160,6 +163,8 @@ ${PromptSanitizer.UNTRUSTED_DATA_RULE}
         // Hard safety guard: never let an OTP text hit Gemini even if caller forgot to filter
         if (SmsMessageFilter.evaluate(sender, body) is SmsFilterDecision.Ignore) return null
 
+        // Redact PII locally (balances, account digits, UTR/ref, phone numbers, VPAs) before calling Gemini
+        val scrubbed = SmsPiiScrubber.redact(body)
         val catJson = JSONArray().apply {
             categories.forEach { c ->
                 put(JSONObject().put("name", c.name).put("kind", c.kind))
@@ -168,7 +173,7 @@ ${PromptSanitizer.UNTRUSTED_DATA_RULE}
         val contextObj = JSONObject().put("categories", catJson).toString()
         val prompt = buildString {
             appendLine(PromptSanitizer.wrapBlock("context_json", contextObj))
-            appendLine(PromptSanitizer.wrapBlock("message", "Sender: $sender\nSMS: $body"))
+            appendLine(PromptSanitizer.wrapBlock("message", "Sender: $sender\nSMS: ${scrubbed.redactedText}"))
         }
 
         val jsonReply = executeStructuredPrompt(prompt, restSchemaJson) { spec -> getModel(spec) }
@@ -183,22 +188,25 @@ ${PromptSanitizer.UNTRUSTED_DATA_RULE}
             val dir = obj.optString("direction", "").uppercase().let {
                 if (it == SmsDirection.CREDIT) SmsDirection.CREDIT else SmsDirection.DEBIT
             }
-            val last4 = obj.optString("account_last4", "")
-                .filter { it.isDigit() }
-                .takeLast(4)
-                .takeIf { it.length == 4 }
-            val merchant = obj.optString("merchant", "")
-                .takeIf { it.isNotBlank() && it != "null" }
-            val rawDateSnippet = obj.optString("date_time_text", "")
-                .takeIf { it.isNotBlank() && it != "null" }
-            val upiRef = obj.optString("upi_ref", "")
-                .takeIf { it.isNotBlank() && it != "null" }
+            val rawLast4 = scrubbed.restore(obj.optString("account_last4", "").takeIf { it.isNotBlank() && it != "null" })
+            val last4 = rawLast4
+                ?.filter { it.isDigit() }
+                ?.takeLast(4)
+                ?.takeIf { it.length == 4 }
+            val merchant = scrubbed.restore(obj.optString("merchant", "").takeIf { it.isNotBlank() && it != "null" })
+                ?.takeIf { it.isNotBlank() && !it.startsWith("<") }
+            val rawDateSnippet = scrubbed.restore(obj.optString("date_time_text", "").takeIf { it.isNotBlank() && it != "null" })
+            val upiRef = scrubbed.restore(obj.optString("upi_ref", "").takeIf { it.isNotBlank() && it != "null" })
+                ?.takeIf { it.isNotBlank() && !it.startsWith("<") }
             val mode = obj.optString("mode", SmsPaymentMode.OTHER)
                 .ifBlank { SmsPaymentMode.OTHER }
             val availBalPaise = if (obj.has("available_balance") && !obj.isNull("available_balance")) {
                 val bal = obj.optDouble("available_balance", -1.0)
                 if (bal >= 0.0) Math.round(bal * 100.0) else null
-            } else null
+            } else {
+                // Recover balance locally if scrubber replaced it with <BAL_AMT>
+                scrubbed.replacements["<BAL_AMT>"]?.let { SmsRegexEngine.parseInrAmountToPaise(it) }
+            }
 
             val parsedTs = SmsRegexEngine.parseSmsDateTimeMillis(rawDateSnippet, receivedAtMillis)
             val parsed = ParsedSmsData(
@@ -218,7 +226,8 @@ ${PromptSanitizer.UNTRUSTED_DATA_RULE}
                 isRefundOrReversal = obj.optBoolean("is_refund", false),
                 isAtmWithdrawal = obj.optBoolean("is_atm_withdrawal", false),
                 isSelfTransferHint = obj.optBoolean("is_self_transfer", false),
-                isCreditCardBillHint = obj.optBoolean("is_credit_card_bill", false)
+                isCreditCardBillHint = obj.optBoolean("is_credit_card_bill", false),
+                parseSource = SmsParseSource.GEMINI
             )
             SmsAiFallbackResult(
                 parsed = parsed,
@@ -296,17 +305,18 @@ Pick the single best category from Allowed categories.
         }
 
         val input = content { text(prompt) }
-        for (spec in chain) {
-            val res = runCatching {
+        for ((idx, spec) in chain.withIndex()) {
+            val attempt = runCatching {
                 withTimeout(spec.timeoutMs) {
-                    val sb = StringBuilder()
-                    modelFactory(spec).generateContentStream(input).collect { chunk ->
-                        chunk.text?.let { sb.append(it) }
-                    }
-                    sb.toString()
+                    modelFactory(spec).generateContent(input).text
                 }
-            }.getOrNull()
-            if (!res.isNullOrBlank()) return res
+            }
+            val text = attempt.getOrNull()
+            if (!text.isNullOrBlank()) return text
+            val errMsg = attempt.exceptionOrNull()?.message.orEmpty()
+            if (("429" in errMsg || "quota" in errMsg.lowercase() || "rate" in errMsg.lowercase()) && idx < chain.lastIndex) {
+                delay(700L * (idx + 1))
+            }
         }
         return null
     }

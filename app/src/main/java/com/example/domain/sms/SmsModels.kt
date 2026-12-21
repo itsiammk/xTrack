@@ -23,6 +23,7 @@ data class ParsedSmsData(
     val upiRef: String? = null,
     val mode: String = SmsPaymentMode.OTHER,
     val availableBalancePaise: Long? = null,
+    val creditLimitPaise: Long? = null,
     val bankHint: String? = null,
     val templateId: Long? = null,
     val templateLabel: String? = null,
@@ -30,7 +31,8 @@ data class ParsedSmsData(
     val isRefundOrReversal: Boolean = false,
     val isAtmWithdrawal: Boolean = false,
     val isSelfTransferHint: Boolean = false,
-    val isCreditCardBillHint: Boolean = false
+    val isCreditCardBillHint: Boolean = false,
+    val parseSource: String = SmsParseSource.REGEX
 )
 
 data class SmsConfidenceBreakdown(
@@ -51,6 +53,27 @@ sealed class SmsFilterDecision {
     data class Ignore(val reason: String) : SmsFilterDecision()
 }
 
+object SmsParseSource {
+    const val REGEX = "REGEX"
+    const val GEMINI = "GEMINI"
+    const val RULE = "RULE"
+    const val MANUAL = "MANUAL"
+    const val NOTIFICATION = "NOTIFICATION"
+}
+
+enum class RuleSaveScope {
+    JUST_THIS_ONCE,
+    ALWAYS_APPLY
+}
+
+data class CcBillDueInfo(
+    val totalDuePaise: Long,
+    val minDuePaise: Long? = null,
+    val dueEpochDay: Long? = null,
+    val cardLast4: String? = null,
+    val bankName: String? = null
+)
+
 data class SmsInboxMeta(
     val smsId: Long,
     val sender: String,
@@ -64,7 +87,20 @@ data class SmsInboxMeta(
     val isP2pCandidate: Boolean = false,
     val isUnknownAccount: Boolean = false,
     val suggestedAccountLabel: String? = null,
-    val appliedLearnedRule: Boolean = false
+    val appliedLearnedRule: Boolean = false,
+    val parseSource: String = SmsParseSource.REGEX,
+    val templateLabel: String? = null,
+    val templateId: Long? = null,
+    val refundOriginalTxId: Long? = null,
+    val refundHint: String? = null,
+    val balanceReconcileDiffPaise: Long? = null,
+    val anomalyAlert: String? = null,
+    val simSlot: Int = -1,
+    val ccDueAmountPaise: Long? = null,
+    val ccDueEpochDay: Long? = null,
+    val isCreditCardBillDue: Boolean = false,
+    val bodySignature: String? = null,
+    val channel: String = "SMS"
 )
 
 /**
@@ -235,6 +271,19 @@ object SmsInboxMetaCodec {
         if (meta.isUnknownAccount) put("isUnknownAccount", "true")
         meta.suggestedAccountLabel?.let { put("suggestedAccountLabel", it) }
         if (meta.appliedLearnedRule) put("appliedLearnedRule", "true")
+        if (meta.parseSource.isNotBlank()) put("parseSource", meta.parseSource)
+        meta.templateLabel?.let { put("templateLabel", it) }
+        meta.templateId?.let { put("templateId", it.toString()) }
+        meta.refundOriginalTxId?.let { put("refundOriginalTxId", it.toString()) }
+        meta.refundHint?.let { put("refundHint", it) }
+        meta.balanceReconcileDiffPaise?.let { put("balanceReconcileDiffPaise", it.toString()) }
+        meta.anomalyAlert?.let { put("anomalyAlert", it) }
+        if (meta.simSlot >= 0) put("simSlot", meta.simSlot.toString())
+        meta.ccDueAmountPaise?.let { put("ccDueAmountPaise", it.toString()) }
+        meta.ccDueEpochDay?.let { put("ccDueEpochDay", it.toString()) }
+        if (meta.isCreditCardBillDue) put("isCreditCardBillDue", "true")
+        meta.bodySignature?.let { put("bodySignature", it) }
+        if (meta.channel != "SMS") put("channel", meta.channel)
     }
 
     fun fromMap(map: Map<String, String>): SmsInboxMeta? {
@@ -252,8 +301,30 @@ object SmsInboxMetaCodec {
             isP2pCandidate = map["isP2pCandidate"] == "true",
             isUnknownAccount = map["isUnknownAccount"] == "true",
             suggestedAccountLabel = map["suggestedAccountLabel"],
-            appliedLearnedRule = map["appliedLearnedRule"] == "true"
+            appliedLearnedRule = map["appliedLearnedRule"] == "true",
+            parseSource = map["parseSource"].orEmpty().ifBlank { SmsParseSource.REGEX },
+            templateLabel = map["templateLabel"],
+            templateId = map["templateId"]?.toLongOrNull(),
+            refundOriginalTxId = map["refundOriginalTxId"]?.toLongOrNull(),
+            refundHint = map["refundHint"],
+            balanceReconcileDiffPaise = map["balanceReconcileDiffPaise"]?.toLongOrNull(),
+            anomalyAlert = map["anomalyAlert"],
+            simSlot = map["simSlot"]?.toIntOrNull() ?: -1,
+            ccDueAmountPaise = map["ccDueAmountPaise"]?.toLongOrNull(),
+            ccDueEpochDay = map["ccDueEpochDay"]?.toLongOrNull(),
+            isCreditCardBillDue = map["isCreditCardBillDue"] == "true",
+            bodySignature = map["bodySignature"],
+            channel = map["channel"].orEmpty().ifBlank { "SMS" }
         )
+    }
+
+    fun computeContentHash(sender: String, body: String, bucketMillis: Long): String {
+        val normalized = "${sender.trim().uppercase()}|${body.trim().replace(Regex("\\s+"), " ")}|${bucketMillis / 120_000L}"
+        var hash = 1125899906842597L // FNV-like 64-bit fast pure-Kotlin hash (no Android API dep)
+        for (c in normalized) {
+            hash = (hash * 31L) xor c.code.toLong()
+        }
+        return hash.toULong().toString(16)
     }
 
     fun encode(meta: SmsInboxMeta): String = SmsFieldMapCodec.encode(toMap(meta))

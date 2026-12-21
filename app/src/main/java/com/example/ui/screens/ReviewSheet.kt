@@ -23,6 +23,8 @@ import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.EditNote
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.SwapHoriz
+import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -30,6 +32,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -42,22 +45,31 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.ai.CommandType
 import com.example.ai.ProposedCommand
 import com.example.data.local.CategoryKind
+import com.example.domain.sms.RuleSaveScope
+import com.example.domain.sms.SmsInboxMetaCodec
+import com.example.domain.sms.SmsParseSource
+import com.example.domain.util.MoneyUtils
 import com.example.rewards.RewardOfferUi
 import com.example.ui.ReviewSession
 import com.example.ui.XTrackUiState
+import com.example.ui.components.XBadge
+import com.example.ui.components.XBadgeVariant
 import com.example.ui.components.XButton
 import com.example.ui.components.XButtonSize
 import com.example.ui.components.XButtonVariant
 import com.example.ui.components.XCard
 import com.example.ui.components.XDialog
 import com.example.ui.components.XInput
+import com.example.ui.components.XSegmentedControl
 import com.example.ui.components.XSeparator
 import com.example.ui.components.XSheet
 import com.example.ui.theme.XTheme
+import kotlin.math.abs
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -67,7 +79,8 @@ fun ReviewSheet(
     rewardOffers: List<RewardOfferUi> = emptyList(),
     onRefineWithAi: () -> Unit = {},
     onUpdateCommands: (List<ProposedCommand>) -> Unit,
-    onConfirm: () -> Unit,
+    onConfirm: (RuleSaveScope) -> Unit,
+    onNetRefund: (Long) -> Unit = {},
     onDiscardAll: () -> Unit,
     onKeepForLater: () -> Unit,
     onFileManually: () -> Unit,
@@ -79,6 +92,11 @@ fun ReviewSheet(
     val haptics = LocalHapticFeedback.current
     val commands = session.commands
     val hasRecentTx = session.latestTransaction != null
+    val smsMeta = remember(session.inboxItem.parsedJson, session.inboxItem.smsId) {
+        if (session.inboxItem.smsId != null) SmsInboxMetaCodec.extractFromCommandJson(session.inboxItem.parsedJson)
+        else null
+    }
+    var ruleScopeIndex by remember(session.inboxItem.id) { mutableIntStateOf(1) } // 0 = just once, 1 = always remember
 
     var showKeepDialog by remember { mutableStateOf(false) }
     var showEditRetryInput by remember { mutableStateOf(false) }
@@ -172,6 +190,43 @@ fun ReviewSheet(
         onDismiss = { showKeepDialog = true },
         title = "Review entries"
     ) {
+        if (smsMeta != null) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                val sourceLabel = when (smsMeta.parseSource) {
+                    SmsParseSource.GEMINI -> "GEMINI"
+                    SmsParseSource.RULE -> "RULE"
+                    SmsParseSource.NOTIFICATION -> "NOTIF"
+                    else -> "REGEX"
+                }
+                XBadge(text = sourceLabel, variant = XBadgeVariant.Secondary)
+                XBadge(
+                    text = "${smsMeta.confidence}%",
+                    variant = if (smsMeta.confidence >= 75) XBadgeVariant.Success else XBadgeVariant.Warning
+                )
+                if (smsMeta.channel == "NOTIFICATION") {
+                    XBadge(text = "Notif", variant = XBadgeVariant.Outline)
+                }
+                if (smsMeta.simSlot >= 0) {
+                    XBadge(text = "SIM ${smsMeta.simSlot + 1}", variant = XBadgeVariant.Outline)
+                }
+                if (smsMeta.sender.isNotBlank()) {
+                    Text(
+                        text = smsMeta.sender,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.mutedForeground,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+        }
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -186,7 +241,79 @@ fun ReviewSheet(
                 color = colors.mutedForeground
             )
         }
-        if (commands.any { it.isLocalFastDraft }) {
+        if (smsMeta?.refundOriginalTxId != null) {
+            val origTxId = smsMeta.refundOriginalTxId
+            Spacer(Modifier.height(8.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(colors.primary.copy(alpha = 0.08f))
+                    .border(1.dp, colors.primary.copy(alpha = 0.35f), RoundedCornerShape(8.dp))
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Possible refund match",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.foreground
+                    )
+                    Text(
+                        text = smsMeta.refundHint ?: "Matches a recent expense. Net it off instead of recording income.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.mutedForeground
+                    )
+                }
+                XButton(
+                    onClick = { onNetRefund(origTxId) },
+                    size = XButtonSize.Sm,
+                    modifier = Modifier.testTag("review_net_refund_button")
+                ) {
+                    Text("Net off")
+                }
+            }
+        }
+        val balanceDiff = smsMeta?.balanceReconcileDiffPaise
+        val anomalyAlert = smsMeta?.anomalyAlert
+        if ((balanceDiff != null && balanceDiff != 0L) || !anomalyAlert.isNullOrBlank()) {
+            Spacer(Modifier.height(8.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(colors.warning.copy(alpha = 0.1f))
+                    .border(1.dp, colors.warning.copy(alpha = 0.4f), RoundedCornerShape(8.dp))
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.WarningAmber,
+                    contentDescription = null,
+                    tint = colors.warning,
+                    modifier = Modifier.size(16.dp)
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    if (balanceDiff != null && balanceDiff != 0L) {
+                        Text(
+                            text = "Bank balance differs by ${MoneyUtils.formatInr(abs(balanceDiff))}",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.foreground
+                        )
+                    }
+                    if (!anomalyAlert.isNullOrBlank()) {
+                        Text(
+                            text = anomalyAlert,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.mutedForeground
+                        )
+                    }
+                }
+            }
+        }
+        if (commands.any { it.isLocalFastDraft } || smsMeta != null) {
             Spacer(Modifier.height(8.dp))
             Row(
                 modifier = Modifier
@@ -201,19 +328,28 @@ fun ReviewSheet(
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.weight(1f).padding(end = 6.dp)
                 ) {
                     Icon(
-                        imageVector = Icons.Outlined.Bolt,
+                        imageVector = if (smsMeta != null) Icons.Outlined.Shield else Icons.Outlined.Bolt,
                         contentDescription = null,
                         tint = colors.success,
                         modifier = Modifier.size(16.dp)
                     )
-                    Text(
-                        text = "Instant offline draft",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = colors.foreground
-                    )
+                    Column {
+                        Text(
+                            text = if (smsMeta != null) "Review parsed SMS" else "Instant offline draft",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = colors.foreground
+                        )
+                        if (smsMeta != null) {
+                            Text(
+                                text = "PII scrubbed locally before AI",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.mutedForeground
+                            )
+                        }
+                    }
                 }
                 XButton(
                     onClick = onRefineWithAi,
@@ -391,6 +527,16 @@ fun ReviewSheet(
             )
         }
 
+        if (smsMeta != null && confirmable.isNotEmpty()) {
+            Spacer(Modifier.height(10.dp))
+            XSegmentedControl(
+                options = listOf("Just this once", "Always remember"),
+                selectedIndex = ruleScopeIndex,
+                onSelect = { ruleScopeIndex = it },
+                modifier = Modifier.testTag("review_rule_scope_toggle")
+            )
+        }
+
         Spacer(Modifier.height(12.dp))
         XSeparator()
         Spacer(Modifier.height(12.dp))
@@ -411,7 +557,12 @@ fun ReviewSheet(
             XButton(
                 onClick = {
                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                    onConfirm()
+                    val scope = if (smsMeta != null && ruleScopeIndex == 0) {
+                        RuleSaveScope.JUST_THIS_ONCE
+                    } else {
+                        RuleSaveScope.ALWAYS_APPLY
+                    }
+                    onConfirm(scope)
                 },
                 enabled = allValid,
                 modifier = Modifier.testTag("review_confirm_button")

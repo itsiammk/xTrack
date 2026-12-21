@@ -32,9 +32,10 @@ import com.example.rewards.RewardRedemptionEntity
         RewardRedemptionEntity::class,
         SmsRawEntity::class,
         ParseTemplateEntity::class,
-        MerchantMemoryEntity::class
+        MerchantMemoryEntity::class,
+        SmsEditRuleEntity::class
     ],
-    version = 7,
+    version = 8,
     exportSchema = false
 )
 abstract class XTrackDatabase : RoomDatabase() {
@@ -54,6 +55,7 @@ abstract class XTrackDatabase : RoomDatabase() {
     abstract fun smsRawDao(): SmsRawDao
     abstract fun parseTemplateDao(): ParseTemplateDao
     abstract fun merchantMemoryDao(): MerchantMemoryDao
+    abstract fun smsEditRuleDao(): SmsEditRuleDao
 
     companion object {
         const val DB_NAME = "xtrack.db"
@@ -207,6 +209,60 @@ abstract class XTrackDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_7_8 = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `sms_raw` ADD COLUMN `contentHash` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `sms_raw` ADD COLUMN `simSlot` INTEGER NOT NULL DEFAULT -1")
+                db.execSQL("ALTER TABLE `sms_raw` ADD COLUMN `source` TEXT NOT NULL DEFAULT 'LIVE'")
+                db.execSQL("ALTER TABLE `sms_raw` ADD COLUMN `dropReason` TEXT")
+                db.execSQL("ALTER TABLE `sms_raw` ADD COLUMN `retryCount` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `sms_raw` ADD COLUMN `lastError` TEXT")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_sms_raw_contentHash` ON `sms_raw` (`contentHash`)")
+
+                db.execSQL("ALTER TABLE `parse_templates` ADD COLUMN `version` INTEGER NOT NULL DEFAULT 1")
+                db.execSQL("ALTER TABLE `parse_templates` ADD COLUMN `isEnabled` INTEGER NOT NULL DEFAULT 1")
+                db.execSQL("ALTER TABLE `parse_templates` ADD COLUMN `hitCount` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `parse_templates` ADD COLUMN `missCount` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `parse_templates` ADD COLUMN `lastMatchedAt` INTEGER")
+                db.execSQL("ALTER TABLE `parse_templates` ADD COLUMN `templateKey` TEXT")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_parse_templates_templateKey` ON `parse_templates` (`templateKey`)")
+
+                db.execSQL("ALTER TABLE `merchant_memory` ADD COLUMN `preferredAccountId` INTEGER")
+                db.execSQL("ALTER TABLE `merchant_memory` ADD COLUMN `personId` INTEGER")
+                db.execSQL("ALTER TABLE `merchant_memory` ADD COLUMN `hitCount` INTEGER NOT NULL DEFAULT 1")
+                db.execSQL("ALTER TABLE `merchant_memory` ADD COLUMN `source` TEXT NOT NULL DEFAULT 'USER'")
+                db.execSQL("ALTER TABLE `merchant_memory` ADD COLUMN `updatedAt` INTEGER NOT NULL DEFAULT 0")
+
+                db.execSQL("ALTER TABLE `reward_accounts` ADD COLUMN `blueprintId` TEXT")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `sms_edit_rules` (
+                        `id` TEXT PRIMARY KEY NOT NULL,
+                        `kind` TEXT NOT NULL,
+                        `signature` TEXT NOT NULL,
+                        `targetCommandType` TEXT NOT NULL,
+                        `preferredPayee` TEXT,
+                        `preferredCategoryName` TEXT,
+                        `preferredAccountId` INTEGER,
+                        `preferredAccountName` TEXT,
+                        `preferredToAccountId` INTEGER,
+                        `preferredToAccountName` TEXT,
+                        `preferredPersonName` TEXT,
+                        `preferredNote` TEXT,
+                        `sourceAccountLast4` TEXT,
+                        `sampleSnippet` TEXT,
+                        `hitCount` INTEGER NOT NULL,
+                        `updatedAtMillis` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_sms_edit_rules_kind` ON `sms_edit_rules` (`kind`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_sms_edit_rules_signature` ON `sms_edit_rules` (`signature`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_sms_edit_rules_updatedAtMillis` ON `sms_edit_rules` (`updatedAtMillis`)")
+            }
+        }
+
         @Volatile
         private var INSTANCE: XTrackDatabase? = null
 
@@ -224,7 +280,8 @@ abstract class XTrackDatabase : RoomDatabase() {
                         MIGRATION_3_4,
                         MIGRATION_4_5,
                         MIGRATION_5_6,
-                        MIGRATION_6_7
+                        MIGRATION_6_7,
+                        MIGRATION_7_8
                     )
                     .build()
                     .also { INSTANCE = it }

@@ -7,6 +7,7 @@ import com.example.data.local.InboxItemEntity
 import com.example.data.local.LedgerEntryEntity
 import com.example.data.local.LedgerKind
 import com.example.data.local.MerchantMemoryType
+import com.example.data.local.SmsEditRuleEntity
 import com.example.data.local.SmsPaymentMode
 import com.example.data.local.TransactionEntity
 import com.example.data.local.TransactionType
@@ -171,27 +172,35 @@ object SmsEditRuleCodec {
         val withAcc = rules.filter { it.preferredAccountId != null }
         if (withAcc.isEmpty()) return null
 
+        val senderCore = SmsMessageFilter.extractSenderCore(sender)
         val clean4 = normalizeLast4(last4)
+
+        // 1. Exact (sender + last4) account rule — prevents cross-bank last4 collision!
         if (clean4 != null) {
             val exactL4Sig = buildAccountLast4Signature(sender, clean4)
             withAcc.firstOrNull { it.kind == SmsEditRuleKind.ACCOUNT && it.signature == exactL4Sig }
                 ?.let { return it }
-            withAcc.firstOrNull {
-                it.kind == SmsEditRuleKind.ACCOUNT &&
-                    it.signature.startsWith("L4|") &&
-                    normalizeLast4(it.sourceAccountLast4) == clean4
-            }?.let { return it }
+            // Only match another bank's L4 rule if sender itself is blank/generic
+            if (senderCore.isBlank() || senderCore == "ANY" || senderCore == "SMS") {
+                withAcc.firstOrNull {
+                    it.kind == SmsEditRuleKind.ACCOUNT &&
+                        it.signature.startsWith("L4|") &&
+                        normalizeLast4(it.sourceAccountLast4) == clean4
+                }?.let { return it }
+            }
         }
 
+        // 2. Exact normalized body-shape rule (also supports creating a new account for an SMS body and auto-assigning next time!)
         val msgSig = buildMessageSignature(sender, body)
         withAcc.firstOrNull { rule ->
-            rule.kind == SmsEditRuleKind.MESSAGE &&
+            (rule.kind == SmsEditRuleKind.MESSAGE || rule.kind == SmsEditRuleKind.ACCOUNT) &&
                 rule.signature == msgSig &&
                 (clean4 == null ||
                     normalizeLast4(rule.sourceAccountLast4) == null ||
                     normalizeLast4(rule.sourceAccountLast4) == clean4)
         }?.let { return it }
 
+        // 3. Sender-only or merchant fallback when no last4 is present
         if (clean4 == null) {
             val sndSig = buildAccountSenderSignature(sender)
             withAcc.firstOrNull { it.kind == SmsEditRuleKind.ACCOUNT && it.signature == sndSig }
@@ -332,12 +341,59 @@ class SmsEditLearner(
     private val prefs: PreferencesRepository,
     private val merchantMemory: MerchantMemoryManager = MerchantMemoryManager(db)
 ) {
+    private var migratedLegacy = false
 
-    suspend fun loadRules(): List<SmsEditRule> =
-        SmsEditRuleCodec.decode(prefs.getCurrent().smsEditRulesJson)
+    private fun SmsEditRuleEntity.toDomain() = SmsEditRule(
+        id = id, kind = kind, signature = signature, targetCommandType = targetCommandType,
+        preferredPayee = preferredPayee, preferredCategoryName = preferredCategoryName,
+        preferredAccountId = preferredAccountId, preferredAccountName = preferredAccountName,
+        preferredToAccountId = preferredToAccountId, preferredToAccountName = preferredToAccountName,
+        preferredPersonName = preferredPersonName, preferredNote = preferredNote,
+        sourceAccountLast4 = sourceAccountLast4, sampleSnippet = sampleSnippet,
+        hitCount = hitCount, updatedAtMillis = updatedAtMillis
+    )
 
-    suspend fun findMatchingRule(sender: String, body: String, merchantRaw: String?): SmsEditRule? {
-        val rules = loadRules()
+    private fun SmsEditRule.toEntity() = SmsEditRuleEntity(
+        id = id, kind = kind, signature = signature, targetCommandType = targetCommandType,
+        preferredPayee = preferredPayee, preferredCategoryName = preferredCategoryName,
+        preferredAccountId = preferredAccountId, preferredAccountName = preferredAccountName,
+        preferredToAccountId = preferredToAccountId, preferredToAccountName = preferredToAccountName,
+        preferredPersonName = preferredPersonName, preferredNote = preferredNote,
+        sourceAccountLast4 = sourceAccountLast4, sampleSnippet = sampleSnippet,
+        hitCount = hitCount, updatedAtMillis = updatedAtMillis
+    )
+
+    private suspend fun ensureMigratedFromDataStore() {
+        if (migratedLegacy) return
+        val legacyJson = prefs.getCurrent().smsEditRulesJson
+        if (legacyJson.isNotBlank() && legacyJson != "[]" && db.smsEditRuleDao().count() == 0) {
+            val decoded = SmsEditRuleCodec.decode(legacyJson)
+            if (decoded.isNotEmpty()) {
+                db.smsEditRuleDao().upsertAll(decoded.map { it.toEntity() })
+            }
+        }
+        migratedLegacy = true
+    }
+
+    suspend fun loadRules(): List<SmsEditRule> {
+        ensureMigratedFromDataStore()
+        val roomRules = db.smsEditRuleDao().getAll().map { it.toDomain() }
+        return if (roomRules.isNotEmpty()) roomRules
+        else SmsEditRuleCodec.decode(prefs.getCurrent().smsEditRulesJson)
+    }
+
+    suspend fun syncRulesSnapshotToPrefs(rules: List<SmsEditRule>) {
+        // Keep DataStore mirror updated so existing reactive UI observers stay instant
+        prefs.setSmsEditRulesJson(SmsEditRuleCodec.encode(rules.take(250)))
+    }
+
+    suspend fun findMatchingRule(
+        sender: String,
+        body: String,
+        merchantRaw: String?,
+        preloadedRules: List<SmsEditRule>? = null
+    ): SmsEditRule? {
+        val rules = preloadedRules ?: loadRules()
         return SmsEditRuleCodec.findBestMatch(rules, sender, body, merchantRaw)
     }
 
@@ -345,10 +401,18 @@ class SmsEditLearner(
         sender: String,
         body: String,
         last4: String?,
-        merchantRaw: String?
+        merchantRaw: String?,
+        preloadedRules: List<SmsEditRule>? = null
     ): SmsEditRule? {
-        val rules = loadRules()
+        val rules = preloadedRules ?: loadRules()
         return SmsEditRuleCodec.findLearnedAccountRule(rules, sender, body, last4, merchantRaw)
+    }
+
+    suspend fun updateRule(rule: SmsEditRule) {
+        ensureMigratedFromDataStore()
+        val updated = rule.copy(updatedAtMillis = System.currentTimeMillis())
+        db.smsEditRuleDao().upsert(updated.toEntity())
+        syncRulesSnapshotToPrefs(db.smsEditRuleDao().getAll().map { it.toDomain() })
     }
 
     /**
@@ -360,8 +424,10 @@ class SmsEditLearner(
         inboxItem: InboxItemEntity,
         originalCommands: List<ProposedCommand>,
         confirmedCommands: List<ProposedCommand>,
-        categories: List<CategoryEntity>
+        categories: List<CategoryEntity>,
+        scope: RuleSaveScope = RuleSaveScope.ALWAYS_APPLY
     ): Boolean {
+        if (scope == RuleSaveScope.JUST_THIS_ONCE) return false
         val meta = SmsInboxMetaCodec.extractFromCommandJson(inboxItem.parsedJson)
         if (inboxItem.smsId == null && meta == null) return false
 
@@ -480,24 +546,20 @@ class SmsEditLearner(
     }
 
     suspend fun deleteRuleById(ruleId: String) {
-        val current = loadRules()
-        val updated = current.filterNot { it.id == ruleId }
-        if (updated.size != current.size) {
-            prefs.setSmsEditRulesJson(SmsEditRuleCodec.encode(updated))
-        }
+        ensureMigratedFromDataStore()
+        db.smsEditRuleDao().deleteById(ruleId)
+        syncRulesSnapshotToPrefs(db.smsEditRuleDao().getAll().map { it.toDomain() })
     }
 
     suspend fun deleteRulesBulk(ruleIds: Set<String>, merchantKeys: Set<String>) {
         if (ruleIds.isEmpty() && merchantKeys.isEmpty()) return
+        ensureMigratedFromDataStore()
         for (k in merchantKeys) {
             db.merchantMemoryDao().deleteByKey(k)
         }
-        val current = loadRules()
         val allRemovedIds = ruleIds + merchantKeys.map { "mer:$it" }
-        val updated = current.filterNot { it.id in allRemovedIds }
-        if (updated.size != current.size) {
-            prefs.setSmsEditRulesJson(SmsEditRuleCodec.encode(updated))
-        }
+        db.smsEditRuleDao().deleteByIds(allRemovedIds)
+        syncRulesSnapshotToPrefs(db.smsEditRuleDao().getAll().map { it.toDomain() })
     }
 
     suspend fun deleteRulesForMerchantKey(merchantKey: String) {
@@ -506,6 +568,12 @@ class SmsEditLearner(
         deleteRuleById(ruleId)
     }
 
+    /**
+     * Remembers account mapping by BOTH:
+     * 1. (sender + last4) when 4 digits exist, AND
+     * 2. Normalized SMS message body signature — so the next time a message with the same body
+     *    shape arrives, it is automatically assigned to the account the user created/selected!
+     */
     suspend fun rememberAccountMapping(
         sender: String,
         last4: String?,
@@ -514,30 +582,29 @@ class SmsEditLearner(
         accountName: String,
         cmdTypeHint: String = CommandType.EXPENSE
     ) {
+        ensureMigratedFromDataStore()
         val cleanLast4 = SmsEditRuleCodec.normalizeLast4(last4)
         val senderCore = SmsMessageFilter.extractSenderCore(sender)
-        if (cleanLast4 == null && senderCore.isBlank()) return
+        val cleanBody = body?.trim().orEmpty()
+        if (cleanLast4 == null && senderCore.isBlank() && cleanBody.isBlank()) return
 
         val now = System.currentTimeMillis()
-        val snippet = body?.trim()?.replace('\n', ' ')?.take(72)
-        val currentRules = loadRules().toMutableList()
+        val snippet = cleanBody.replace('\n', ' ').take(72).takeIf { it.isNotBlank() }
 
-        fun upsert(rule: SmsEditRule) {
-            val idx = currentRules.indexOfFirst { it.id == rule.id }
-            if (idx >= 0) {
-                val prev = currentRules[idx]
-                currentRules[idx] = rule.copy(
+        suspend fun upsertDb(rule: SmsEditRule) {
+            val prev = db.smsEditRuleDao().getById(rule.id)
+            val merged = if (prev != null) {
+                rule.copy(
                     hitCount = prev.hitCount + 1,
                     sampleSnippet = rule.sampleSnippet ?: prev.sampleSnippet
                 )
-            } else {
-                currentRules.add(0, rule)
-            }
+            } else rule
+            db.smsEditRuleDao().upsert(merged.toEntity())
         }
 
         if (cleanLast4 != null) {
             val sig = SmsEditRuleCodec.buildAccountLast4Signature(sender, cleanLast4)
-            upsert(
+            upsertDb(
                 SmsEditRule(
                     id = "acc:$sig",
                     kind = SmsEditRuleKind.ACCOUNT,
@@ -550,9 +617,26 @@ class SmsEditLearner(
                     updatedAtMillis = now
                 )
             )
-        } else {
+        }
+        if (cleanBody.isNotBlank()) {
+            // Exact body-shape rule: guarantees messages with same body auto-assign to this account!
+            val bodySig = SmsEditRuleCodec.buildMessageSignature(sender, cleanBody)
+            upsertDb(
+                SmsEditRule(
+                    id = "accbody:$bodySig",
+                    kind = SmsEditRuleKind.ACCOUNT,
+                    signature = bodySig,
+                    targetCommandType = cmdTypeHint,
+                    preferredAccountId = accountId,
+                    preferredAccountName = accountName,
+                    sourceAccountLast4 = cleanLast4,
+                    sampleSnippet = snippet,
+                    updatedAtMillis = now
+                )
+            )
+        } else if (cleanLast4 == null && senderCore.isNotBlank()) {
             val sig = SmsEditRuleCodec.buildAccountSenderSignature(sender)
-            upsert(
+            upsertDb(
                 SmsEditRule(
                     id = "acc:$sig",
                     kind = SmsEditRuleKind.ACCOUNT,
@@ -566,10 +650,7 @@ class SmsEditLearner(
             )
         }
 
-        val accRules = currentRules.filter { it.kind == SmsEditRuleKind.ACCOUNT }.sortedByDescending { it.updatedAtMillis }
-        val otherRules = currentRules.filter { it.kind != SmsEditRuleKind.ACCOUNT }.sortedByDescending { it.updatedAtMillis }
-        val combined = (accRules + otherRules).take(200)
-        prefs.setSmsEditRulesJson(SmsEditRuleCodec.encode(combined))
+        syncRulesSnapshotToPrefs(db.smsEditRuleDao().getAll().map { it.toDomain() })
     }
 
     private suspend fun saveRulesForSms(
@@ -691,45 +772,56 @@ class SmsEditLearner(
             }
         }
 
-        // Keep up to 200 most recently used edit rules (prioritizing ACCOUNT rules)
-        val accRules = currentRules.filter { it.kind == SmsEditRuleKind.ACCOUNT }.sortedByDescending { it.updatedAtMillis }
-        val otherRules = currentRules.filter { it.kind != SmsEditRuleKind.ACCOUNT }.sortedByDescending { it.updatedAtMillis }
-        val trimmed = (accRules + otherRules).take(200)
-        prefs.setSmsEditRulesJson(SmsEditRuleCodec.encode(trimmed))
+        // Persist all learned rules cleanly in Room (no 200-cap eviction!) and mirror snapshot to DataStore
+        ensureMigratedFromDataStore()
+        val toSave = currentRules.filter { it.updatedAtMillis == now }
+        if (toSave.isNotEmpty()) {
+            db.smsEditRuleDao().upsertAll(toSave.map { it.toEntity() })
+        }
+        syncRulesSnapshotToPrefs(db.smsEditRuleDao().getAll().map { it.toDomain() })
 
-        // Mirror into Room merchant_memory so Auto Capture screen & category hints stay unified
+        // Mirror into Room merchant_memory ONLY for unambiguous types — NEVER map REPAYMENT_* as fresh LEND/BORROW!
         val memType = when (targetType) {
             CommandType.INCOME -> MerchantMemoryType.INCOME
             CommandType.TRANSFER -> MerchantMemoryType.TRANSFER
-            CommandType.LEND, CommandType.REPAYMENT_PAID -> MerchantMemoryType.LEDGER_LEND
-            CommandType.BORROW, CommandType.REPAYMENT_RECEIVED -> MerchantMemoryType.LEDGER_BORROW
+            CommandType.LEND -> MerchantMemoryType.LEDGER_LEND
+            CommandType.BORROW -> MerchantMemoryType.LEDGER_BORROW
+            CommandType.REPAYMENT_PAID, CommandType.REPAYMENT_RECEIVED -> null
             else -> MerchantMemoryType.EXPENSE
         }
-        val memCategory = when (targetType) {
-            CommandType.TRANSFER -> "Transfer"
-            CommandType.LEND, CommandType.BORROW, CommandType.REPAYMENT_RECEIVED, CommandType.REPAYMENT_PAID -> "People Ledger"
-            else -> cleanCat.orEmpty()
-        }
-        val displayLabel = cleanPayee ?: cleanPerson ?: origMerchantRaw?.trim().orEmpty()
-        if (origKey.isNotEmpty() && displayLabel.isNotBlank()) {
-            db.merchantMemoryDao().upsert(
-                com.example.data.local.MerchantMemoryEntity(
-                    merchantKey = origKey,
-                    displayName = displayLabel,
-                    category = memCategory,
-                    type = memType
+        if (memType != null) {
+            val memCategory = when (targetType) {
+                CommandType.TRANSFER -> "Transfer"
+                CommandType.LEND, CommandType.BORROW -> "People Ledger"
+                else -> cleanCat.orEmpty()
+            }
+            val displayLabel = cleanPayee ?: cleanPerson ?: origMerchantRaw?.trim().orEmpty()
+            if (origKey.isNotEmpty() && displayLabel.isNotBlank()) {
+                db.merchantMemoryDao().upsert(
+                    com.example.data.local.MerchantMemoryEntity(
+                        merchantKey = origKey,
+                        displayName = displayLabel,
+                        category = memCategory,
+                        type = memType,
+                        preferredAccountId = accountId,
+                        source = "USER",
+                        updatedAt = now
+                    )
                 )
-            )
-        }
-        if (finalKey.isNotEmpty() && finalKey != origKey && displayLabel.isNotBlank()) {
-            db.merchantMemoryDao().upsert(
-                com.example.data.local.MerchantMemoryEntity(
-                    merchantKey = finalKey,
-                    displayName = displayLabel,
-                    category = memCategory,
-                    type = memType
+            }
+            if (finalKey.isNotEmpty() && finalKey != origKey && displayLabel.isNotBlank()) {
+                db.merchantMemoryDao().upsert(
+                    com.example.data.local.MerchantMemoryEntity(
+                        merchantKey = finalKey,
+                        displayName = displayLabel,
+                        category = memCategory,
+                        type = memType,
+                        preferredAccountId = accountId,
+                        source = "USER",
+                        updatedAt = now
+                    )
                 )
-            )
+            }
         }
     }
 

@@ -18,6 +18,9 @@ interface RewardDao {
     @Query("SELECT * FROM reward_accounts ORDER BY sortOrder ASC, id ASC")
     suspend fun getAccounts(): List<RewardAccountEntity>
 
+    @Query("SELECT * FROM reward_accounts WHERE UPPER(blueprintId) = UPPER(:blueprintId) LIMIT 1")
+    suspend fun getAccountByBlueprintId(blueprintId: String): RewardAccountEntity?
+
     @Query("SELECT COUNT(*) FROM reward_accounts")
     suspend fun countAccounts(): Int
 

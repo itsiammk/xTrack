@@ -52,11 +52,15 @@ import com.example.domain.ExecutionUndoBatch
 import com.example.domain.sms.HistoricalSmsPreview
 import com.example.domain.sms.HistoricalSmsProgress
 import com.example.domain.sms.MerchantNormalizer
+import com.example.domain.sms.RuleSaveScope
+import com.example.domain.sms.SmsEditRule
 import com.example.domain.sms.SmsEditRuleCodec
 import com.example.domain.sms.SmsInboxMetaCodec
 import com.example.domain.sms.SmsTrackedSenderCodec
+import com.example.domain.sms.TesterPreviewResult
 import com.example.domain.sms.TrackedSenderRule
 import com.example.domain.util.DateUtils
+import com.example.platform.SmsCatchUpWorker
 import com.example.ui.theme.AppColorTheme
 import com.example.ui.theme.ColorThemeMode
 import com.example.ui.theme.ThemeMode
@@ -160,8 +164,10 @@ data class XTrackUiState(
     val isTestingApiKey: Boolean = false,
     val apiKeyTestResult: ApiKeyTestResult? = null,
     val smsRawLogs: List<SmsRawEntity> = emptyList(),
+    val ignoredSmsLogs: List<SmsRawEntity> = emptyList(),
     val parseTemplates: List<ParseTemplateEntity> = emptyList(),
     val merchantMemories: List<MerchantMemoryEntity> = emptyList(),
+    val smsEditRules: List<SmsEditRule> = emptyList(),
     val viewingSourceSms: SmsRawEntity? = null,
     val showHistoricalScanSheet: Boolean = false,
     val isScanningHistoricalPreview: Boolean = false,
@@ -199,6 +205,7 @@ class XTrackViewModel(application: Application) : AndroidViewModel(application) 
 
     private var lastUndoBatch: ExecutionUndoBatch? = null
     private var askDataJob: Job? = null
+    private var historicalScanJob: Job? = null
     private var lastTodayNotifSignature: String? = null
 
     init {
@@ -242,16 +249,41 @@ class XTrackViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             combine(
                 container.db.smsRawDao().observeRecent(250),
+                container.db.smsRawDao().observeIgnored(100),
                 container.db.parseTemplateDao().observeAll(),
-                container.db.merchantMemoryDao().observeAll()
-            ) { raw, tpls, memories ->
-                Triple(raw, tpls, memories)
-            }.collect { (raw, tpls, memories) ->
+                container.db.merchantMemoryDao().observeAll(),
+                container.db.smsEditRuleDao().observeAll()
+            ) { raw, ignored, tpls, memories, ruleEntities ->
+                val rules = ruleEntities.map { e ->
+                    SmsEditRule(
+                        id = e.id,
+                        kind = e.kind,
+                        signature = e.signature,
+                        targetCommandType = e.targetCommandType,
+                        preferredPayee = e.preferredPayee,
+                        preferredCategoryName = e.preferredCategoryName,
+                        preferredAccountId = e.preferredAccountId,
+                        preferredAccountName = e.preferredAccountName,
+                        preferredToAccountId = e.preferredToAccountId,
+                        preferredToAccountName = e.preferredToAccountName,
+                        preferredPersonName = e.preferredPersonName,
+                        preferredNote = e.preferredNote,
+                        sourceAccountLast4 = e.sourceAccountLast4,
+                        sampleSnippet = e.sampleSnippet,
+                        hitCount = e.hitCount,
+                        updatedAtMillis = e.updatedAtMillis
+                    )
+                }
+                Triple(Triple(raw, ignored, tpls), memories, rules)
+            }.collect { (trio, memories, rules) ->
+                val (raw, ignored, tpls) = trio
                 _uiState.update {
                     it.copy(
                         smsRawLogs = raw,
+                        ignoredSmsLogs = ignored,
                         parseTemplates = tpls,
-                        merchantMemories = memories
+                        merchantMemories = memories,
+                        smsEditRules = rules
                     )
                 }
             }
@@ -614,14 +646,15 @@ class XTrackViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun confirmReview() {
+    fun confirmReview(ruleScope: RuleSaveScope = RuleSaveScope.ALWAYS_APPLY) {
         val session = _uiState.value.activeReview ?: return
         viewModelScope.launch {
             executeAndFinalizeBatch(
                 inboxItem = session.inboxItem,
                 originalCommands = session.originalCommands,
                 confirmedCommands = session.commands,
-                quickSave = false
+                quickSave = false,
+                ruleScope = ruleScope
             )
         }
     }
@@ -630,7 +663,8 @@ class XTrackViewModel(application: Application) : AndroidViewModel(application) 
         inboxItem: InboxItemEntity,
         originalCommands: List<ProposedCommand>,
         confirmedCommands: List<ProposedCommand>,
-        quickSave: Boolean
+        quickSave: Boolean,
+        ruleScope: RuleSaveScope = RuleSaveScope.ALWAYS_APPLY
     ) {
         try {
             val batch = executor.executeConfirmed(
@@ -648,12 +682,24 @@ class XTrackViewModel(application: Application) : AndroidViewModel(application) 
             prefsRepo.saveHabits(updatedHabits)
 
             val (learnedSmsRule, updatedPendingSmsCount) = withContext(Dispatchers.IO) {
+                val meta = SmsInboxMetaCodec.extractFromCommandJson(inboxItem.parsedJson)
                 val learned = container.smsEditLearner.learnFromInboxConfirmation(
                     inboxItem = inboxItem,
                     originalCommands = originalCommands,
                     confirmedCommands = confirmedCommands,
-                    categories = _uiState.value.categories
+                    categories = _uiState.value.categories,
+                    scope = ruleScope
                 )
+                // Record correction against the regex template so noisy templates auto-quarantine
+                if (inboxItem.smsId != null && meta?.templateId != null && originalCommands != confirmedCommands) {
+                    val orig = originalCommands.firstOrNull()
+                    val conf = confirmedCommands.firstOrNull()
+                    val materialCorrection = orig != null && conf != null &&
+                        (orig.type != conf.type || orig.amountPaise != conf.amountPaise)
+                    if (materialCorrection) {
+                        container.smsProcessorPipeline.recordTemplateCorrection(meta.templateId)
+                    }
+                }
                 var propagated = 0
                 if (inboxItem.smsId != null && learned) {
                     val chosenAccId = confirmedCommands.firstOrNull {
@@ -663,12 +709,15 @@ class XTrackViewModel(application: Application) : AndroidViewModel(application) 
                         _uiState.value.accounts.firstOrNull { it.id == id } ?: container.db.accountDao().getById(id)
                     }
                     if (chosenAcc != null) {
-                        val meta = SmsInboxMetaCodec.extractFromCommandJson(inboxItem.parsedJson)
                         val rawSms = container.db.smsRawDao().getById(inboxItem.smsId)
+                        val senderStr = rawSms?.sender ?: meta?.sender.orEmpty()
+                        val bodyStr = rawSms?.body ?: inboxItem.rawText
+                        val bodySig = meta?.bodySignature ?: SmsEditRuleCodec.buildMessageSignature(senderStr, bodyStr)
                         propagated = container.smsProcessorPipeline.applyLearnedAccountToPendingInbox(
                             account = chosenAcc,
-                            sender = rawSms?.sender ?: meta?.sender.orEmpty(),
+                            sender = senderStr,
                             last4 = meta?.accountLast4,
+                            bodySignature = bodySig,
                             excludeInboxId = inboxItem.id
                         )
                     }
@@ -2076,9 +2125,57 @@ class XTrackViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun previewHistoricalSmsCustomDateTime(startMillis: Long, endMillis: Long) {
+        historicalScanJob?.cancel()
+        historicalScanJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isScanningHistoricalPreview = true,
+                    historicalScanError = null,
+                    historicalScanProgress = null
+                )
+            }
+            try {
+                val preview = container.smsHistoricalScanner.previewCustomDateTimeRange(startMillis, endMillis)
+                _uiState.update {
+                    it.copy(
+                        isScanningHistoricalPreview = false,
+                        historicalScanPreview = preview
+                    )
+                }
+            } catch (e: CancellationException) {
+                _uiState.update { it.copy(isScanningHistoricalPreview = false) }
+                throw e
+            } catch (t: Throwable) {
+                Log.e(TAG, "Custom date-time SMS preview failed", t)
+                _uiState.update {
+                    it.copy(
+                        isScanningHistoricalPreview = false,
+                        historicalScanError = t.localizedMessage ?: "Couldn't read SMS inbox."
+                    )
+                }
+            }
+        }
+    }
+
+    fun cancelHistoricalSmsScan() {
+        historicalScanJob?.cancel()
+        historicalScanJob = null
+        _uiState.update {
+            it.copy(
+                isScanningHistoricalPreview = false,
+                historicalScanProgress = it.historicalScanProgress?.copy(
+                    phase = "Scan cancelled",
+                    isFinished = true
+                )
+            )
+        }
+    }
+
     fun startHistoricalSmsImport(allowGeminiFallback: Boolean) {
         val preview = _uiState.value.historicalScanPreview ?: return
-        viewModelScope.launch {
+        historicalScanJob?.cancel()
+        historicalScanJob = viewModelScope.launch {
             _uiState.update { it.copy(historicalScanError = null) }
             try {
                 val finalProgress = container.smsHistoricalScanner.importBatch(
@@ -2102,6 +2199,88 @@ class XTrackViewModel(application: Application) : AndroidViewModel(application) 
                     )
                 }
             }
+        }
+    }
+
+    fun bulkApproveSmsInbox(ids: Set<Long>) {
+        if (ids.isEmpty()) return
+        viewModelScope.launch {
+            val count = withContext(Dispatchers.IO) {
+                container.smsProcessorPipeline.bulkApproveInbox(ids)
+            }
+            emitToast(
+                if (count == 0) "No ready items could be auto-approved (check account/P2P)"
+                else "Approved $count SMS draft${if (count == 1) "" else "s"}"
+            )
+        }
+    }
+
+    fun netRefundInboxItem(inboxId: Long, originalTxId: Long) {
+        viewModelScope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                container.smsProcessorPipeline.netRefundInboxItem(inboxId, originalTxId)
+            }
+            emitToast(
+                if (ok) "Refund netted off against original expense"
+                else "Couldn't find original expense to net off"
+            )
+        }
+    }
+
+    fun rescueDroppedSms(smsId: Long) {
+        viewModelScope.launch {
+            val outcome = withContext(Dispatchers.IO) {
+                container.smsProcessorPipeline.rescueDroppedSms(smsId)
+            }
+            emitToast(
+                when (outcome) {
+                    is com.example.domain.sms.SmsProcessOutcome.NeedsReview -> "Rescued SMS → queued in Inbox"
+                    else -> "Rescued SMS (${outcome::class.simpleName})"
+                }
+            )
+        }
+    }
+
+    fun runSmsCatchUpNow() {
+        SmsCatchUpWorker.enqueueNow(getApplication())
+        emitToast("Checking for any missed SMS in background…")
+    }
+
+    suspend fun parsePreviewForTester(sender: String, body: String): TesterPreviewResult =
+        withContext(Dispatchers.IO) {
+            container.smsProcessorPipeline.parsePreviewForTester(sender, body)
+        }
+
+    fun updateSmsEditRule(rule: SmsEditRule) {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                container.smsEditLearner.updateRule(rule)
+            }
+            emitToast("Updated learned rule")
+        }
+    }
+
+    fun setTemplateEnabled(templateId: Long, enabled: Boolean) {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                container.smsProcessorPipeline.setTemplateEnabled(templateId, enabled)
+            }
+        }
+    }
+
+    fun deleteTemplate(templateId: Long) {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                container.smsProcessorPipeline.deleteTemplate(templateId)
+            }
+            emitToast("Deleted template")
+        }
+    }
+
+    fun setSmsNotificationCaptureEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            prefsRepo.setSmsNotificationCaptureEnabled(enabled)
+            emitToast(if (enabled) "UPI/Bank notification capture enabled" else "Notification capture paused")
         }
     }
 }

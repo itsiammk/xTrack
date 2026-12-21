@@ -90,6 +90,8 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.example.R
 import com.example.ai.RuleParser
+import com.example.platform.SmsCatchUpWorker
+import com.example.platform.SmsPermissionHelper
 import com.example.rewards.RewardToastEvent
 import com.example.rewards.RewardsOverlaysHost
 import com.example.rewards.RewardsViewModel
@@ -173,11 +175,20 @@ fun XTrackAppRoot(
     var showPermissionsOnboarding by rememberSaveable { mutableStateOf(false) }
 
     val lifecycleOwner = LocalLifecycleOwner.current
+    val lastCatchUpAtRef = remember { mutableStateOf(0L) }
     DisposableEffect(lifecycleOwner, rewardsViewModel, viewModel) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 rewardsViewModel.refreshToday()
                 viewModel.onAppResume()
+                val now = System.currentTimeMillis()
+                if (state.prefs.smsAutoCaptureEnabled &&
+                    now - lastCatchUpAtRef.value > 5 * 60_000L &&
+                    SmsPermissionHelper.readStatus(context).readSms
+                ) {
+                    lastCatchUpAtRef.value = now
+                    SmsCatchUpWorker.enqueueNow(context)
+                }
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -473,6 +484,8 @@ fun XTrackAppRoot(
                                     onBack = { navController.popBackStack() },
                                     onOpenReview = { viewModel.openReviewForInbox(it) },
                                     onConfirmSmsQuick = { viewModel.confirmSmsInboxQuick(it.id) },
+                                    onBulkApproveSms = { viewModel.bulkApproveSmsInbox(it) },
+                                    onNetRefundSms = { item, origTxId -> viewModel.netRefundInboxItem(item.id, origTxId) },
                                     onResolveSmsP2p = { item, choice -> viewModel.resolveSmsP2pChoice(item.id, choice) },
                                     onLinkUnknownSmsAccount = { item, accId, newName, newType, last4 ->
                                         viewModel.resolveSmsUnknownAccount(item.id, accId, newName, newType, last4)
@@ -621,10 +634,19 @@ fun XTrackAppRoot(
                                     onWipeRawSms = { viewModel.wipeRawSmsHistory() },
                                     onDeleteMerchantRule = { viewModel.deleteMerchantMemory(it) },
                                     onDeleteEditRule = { viewModel.deleteSmsEditRule(it) },
+                                    onUpdateEditRule = { viewModel.updateSmsEditRule(it) },
                                     onDeleteTransactionsBulk = { viewModel.deleteSmsTransactionsBulk(it) },
                                     onDeleteRulesBulk = { ruleIds, merchantKeys ->
                                         viewModel.deleteSmsRulesBulk(ruleIds, merchantKeys)
-                                    }
+                                    },
+                                    onRescueDroppedSms = { viewModel.rescueDroppedSms(it) },
+                                    onRunCatchUpNow = { viewModel.runSmsCatchUpNow() },
+                                    onParsePreviewForTester = { sender, body ->
+                                        viewModel.parsePreviewForTester(sender, body)
+                                    },
+                                    onSetTemplateEnabled = { id, enabled -> viewModel.setTemplateEnabled(id, enabled) },
+                                    onDeleteTemplate = { viewModel.deleteTemplate(it) },
+                                    onSetNotificationCaptureEnabled = { viewModel.setSmsNotificationCaptureEnabled(it) }
                                 )
                             }
                         }
@@ -708,7 +730,8 @@ fun XTrackAppRoot(
                         rewardOffers = rewardsState.allOffersUi,
                         onRefineWithAi = { viewModel.forceRefineReviewWithAi() },
                         onUpdateCommands = { viewModel.updateReviewCommands(it) },
-                        onConfirm = { viewModel.confirmReview() },
+                        onConfirm = { scope -> viewModel.confirmReview(scope) },
+                        onNetRefund = { origTxId -> viewModel.netRefundInboxItem(session.inboxItem.id, origTxId) },
                         onDiscardAll = { viewModel.discardReviewAll() },
                         onKeepForLater = { viewModel.dismissReviewKeepForLater() },
                         onFileManually = { viewModel.fileInboxManually(session.inboxItem) },
@@ -807,6 +830,7 @@ fun XTrackAppRoot(
                 if (state.showHistoricalScanSheet) {
                     HistoricalSmsImportSheet(
                         todayEpochDay = state.todayEpochDay,
+                        isOnline = state.isOnline,
                         isScanningPreview = state.isScanningHistoricalPreview,
                         preview = state.historicalScanPreview,
                         progress = state.historicalScanProgress,
@@ -815,7 +839,11 @@ fun XTrackAppRoot(
                         onPreviewCustomRange = { startDay, endDay ->
                             viewModel.previewHistoricalSmsCustom(startDay, endDay)
                         },
+                        onPreviewCustomDateTimeRange = { startMillis, endMillis ->
+                            viewModel.previewHistoricalSmsCustomDateTime(startMillis, endMillis)
+                        },
                         onStartImport = { allowAi -> viewModel.startHistoricalSmsImport(allowAi) },
+                        onCancelScan = { viewModel.cancelHistoricalSmsScan() },
                         onResetPreview = { viewModel.resetHistoricalSmsPreview() },
                         onOpenInbox = {
                             viewModel.closeHistoricalSmsScan()

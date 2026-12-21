@@ -30,10 +30,19 @@ class RewardsOverlayController {
     var detailOfferId by mutableStateOf<Long?>(null)
     var duplicatingAccount by mutableStateOf<RewardAccountUi?>(null)
     var duplicatingOffer by mutableStateOf<RewardOfferUi?>(null)
+    var showBlueprintSheet by mutableStateOf(false)
+    var blueprintTargetAccount by mutableStateOf<RewardAccountEntity?>(null)
+    var blueprintInitialTab by mutableStateOf(0)
 
     var confirmDeleteAccount by mutableStateOf<RewardAccountEntity?>(null)
     var confirmDeleteCard by mutableStateOf<RewardCardEntity?>(null)
     var confirmDeleteOffer by mutableStateOf<RewardOfferEntity?>(null)
+
+    fun openBlueprintSheet(account: RewardAccountEntity? = null, initialTab: Int = 0) {
+        blueprintTargetAccount = account
+        blueprintInitialTab = initialTab
+        showBlueprintSheet = true
+    }
 
     fun openAddAccount() {
         editingAccount = null
@@ -115,6 +124,27 @@ fun RewardsOverlaysHost(
                 )
             },
             onDismiss = { controller.duplicatingAccount = null }
+        )
+    }
+
+    if (controller.showBlueprintSheet) {
+        val targetAcc = controller.blueprintTargetAccount
+        RewardsBlueprintSheet(
+            targetAccount = targetAcc,
+            hasAccounts = state.allAccountsRaw.isNotEmpty(),
+            initialTab = controller.blueprintInitialTab,
+            onExport = { includeLast4 ->
+                if (targetAcc != null) {
+                    viewModel.exportAccountBlueprint(targetAcc.id, includeLast4)
+                } else {
+                    viewModel.exportAllBlueprint(includeLast4)
+                }
+            },
+            onImport = { raw, onDone ->
+                viewModel.importBlueprint(raw, onDone)
+            },
+            onToast = { viewModel.emitToast(it) },
+            onDismiss = { controller.showBlueprintSheet = false }
         )
     }
 

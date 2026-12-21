@@ -6,6 +6,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,19 +22,24 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.AccountBalance
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.DoneAll
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.EditNote
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Inbox
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -56,12 +62,23 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.ai.CommandJsonCodec
+import com.example.ai.CommandType
+import com.example.data.local.AccountType
 import com.example.data.local.InboxItemEntity
 import com.example.data.local.InboxStatus
+import com.example.data.local.MerchantMemoryType
 import com.example.data.local.ParseErrorCode
+import com.example.data.local.SmsPaymentMode
+import com.example.domain.sms.SmsDirection
+import com.example.domain.sms.SmsInboxMeta
 import com.example.domain.sms.SmsInboxMetaCodec
+import com.example.domain.sms.SmsParseSource
 import com.example.domain.util.DateUtils
+import com.example.domain.util.MoneyUtils
 import com.example.ui.XTrackUiState
+import com.example.ui.components.AmountDirection
+import com.example.ui.components.AmountDirectionText
 import com.example.ui.components.XBadge
 import com.example.ui.components.XBadgeVariant
 import com.example.ui.components.XButton
@@ -76,6 +93,24 @@ import com.example.ui.components.XSegmentedControl
 import com.example.ui.components.XSeparator
 import com.example.ui.components.XSheet
 import com.example.ui.theme.XTheme
+import kotlin.math.abs
+
+private enum class InboxFilter(val label: String) {
+    ALL("All"),
+    READY("Ready"),
+    UNKNOWN_ACCOUNT("Unknown A/c"),
+    P2P("P2P"),
+    REFUND_TRANSFER("Refund/Transfer"),
+    CC_BILL("CC Bill"),
+    UNPARSED("Unparsed")
+}
+
+private fun isQuickApprovableSms(item: InboxItemEntity, meta: SmsInboxMeta?): Boolean {
+    if (item.smsId == null || item.status != InboxStatus.READY_TO_REVIEW) return false
+    if (meta == null) return false
+    if (meta.isUnknownAccount || meta.isP2pCandidate || meta.isCreditCardBillDue) return false
+    return true
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -84,6 +119,8 @@ fun InboxScreen(
     onBack: () -> Unit,
     onOpenReview: (InboxItemEntity) -> Unit,
     onConfirmSmsQuick: (InboxItemEntity) -> Unit = {},
+    onBulkApproveSms: (Set<Long>) -> Unit = {},
+    onNetRefundSms: (InboxItemEntity, Long) -> Unit = { _, _ -> },
     onResolveSmsP2p: (InboxItemEntity, String) -> Unit = { _, _ -> },
     onLinkUnknownSmsAccount: (InboxItemEntity, Long?, String?, String?, String?) -> Unit = { _, _, _, _, _ -> },
     onRetryItem: (Long) -> Unit,
@@ -99,6 +136,8 @@ fun InboxScreen(
     var selectionMode by remember { mutableStateOf(false) }
     var selectedIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
     var confirmBulkDelete by remember { mutableStateOf(false) }
+    var activeFilter by remember { mutableStateOf(InboxFilter.ALL) }
+    var searchQuery by remember { mutableStateOf("") }
 
     BackHandler(onBack = onBack)
     BackHandler(enabled = selectionMode) {
@@ -117,13 +156,76 @@ fun InboxScreen(
         }
     }
 
-    val ready = remember(state.inboxItems) { state.inboxItems.filter { it.status == InboxStatus.READY_TO_REVIEW } }
-    val waiting = remember(state.inboxItems) {
-        state.inboxItems.filter { it.status == InboxStatus.UNPARSED || it.status == InboxStatus.PARSING }
+    val metaById = remember(state.inboxItems) {
+        state.inboxItems.associate { item ->
+            item.id to if (item.smsId != null) SmsInboxMetaCodec.extractFromCommandJson(item.parsedJson) else null
+        }
     }
-    val failed = remember(state.inboxItems) { state.inboxItems.filter { it.status == InboxStatus.FAILED } }
-    val done = remember(state.inboxItems) {
-        state.inboxItems.filter { it.status == InboxStatus.CONFIRMED || it.status == InboxStatus.DISCARDED }.take(20)
+    val cmdById = remember(state.inboxItems) {
+        state.inboxItems.associate { item ->
+            item.id to item.parsedJson?.let { CommandJsonCodec.decodeStrict(it)?.firstOrNull() }
+        }
+    }
+
+    val filteredItems = remember(state.inboxItems, metaById, cmdById, activeFilter, searchQuery) {
+        val q = searchQuery.trim().lowercase()
+        state.inboxItems.filter { item ->
+            val meta = metaById[item.id]
+            val cmd = cmdById[item.id]
+            val matchesFilter = when (activeFilter) {
+                InboxFilter.ALL -> true
+                InboxFilter.READY -> item.status == InboxStatus.READY_TO_REVIEW
+                InboxFilter.UNKNOWN_ACCOUNT -> item.status == InboxStatus.READY_TO_REVIEW && meta?.isUnknownAccount == true
+                InboxFilter.P2P -> item.status == InboxStatus.READY_TO_REVIEW && meta?.isP2pCandidate == true
+                InboxFilter.REFUND_TRANSFER -> {
+                    item.status == InboxStatus.READY_TO_REVIEW && (
+                        meta?.refundOriginalTxId != null ||
+                            !meta?.refundHint.isNullOrBlank() ||
+                            cmd?.type == CommandType.TRANSFER
+                        )
+                }
+                InboxFilter.CC_BILL -> item.status == InboxStatus.READY_TO_REVIEW && meta?.isCreditCardBillDue == true
+                InboxFilter.UNPARSED -> item.status in setOf(
+                    InboxStatus.UNPARSED, InboxStatus.PARSING, InboxStatus.FAILED
+                )
+            }
+            if (!matchesFilter) return@filter false
+            if (q.isEmpty()) return@filter true
+            item.rawText.lowercase().contains(q) ||
+                meta?.sender?.lowercase()?.contains(q) == true ||
+                meta?.merchantDisplay?.lowercase()?.contains(q) == true ||
+                meta?.accountLast4?.contains(q) == true ||
+                cmd?.payee?.lowercase()?.contains(q) == true ||
+                cmd?.categoryName?.lowercase()?.contains(q) == true
+        }
+    }
+
+    val ready = remember(filteredItems) { filteredItems.filter { it.status == InboxStatus.READY_TO_REVIEW } }
+    val waiting = remember(filteredItems) {
+        filteredItems.filter { it.status == InboxStatus.UNPARSED || it.status == InboxStatus.PARSING }
+    }
+    val failed = remember(filteredItems) { filteredItems.filter { it.status == InboxStatus.FAILED } }
+    val done = remember(filteredItems) {
+        filteredItems.filter { it.status == InboxStatus.CONFIRMED || it.status == InboxStatus.DISCARDED }.take(20)
+    }
+
+    val quickApprovableReadyIds = remember(ready, metaById) {
+        ready.filter { isQuickApprovableSms(it, metaById[it.id]) }.map { it.id }.toSet()
+    }
+    val selectedApprovableIds = remember(selectedIds, quickApprovableReadyIds) {
+        selectedIds.intersect(quickApprovableReadyIds)
+    }
+
+    // Group unknown-account ready SMS drafts so users can link once and resolve the batch.
+    val topUnknownBatch = remember(state.inboxItems, metaById) {
+        val grouped = state.inboxItems
+            .filter { it.status == InboxStatus.READY_TO_REVIEW && metaById[it.id]?.isUnknownAccount == true }
+            .groupBy { item ->
+                val m = metaById[item.id]
+                val l4 = m?.accountLast4.orEmpty().trim()
+                if (l4.isNotBlank()) "last4:$l4" else "sig:${m?.bodySignature ?: item.id}"
+            }
+        grouped.values.maxByOrNull { it.size }?.takeIf { it.size >= 2 }
     }
 
     val selectableIds = remember(ready, waiting, failed, done, doneExpanded) {
@@ -140,10 +242,7 @@ fun InboxScreen(
         selectedIds = if (id in selectedIds) selectedIds - id else selectedIds + id
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-    ) {
+    Column(modifier = Modifier.fillMaxSize()) {
         // Top bar (normal vs bulk select)
         Row(
             modifier = Modifier
@@ -220,7 +319,7 @@ fun InboxScreen(
             XEmptyState(
                 icon = Icons.Outlined.Inbox,
                 title = "Inbox is empty",
-                description = "Anything you type or speak on Home lands safely here first."
+                description = "Anything you type, speak, or capture from bank SMS lands safely here first."
             )
         } else {
             LazyColumn(
@@ -228,11 +327,103 @@ fun InboxScreen(
                 contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                if (state.inboxItems.size > 4) {
+                    item(key = "inbox_search") {
+                        XInput(
+                            value = searchQuery,
+                            onValueChange = { searchQuery = it },
+                            placeholder = "Search sender, payee, amount, or ••last4…",
+                            modifier = Modifier.testTag("inbox_search_input")
+                        )
+                    }
+                }
+
+                item(key = "inbox_filters") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        InboxFilter.entries.forEach { filter ->
+                            FilterChip(
+                                selected = activeFilter == filter,
+                                onClick = { activeFilter = filter },
+                                label = { Text(filter.label, maxLines = 1) },
+                                modifier = Modifier
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .testTag("inbox_filter_${filter.name.lowercase()}")
+                            )
+                        }
+                    }
+                }
+
+                if (!selectionMode && topUnknownBatch != null) {
+                    val sample = topUnknownBatch.first()
+                    val sampleMeta = metaById[sample.id]
+                    val label = sampleMeta?.accountLast4?.takeIf { it.isNotBlank() }?.let { "••$it" }
+                        ?: sampleMeta?.sender?.takeIf { it.isNotBlank() }
+                        ?: "same sender"
+                    item(key = "unknown_account_batch_banner") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(colors.warning.copy(alpha = 0.1f))
+                                .border(1.dp, colors.warning.copy(alpha = 0.4f), RoundedCornerShape(12.dp))
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.AccountBalance,
+                                contentDescription = null,
+                                tint = colors.warning,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "${topUnknownBatch.size} drafts from $label — link once to update all",
+                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                color = colors.foreground,
+                                modifier = Modifier.weight(1f)
+                            )
+                            XButton(
+                                onClick = { unknownAccountSheetItem = sample },
+                                size = XButtonSize.Sm,
+                                modifier = Modifier.testTag("inbox_batch_link_account_button")
+                            ) {
+                                Text("Link")
+                            }
+                        }
+                    }
+                }
+
                 if (ready.isNotEmpty()) {
-                    item { SectionLabel("Ready to review (${ready.size})") }
+                    item(key = "header_ready") {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            SectionLabel("Ready to review (${ready.size})")
+                            if (!selectionMode && quickApprovableReadyIds.isNotEmpty()) {
+                                XButton(
+                                    onClick = { onBulkApproveSms(quickApprovableReadyIds) },
+                                    variant = XButtonVariant.Outline,
+                                    size = XButtonSize.Sm,
+                                    modifier = Modifier.testTag("inbox_approve_ready_button")
+                                ) {
+                                    Icon(Icons.Outlined.DoneAll, contentDescription = null, modifier = Modifier.size(15.dp))
+                                    Text("Approve Ready (${quickApprovableReadyIds.size})")
+                                }
+                            }
+                        }
+                    }
                     items(ready, key = { it.id }) { item ->
                         InboxRow(
                             item = item,
+                            smsMeta = metaById[item.id],
+                            parsedCommand = cmdById[item.id],
                             selectionMode = selectionMode,
                             selected = item.id in selectedIds,
                             onToggleSelect = { toggleSelect(item.id) },
@@ -242,6 +433,7 @@ fun InboxScreen(
                             },
                             onClick = { onOpenReview(item) },
                             onConfirmQuick = { onConfirmSmsQuick(item) },
+                            onNetRefund = { origTxId -> onNetRefundSms(item, origTxId) },
                             onResolveP2p = { choice -> onResolveSmsP2p(item, choice) },
                             onLinkUnknownAccount = { unknownAccountSheetItem = item },
                             onEditClick = { onOpenReview(item) },
@@ -250,10 +442,12 @@ fun InboxScreen(
                     }
                 }
                 if (waiting.isNotEmpty()) {
-                    item { SectionLabel("Waiting (${waiting.size})") }
+                    item(key = "header_waiting") { SectionLabel("Waiting (${waiting.size})") }
                     items(waiting, key = { it.id }) { item ->
                         InboxRow(
                             item = item,
+                            smsMeta = metaById[item.id],
+                            parsedCommand = cmdById[item.id],
                             selectionMode = selectionMode,
                             selected = item.id in selectedIds,
                             onToggleSelect = { toggleSelect(item.id) },
@@ -267,10 +461,12 @@ fun InboxScreen(
                     }
                 }
                 if (failed.isNotEmpty()) {
-                    item { SectionLabel("Needs attention (${failed.size})") }
+                    item(key = "header_failed") { SectionLabel("Needs attention (${failed.size})") }
                     items(failed, key = { it.id }) { item ->
                         InboxRow(
                             item = item,
+                            smsMeta = metaById[item.id],
+                            parsedCommand = cmdById[item.id],
                             selectionMode = selectionMode,
                             selected = item.id in selectedIds,
                             onToggleSelect = { toggleSelect(item.id) },
@@ -284,7 +480,7 @@ fun InboxScreen(
                     }
                 }
                 if (done.isNotEmpty()) {
-                    item {
+                    item(key = "header_done") {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -310,6 +506,8 @@ fun InboxScreen(
                         items(done, key = { it.id }) { item ->
                             InboxRow(
                                 item = item,
+                                smsMeta = metaById[item.id],
+                                parsedCommand = cmdById[item.id],
                                 selectionMode = selectionMode,
                                 selected = item.id in selectedIds,
                                 onToggleSelect = { toggleSelect(item.id) },
@@ -323,6 +521,15 @@ fun InboxScreen(
                                 onDelete = { onDeleteItem(item) }
                             )
                         }
+                    }
+                }
+                if (filteredItems.isEmpty()) {
+                    item(key = "inbox_filter_empty") {
+                        XEmptyState(
+                            icon = Icons.Outlined.Inbox,
+                            title = "No matching items",
+                            description = "Try clearing your search or switching the filter chip."
+                        )
                     }
                 }
             }
@@ -339,24 +546,39 @@ fun InboxScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 16.dp, vertical = 10.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        XButton(
-                            onClick = {
-                                selectionMode = false
-                                selectedIds = emptySet()
-                            },
-                            variant = XButtonVariant.Outline,
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text("Cancel")
+                        if (selectedApprovableIds.isNotEmpty()) {
+                            XButton(
+                                onClick = {
+                                    val ids = selectedApprovableIds
+                                    selectionMode = false
+                                    selectedIds = emptySet()
+                                    onBulkApproveSms(ids)
+                                },
+                                modifier = Modifier.weight(1.2f).testTag("inbox_bulk_approve_button")
+                            ) {
+                                Icon(Icons.Outlined.Check, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Text("Approve (${selectedApprovableIds.size})")
+                            }
+                        } else {
+                            XButton(
+                                onClick = {
+                                    selectionMode = false
+                                    selectedIds = emptySet()
+                                },
+                                variant = XButtonVariant.Outline,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("Cancel")
+                            }
                         }
                         XButton(
                             onClick = { confirmBulkDelete = true },
                             enabled = selectedIds.isNotEmpty(),
                             variant = XButtonVariant.Destructive,
-                            modifier = Modifier.weight(1.4f).testTag("inbox_bulk_delete_button")
+                            modifier = Modifier.weight(1.2f).testTag("inbox_bulk_delete_button")
                         ) {
                             Icon(Icons.Outlined.DeleteOutline, contentDescription = null, modifier = Modifier.size(18.dp))
                             Text("Delete (${selectedIds.size})")
@@ -436,11 +658,11 @@ fun InboxScreen(
         }
         var searchQuery by remember(item.id) { mutableStateOf("") }
         var newName by remember(item.id) { mutableStateOf(meta?.suggestedAccountLabel ?: "Account ••$last4") }
-        val isCard = meta?.paymentMode == com.example.data.local.SmsPaymentMode.CARD
+        val isCard = meta?.paymentMode == SmsPaymentMode.CARD
         var selectedNewType by remember(item.id) {
             mutableStateOf(
-                if (isCard) com.example.data.local.AccountType.CREDIT_CARD
-                else com.example.data.local.AccountType.BANK
+                if (isCard) AccountType.CREDIT_CARD
+                else AccountType.BANK
             )
         }
         val filteredAccounts = remember(state.activeAccounts, searchQuery) {
@@ -455,7 +677,7 @@ fun InboxScreen(
         XSheet(
             onDismiss = { unknownAccountSheetItem = null },
             title = if (last4.isNotBlank()) "Unknown account ••$last4" else "Select account for SMS",
-            subtitle = "Remembered automatically for all other matching SMS in Inbox & future alerts.",
+            subtitle = "Remembered for this sender/last4 and matching message bodies in Inbox & future alerts.",
             scrollable = true
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -514,9 +736,9 @@ fun InboxScreen(
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf(
-                            com.example.data.local.AccountType.BANK to "Bank",
-                            com.example.data.local.AccountType.CREDIT_CARD to "Credit Card",
-                            com.example.data.local.AccountType.UPI to "UPI"
+                            AccountType.BANK to "Bank",
+                            AccountType.CREDIT_CARD to "Credit Card",
+                            AccountType.UPI to "UPI"
                         ).forEach { (tKey, tLabel) ->
                             XButton(
                                 onClick = { selectedNewType = tKey },
@@ -560,29 +782,39 @@ private fun SectionLabel(text: String) {
 @Composable
 private fun InboxRow(
     item: InboxItemEntity,
+    smsMeta: SmsInboxMeta?,
+    parsedCommand: com.example.ai.ProposedCommand?,
     selectionMode: Boolean = false,
     selected: Boolean = false,
     onToggleSelect: () -> Unit = {},
     onLongClick: () -> Unit = {},
     onClick: () -> Unit,
     onConfirmQuick: (() -> Unit)? = null,
+    onNetRefund: ((Long) -> Unit)? = null,
     onResolveP2p: ((String) -> Unit)? = null,
     onLinkUnknownAccount: (() -> Unit)? = null,
     onEditClick: (() -> Unit)? = null,
     onDelete: () -> Unit
 ) {
     val colors = XTheme.colors
-    val smsMeta = remember(item.parsedJson, item.smsId, item.confidence) {
-        if (item.smsId != null) SmsInboxMetaCodec.extractFromCommandJson(item.parsedJson) else null
-    }
     val isSms = item.smsId != null
     val confPct = item.confidence ?: smsMeta?.confidence
+    val canSwipeApprove = !selectionMode && onConfirmQuick != null && isQuickApprovableSms(item, smsMeta)
+    var showRawSms by remember(item.id) { mutableStateOf(false) }
+
     val dismissState = rememberSwipeToDismissBoxState(
         confirmValueChange = { value ->
-            if (!selectionMode && value == SwipeToDismissBoxValue.EndToStart) {
-                onDelete()
-                true
-            } else false
+            when {
+                !selectionMode && value == SwipeToDismissBoxValue.EndToStart -> {
+                    onDelete()
+                    true
+                }
+                canSwipeApprove && value == SwipeToDismissBoxValue.StartToEnd -> {
+                    onConfirmQuick?.invoke()
+                    true
+                }
+                else -> false
+            }
         }
     )
 
@@ -605,23 +837,38 @@ private fun InboxRow(
 
     SwipeToDismissBox(
         state = dismissState,
-        enableDismissFromStartToEnd = false,
+        enableDismissFromStartToEnd = canSwipeApprove,
         enableDismissFromEndToStart = !selectionMode,
         backgroundContent = {
             val swipingToDelete = !selectionMode && (
                 dismissState.dismissDirection == SwipeToDismissBoxValue.EndToStart ||
                     dismissState.targetValue == SwipeToDismissBoxValue.EndToStart
                 )
+            val swipingToApprove = canSwipeApprove && (
+                dismissState.dismissDirection == SwipeToDismissBoxValue.StartToEnd ||
+                    dismissState.targetValue == SwipeToDismissBoxValue.StartToEnd
+                )
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .clip(cardShape)
-                    .background(if (swipingToDelete) colors.destructiveMuted else Color.Transparent)
+                    .background(
+                        when {
+                            swipingToDelete -> colors.destructiveMuted
+                            swipingToApprove -> colors.success.copy(alpha = 0.16f)
+                            else -> Color.Transparent
+                        }
+                    )
                     .padding(horizontal = 20.dp),
-                contentAlignment = Alignment.CenterEnd
+                contentAlignment = if (swipingToApprove) Alignment.CenterStart else Alignment.CenterEnd
             ) {
-                if (swipingToDelete) {
-                    Icon(
+                when {
+                    swipingToApprove -> Icon(
+                        Icons.Outlined.Check,
+                        contentDescription = "Approve",
+                        tint = colors.success
+                    )
+                    swipingToDelete -> Icon(
                         Icons.Outlined.DeleteOutline,
                         contentDescription = "Delete",
                         tint = colors.destructive
@@ -662,11 +909,20 @@ private fun InboxRow(
                 Column(modifier = Modifier.weight(1f)) {
                     if (isSms) {
                         Row(
-                            modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
+                                .padding(bottom = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            XBadge(text = "SMS", variant = XBadgeVariant.Secondary)
+                            val srcLabel = when (smsMeta?.parseSource) {
+                                SmsParseSource.GEMINI -> "GEMINI"
+                                SmsParseSource.RULE -> "RULE"
+                                SmsParseSource.NOTIFICATION -> "NOTIF"
+                                else -> "REGEX"
+                            }
+                            XBadge(text = srcLabel, variant = XBadgeVariant.Secondary)
                             confPct?.let { pct ->
                                 XBadge(
                                     text = "$pct%",
@@ -674,27 +930,159 @@ private fun InboxRow(
                                 )
                             }
                             if (smsMeta?.appliedLearnedRule == true) {
-                                XBadge(text = "Learned rule", variant = XBadgeVariant.Success)
+                                XBadge(text = "Learned", variant = XBadgeVariant.Success)
+                            }
+                            if (smsMeta?.simSlot != null && smsMeta.simSlot >= 0) {
+                                XBadge(text = "SIM ${smsMeta.simSlot + 1}", variant = XBadgeVariant.Outline)
+                            }
+                            if (smsMeta?.isCreditCardBillDue == true) {
+                                XBadge(text = "CC Bill", variant = XBadgeVariant.Warning)
+                            }
+                            if (smsMeta?.refundOriginalTxId != null) {
+                                XBadge(text = "Refund match", variant = XBadgeVariant.Success)
                             }
                             smsMeta?.sender?.takeIf { it.isNotBlank() }?.let { sender ->
                                 Text(
                                     text = sender,
                                     style = MaterialTheme.typography.labelSmall,
                                     color = colors.mutedForeground,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+
+                    if (isSms && parsedCommand != null && parsedCommand.type != CommandType.UNKNOWN) {
+                        val isIncome = parsedCommand.type == CommandType.INCOME ||
+                            smsMeta?.direction == SmsDirection.CREDIT
+                        val amount = parsedCommand.amountPaise ?: smsMeta?.ccDueAmountPaise
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = parsedCommand.payee
+                                    ?: parsedCommand.title
+                                    ?: parsedCommand.personName
+                                    ?: smsMeta?.merchantDisplay
+                                    ?: parsedCommand.note
+                                    ?: parsedCommand.type.replace("_", " "),
+                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = colors.foreground,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f).padding(end = 8.dp)
+                            )
+                            if (amount != null && amount > 0L) {
+                                if (parsedCommand.type == CommandType.TRANSFER) {
+                                    Text(
+                                        text = MoneyUtils.formatInr(amount),
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = colors.foreground
+                                    )
+                                } else {
+                                    AmountDirectionText(
+                                        amountPaise = amount,
+                                        direction = if (isIncome) AmountDirection.RECEIVED else AmountDirection.SPENT,
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                        iconSize = 14.dp,
+                                        showZeroNeutral = false
+                                    )
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            val accLabel = parsedCommand.accountName
+                                ?: smsMeta?.accountLast4?.takeIf { it.isNotBlank() }?.let { "••$it" }
+                            if (!accLabel.isNullOrBlank()) {
+                                XBadge(
+                                    text = accLabel,
+                                    variant = if (smsMeta?.isUnknownAccount == true) XBadgeVariant.Warning else XBadgeVariant.Outline
+                                )
+                            }
+                            parsedCommand.categoryName?.takeIf { it.isNotBlank() }?.let { cat ->
+                                XBadge(text = cat, variant = XBadgeVariant.Outline)
+                            }
+                            val dueDay = smsMeta?.ccDueEpochDay
+                            if (smsMeta?.isCreditCardBillDue == true && dueDay != null) {
+                                XBadge(text = "Due ${DateUtils.formatShortDate(dueDay)}", variant = XBadgeVariant.Warning)
+                            }
+                        }
+                        val balDiff = smsMeta?.balanceReconcileDiffPaise
+                        val anomaly = smsMeta?.anomalyAlert
+                        if ((balDiff != null && balDiff != 0L) || !anomaly.isNullOrBlank()) {
+                            Spacer(Modifier.height(6.dp))
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.WarningAmber,
+                                    contentDescription = null,
+                                    tint = colors.warning,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = buildString {
+                                        if (balDiff != null && balDiff != 0L) {
+                                            append("Bal diff ${MoneyUtils.formatInr(abs(balDiff))}")
+                                        }
+                                        if (!anomaly.isNullOrBlank()) {
+                                            if (isNotEmpty()) append(" · ")
+                                            append(anomaly)
+                                        }
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.warning,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }
+                        if (showRawSms) {
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                text = item.rawText,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.mutedForeground
+                            )
+                        }
+                        Row(
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = 48.dp)
+                                .clickable { showRawSms = !showRawSms },
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = if (showRawSms) "Hide raw SMS" else "Show raw SMS",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.mutedForeground
+                            )
+                            Icon(
+                                imageVector = if (showRawSms) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                                contentDescription = null,
+                                tint = colors.mutedForeground,
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
+                    } else {
+                        Text(
+                            text = item.rawText,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.foreground,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
-                    Text(
-                        text = item.rawText,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = colors.foreground,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Spacer(Modifier.height(8.dp))
+
+                    Spacer(Modifier.height(6.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -710,7 +1098,30 @@ private fun InboxRow(
                 }
             }
             if (!selectionMode && isSms && item.status == InboxStatus.READY_TO_REVIEW && onEditClick != null) {
-                if (smsMeta?.isUnknownAccount == true && onLinkUnknownAccount != null) {
+                val origTxId = smsMeta?.refundOriginalTxId
+                if (origTxId != null && onNetRefund != null) {
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        XButton(
+                            onClick = { onNetRefund(origTxId) },
+                            size = XButtonSize.Sm,
+                            modifier = Modifier.weight(1f).testTag("inbox_net_refund_${item.id}")
+                        ) {
+                            Text("Net off refund")
+                        }
+                        XButton(
+                            onClick = onEditClick,
+                            variant = XButtonVariant.Outline,
+                            size = XButtonSize.Sm,
+                            modifier = Modifier.testTag("inbox_sms_edit_${item.id}")
+                        ) {
+                            Icon(Icons.Outlined.Edit, contentDescription = "Edit", modifier = Modifier.size(15.dp))
+                        }
+                    }
+                } else if (smsMeta?.isUnknownAccount == true && onLinkUnknownAccount != null) {
                     Spacer(Modifier.height(8.dp))
                     Text(
                         text = "New account detected: ${smsMeta.suggestedAccountLabel ?: "••${smsMeta.accountLast4.orEmpty()}"}",
@@ -739,7 +1150,7 @@ private fun InboxRow(
                         }
                     }
                 } else if (smsMeta?.isP2pCandidate == true && onResolveP2p != null) {
-                    val isCredit = smsMeta.direction == com.example.domain.sms.SmsDirection.CREDIT
+                    val isCredit = smsMeta.direction == SmsDirection.CREDIT
                     Spacer(Modifier.height(8.dp))
                     Text(
                         text = if (isCredit) "Received from person · Income or Ledger?" else "Paid to person · Expense or Ledger?",
@@ -754,8 +1165,8 @@ private fun InboxRow(
                         XButton(
                             onClick = {
                                 onResolveP2p(
-                                    if (isCredit) com.example.data.local.MerchantMemoryType.INCOME
-                                    else com.example.data.local.MerchantMemoryType.EXPENSE
+                                    if (isCredit) MerchantMemoryType.INCOME
+                                    else MerchantMemoryType.EXPENSE
                                 )
                             },
                             size = XButtonSize.Sm,
@@ -766,8 +1177,8 @@ private fun InboxRow(
                         XButton(
                             onClick = {
                                 onResolveP2p(
-                                    if (isCredit) com.example.data.local.MerchantMemoryType.LEDGER_BORROW
-                                    else com.example.data.local.MerchantMemoryType.LEDGER_LEND
+                                    if (isCredit) MerchantMemoryType.LEDGER_BORROW
+                                    else MerchantMemoryType.LEDGER_LEND
                                 )
                             },
                             variant = XButtonVariant.Secondary,

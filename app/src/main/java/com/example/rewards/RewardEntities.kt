@@ -39,7 +39,8 @@ object RewardCycleBasis {
 data class RewardAccountEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0L,
     val name: String,
-    val sortOrder: Int = 0
+    val sortOrder: Int = 0,
+    val blueprintId: String? = null
 )
 
 @Entity(

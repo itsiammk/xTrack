@@ -3,10 +3,11 @@ package com.example.domain.sms
 import com.example.data.local.ParseTemplateEntity
 import com.example.data.local.SmsPaymentMode
 import com.example.domain.util.DateUtils
+import java.math.BigDecimal
+import java.math.RoundingMode
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
-import kotlin.math.roundToLong
 
 /**
  * Layer A deterministic SMS regex engine + INR/date/ref/mode/confidence extractors.
@@ -23,7 +24,11 @@ object SmsRegexEngine {
         RegexOption.IGNORE_CASE
     )
     private val AVAIL_BAL_FALLBACK = Regex(
-        "(?:Avl|Avbl|Available)\\s*(?:Bal(?:ance)?|Lmt|Limit)\\s*(?:is|:)?\\s*(?:Rs\\.?|INR|₹)\\s*([\\d,]+(?:\\.\\d{1,2})?)",
+        "(?:Avl|Avbl|Available)\\s*Bal(?:ance)?\\s*(?:is|:)?\\s*(?:Rs\\.?|INR|₹)\\s*([\\d,]+(?:\\.\\d{1,2})?)",
+        RegexOption.IGNORE_CASE
+    )
+    private val CREDIT_LIMIT_FALLBACK = Regex(
+        "(?:Avl|Avbl|Available)\\s*(?:Lmt|Limit)\\s*(?:is|:)?\\s*(?:Rs\\.?|INR|₹)\\s*([\\d,]+(?:\\.\\d{1,2})?)",
         RegexOption.IGNORE_CASE
     )
     private val ATM_REGEX = Regex("\\b(?:atm|cash\\s*withdrawal|withdrawn\\s+at\\s+atm)\\b", RegexOption.IGNORE_CASE)
@@ -51,8 +56,9 @@ object SmsRegexEngine {
         receivedAtMillis: Long,
         templates: List<ParseTemplateEntity>
     ): ParsedSmsData? {
-        val specific = templates.filter { it.senderPattern.trim() != "*" && senderMatchesPattern(sender, it.senderPattern) }
-        val generic = templates.filter { it.senderPattern.trim() == "*" }
+        val enabled = templates.filter { it.isEnabled }
+        val specific = enabled.filter { it.senderPattern.trim() != "*" && senderMatchesPattern(sender, it.senderPattern) }
+        val generic = enabled.filter { it.senderPattern.trim() == "*" }
         val ordered = specific + generic
 
         for (template in ordered) {
@@ -62,14 +68,46 @@ object SmsRegexEngine {
         return null
     }
 
+    /** Guarded CharSequence wrapper that aborts regex evaluation after a tight wall-clock deadline to prevent ReDoS. */
+    private class DeadlineCharSequence(
+        private val inner: CharSequence,
+        private val deadlineNanos: Long
+    ) : CharSequence {
+        override val length: Int get() = inner.length
+        override fun get(index: Int): Char {
+            if (System.nanoTime() > deadlineNanos) {
+                throw RegexTimeoutException()
+            }
+            return inner[index]
+        }
+        override fun subSequence(startIndex: Int, endIndex: Int): CharSequence =
+            DeadlineCharSequence(inner.subSequence(startIndex, endIndex), deadlineNanos)
+        override fun toString(): String = inner.toString()
+    }
+
+    private class RegexTimeoutException : RuntimeException()
+
+    fun isSafeRegexPattern(pattern: String): Boolean {
+        if (pattern.length > 600) return false
+        // Reject obvious catastrophic nested quantifiers like (a+)+ or (.*)*
+        if (Regex("\\([^)]*[+*][^)]*\\)[+*]").containsMatchIn(pattern)) return false
+        return runCatching { Regex(pattern) }.isSuccess
+    }
+
     fun tryMatchTemplate(
         sender: String,
         body: String,
         receivedAtMillis: Long,
         template: ParseTemplateEntity
     ): ParsedSmsData? {
+        if (body.length > 1600 || !isSafeRegexPattern(template.regex)) return null
         val regex = runCatching { Regex(template.regex) }.getOrNull() ?: return null
-        val match = regex.find(body) ?: return null
+        val guarded = DeadlineCharSequence(body, System.nanoTime() + 25_000_000L) // 25ms max per template
+        val match = try {
+            regex.find(guarded)
+        } catch (_: RegexTimeoutException) {
+            return null
+        } ?: return null
         val fieldMap = SmsFieldMapCodec.decode(template.fieldMap)
 
         fun groupVal(fieldKey: String): String? {
@@ -108,6 +146,8 @@ object SmsRegexEngine {
 
         val availBalancePaise = (groupVal("balance") ?: extractFallbackBalance(body))
             ?.let { parseInrAmountToPaise(it) }
+        val creditLimitPaise = (groupVal("creditLimit") ?: extractFallbackCreditLimit(body))
+            ?.let { parseInrAmountToPaise(it) }
 
         val mode = normalizePaymentMode(
             explicitMode = groupVal("mode") ?: fieldMap["fixedMode"],
@@ -135,6 +175,7 @@ object SmsRegexEngine {
             upiRef = upiRef,
             mode = mode,
             availableBalancePaise = availBalancePaise,
+            creditLimitPaise = creditLimitPaise,
             bankHint = fieldMap["bank"] ?: SmsMessageFilter.inferBankDisplayName(sender, body),
             templateId = template.id,
             templateLabel = fieldMap["label"] ?: fieldMap["bank"],
@@ -142,7 +183,8 @@ object SmsRegexEngine {
             isRefundOrReversal = isRefund,
             isAtmWithdrawal = isAtm,
             isSelfTransferHint = isSelfHint,
-            isCreditCardBillHint = isCcBill
+            isCreditCardBillHint = isCcBill,
+            parseSource = if (template.createdBy == com.example.data.local.TemplateCreator.GEMINI) SmsParseSource.GEMINI else SmsParseSource.REGEX
         )
     }
 
@@ -154,9 +196,14 @@ object SmsRegexEngine {
             .replace("Rs", "", ignoreCase = true)
             .replace("INR", "", ignoreCase = true)
             .trim()
-        val value = cleaned.toDoubleOrNull() ?: return null
-        if (value <= 0.0) return null
-        return (value * 100.0).roundToLong().takeIf { it > 0L }
+        val bd = cleaned.toBigDecimalOrNull() ?: return null
+        if (bd <= BigDecimal.ZERO) return null
+        return runCatching {
+            bd.multiply(BigDecimal(100))
+                .setScale(0, RoundingMode.HALF_UP)
+                .longValueExact()
+                .takeIf { it > 0L }
+        }.getOrNull()
     }
 
     fun normalizeDirection(rawDir: String, fullBody: String): String? {
@@ -291,6 +338,9 @@ object SmsRegexEngine {
 
     private fun extractFallbackBalance(body: String): String? =
         AVAIL_BAL_FALLBACK.find(body)?.groupValues?.getOrNull(1)
+
+    private fun extractFallbackCreditLimit(body: String): String? =
+        CREDIT_LIMIT_FALLBACK.find(body)?.groupValues?.getOrNull(1)
 
     private fun extractFallbackMerchant(body: String, upiRef: String?): String? {
         val m = Regex(

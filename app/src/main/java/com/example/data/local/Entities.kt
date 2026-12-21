@@ -78,6 +78,7 @@ object ParseErrorCode {
 object TransactionSource {
     const val MANUAL = "Manual"
     const val SMS = "SMS"
+    const val NOTIFICATION = "Notification"
 }
 
 object SmsProcessStatus {
@@ -307,7 +308,8 @@ data class InboxItemEntity(
     indices = [
         Index(value = ["receivedAt"]),
         Index(value = ["processedStatus"]),
-        Index(value = ["sender", "receivedAt"])
+        Index(value = ["sender", "receivedAt"]),
+        Index(value = ["contentHash"])
     ]
 )
 data class SmsRawEntity(
@@ -315,19 +317,35 @@ data class SmsRawEntity(
     val sender: String,
     val body: String,
     val receivedAt: Long,
-    val processedStatus: String = SmsProcessStatus.PENDING
+    val processedStatus: String = SmsProcessStatus.PENDING,
+    val contentHash: String = "",
+    val simSlot: Int = -1,
+    val source: String = "LIVE", // LIVE | HISTORICAL | NOTIFICATION | MANUAL_TEST
+    val dropReason: String? = null,
+    val retryCount: Int = 0,
+    val lastError: String? = null
 )
 
 @Entity(
     tableName = "parse_templates",
-    indices = [Index(value = ["senderPattern"]), Index(value = ["createdBy"])]
+    indices = [
+        Index(value = ["senderPattern"]),
+        Index(value = ["createdBy"]),
+        Index(value = ["templateKey"])
+    ]
 )
 data class ParseTemplateEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val senderPattern: String,
     val regex: String,
     val fieldMap: String, // JSON map of capture group indices -> field names + fixed metadata
-    val createdBy: String = TemplateCreator.STARTER // STARTER | GEMINI | USER
+    val createdBy: String = TemplateCreator.STARTER, // STARTER | GEMINI | USER
+    val version: Int = 1,
+    val isEnabled: Boolean = true,
+    val hitCount: Int = 0,
+    val missCount: Int = 0,
+    val lastMatchedAt: Long? = null,
+    val templateKey: String? = null
 )
 
 @Entity(tableName = "merchant_memory")
@@ -335,5 +353,37 @@ data class MerchantMemoryEntity(
     @PrimaryKey val merchantKey: String,
     val displayName: String,
     val category: String,
-    val type: String = MerchantMemoryType.EXPENSE // EXPENSE | INCOME | LEDGER_LEND | LEDGER_BORROW | TRANSFER
+    val type: String = MerchantMemoryType.EXPENSE, // EXPENSE | INCOME | LEDGER_LEND | LEDGER_BORROW | TRANSFER
+    val preferredAccountId: Long? = null,
+    val personId: Long? = null,
+    val hitCount: Int = 1,
+    val source: String = "USER",
+    val updatedAt: Long = 0L
+)
+
+@Entity(
+    tableName = "sms_edit_rules",
+    indices = [
+        Index(value = ["kind"]),
+        Index(value = ["signature"]),
+        Index(value = ["updatedAtMillis"])
+    ]
+)
+data class SmsEditRuleEntity(
+    @PrimaryKey val id: String,
+    val kind: String, // MESSAGE | MERCHANT | ACCOUNT
+    val signature: String,
+    val targetCommandType: String,
+    val preferredPayee: String? = null,
+    val preferredCategoryName: String? = null,
+    val preferredAccountId: Long? = null,
+    val preferredAccountName: String? = null,
+    val preferredToAccountId: Long? = null,
+    val preferredToAccountName: String? = null,
+    val preferredPersonName: String? = null,
+    val preferredNote: String? = null,
+    val sourceAccountLast4: String? = null,
+    val sampleSnippet: String? = null,
+    val hitCount: Int = 1,
+    val updatedAtMillis: Long = System.currentTimeMillis()
 )

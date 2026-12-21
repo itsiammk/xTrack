@@ -633,7 +633,8 @@ fun PlanScreen(
                     onDecryptCode = onDecryptRewardCode,
                     onToggleCodeUsed = onToggleRewardCodeUsed,
                     onToast = onRewardToast,
-                    searchQuery = effectiveQuery
+                    searchQuery = effectiveQuery,
+                    onOpenBlueprint = { acc, tab -> rewardsOverlay?.openBlueprintSheet(acc, tab) }
                 )
             }
         }

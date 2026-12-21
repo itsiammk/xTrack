@@ -364,6 +364,15 @@ interface InboxDao {
     @Query("DELETE FROM inbox_items WHERE status IN ('CONFIRMED', 'DISCARDED') AND updatedAt < :cutoffMillis")
     suspend fun pruneOldResolved(cutoffMillis: Long): Int
 
+    @Query("SELECT * FROM inbox_items WHERE smsId IS NOT NULL AND status IN ('READY_TO_REVIEW', 'UNPARSED') ORDER BY createdAt DESC")
+    suspend fun getPendingSmsItems(): List<InboxItemEntity>
+
+    @Query("SELECT * FROM inbox_items WHERE smsId IS NOT NULL AND status IN ('READY_TO_REVIEW', 'UNPARSED') AND parsedJson LIKE '%' || :upiRef || '%' LIMIT 5")
+    suspend fun findPendingSmsByUpiRefLike(upiRef: String): List<InboxItemEntity>
+
+    @Query("UPDATE inbox_items SET smsId = NULL WHERE smsId IS NOT NULL")
+    suspend fun clearAllSmsLinks()
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(item: InboxItemEntity): Long
 
@@ -385,11 +394,26 @@ interface SmsRawDao {
     @Query("SELECT * FROM sms_raw WHERE receivedAt >= :sinceMillis ORDER BY receivedAt DESC")
     fun observeSince(sinceMillis: Long): Flow<List<SmsRawEntity>>
 
+    @Query("SELECT * FROM sms_raw WHERE processedStatus = 'IGNORED' ORDER BY receivedAt DESC LIMIT :limit")
+    fun observeIgnored(limit: Int = 100): Flow<List<SmsRawEntity>>
+
     @Query("SELECT * FROM sms_raw WHERE id = :id")
     suspend fun getById(id: Long): SmsRawEntity?
 
     @Query("SELECT * FROM sms_raw WHERE sender = :sender AND body = :body AND ABS(receivedAt - :receivedAt) <= 120000 LIMIT 1")
     suspend fun findDuplicateRaw(sender: String, body: String, receivedAt: Long): SmsRawEntity?
+
+    @Query("SELECT * FROM sms_raw WHERE contentHash = :hash AND contentHash != '' LIMIT 1")
+    suspend fun findByContentHash(hash: String): SmsRawEntity?
+
+    @Query("SELECT MAX(receivedAt) FROM sms_raw WHERE source IN ('LIVE', 'HISTORICAL')")
+    suspend fun getLatestReceivedAt(): Long?
+
+    @Query("SELECT * FROM sms_raw WHERE processedStatus IN ('FAILED', 'PENDING') AND retryCount < 4 ORDER BY receivedAt DESC LIMIT :limit")
+    suspend fun getRetryable(limit: Int = 40): List<SmsRawEntity>
+
+    @Query("SELECT * FROM sms_raw WHERE processedStatus = 'IGNORED' ORDER BY receivedAt DESC LIMIT :limit")
+    suspend fun getIgnoredRecent(limit: Int = 100): List<SmsRawEntity>
 
     @Query("SELECT * FROM sms_raw ORDER BY receivedAt DESC")
     suspend fun getAll(): List<SmsRawEntity>
@@ -409,6 +433,15 @@ interface SmsRawDao {
     @Query("UPDATE sms_raw SET processedStatus = :status WHERE id = :id")
     suspend fun updateStatus(id: Long, status: String)
 
+    @Query("UPDATE sms_raw SET processedStatus = :status, dropReason = :reason WHERE id = :id")
+    suspend fun updateStatusWithReason(id: Long, status: String, reason: String?)
+
+    @Query("UPDATE sms_raw SET processedStatus = 'FAILED', retryCount = retryCount + 1, lastError = :error WHERE id = :id")
+    suspend fun markFailed(id: Long, error: String?)
+
+    @Query("DELETE FROM sms_raw WHERE processedStatus = 'IGNORED' AND id NOT IN (SELECT id FROM sms_raw WHERE processedStatus = 'IGNORED' ORDER BY receivedAt DESC LIMIT :keepCount)")
+    suspend fun trimIgnored(keepCount: Int = 120): Int
+
     @Query("DELETE FROM sms_raw")
     suspend fun deleteAll()
 }
@@ -421,6 +454,12 @@ interface ParseTemplateDao {
     @Query("SELECT * FROM parse_templates ORDER BY id ASC")
     suspend fun getAll(): List<ParseTemplateEntity>
 
+    @Query("SELECT * FROM parse_templates WHERE isEnabled = 1 ORDER BY id ASC")
+    suspend fun getEnabled(): List<ParseTemplateEntity>
+
+    @Query("SELECT * FROM parse_templates WHERE templateKey = :key LIMIT 1")
+    suspend fun getByKey(key: String): ParseTemplateEntity?
+
     @Query("SELECT COUNT(*) FROM parse_templates")
     suspend fun count(): Int
 
@@ -429,6 +468,18 @@ interface ParseTemplateDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertAll(templates: List<ParseTemplateEntity>)
+
+    @Update
+    suspend fun update(template: ParseTemplateEntity)
+
+    @Query("UPDATE parse_templates SET isEnabled = :enabled WHERE id = :id")
+    suspend fun setEnabled(id: Long, enabled: Boolean)
+
+    @Query("UPDATE parse_templates SET hitCount = hitCount + 1, lastMatchedAt = :nowMillis WHERE id = :id")
+    suspend fun incrementHit(id: Long, nowMillis: Long)
+
+    @Query("UPDATE parse_templates SET missCount = missCount + 1 WHERE id = :id")
+    suspend fun incrementMiss(id: Long)
 
     @Query("DELETE FROM parse_templates WHERE id = :id")
     suspend fun deleteById(id: Long)
@@ -455,5 +506,35 @@ interface MerchantMemoryDao {
     suspend fun deleteByKey(key: String)
 
     @Query("DELETE FROM merchant_memory")
+    suspend fun deleteAll()
+}
+
+@Dao
+interface SmsEditRuleDao {
+    @Query("SELECT * FROM sms_edit_rules ORDER BY updatedAtMillis DESC")
+    fun observeAll(): Flow<List<SmsEditRuleEntity>>
+
+    @Query("SELECT * FROM sms_edit_rules ORDER BY updatedAtMillis DESC")
+    suspend fun getAll(): List<SmsEditRuleEntity>
+
+    @Query("SELECT * FROM sms_edit_rules WHERE id = :id LIMIT 1")
+    suspend fun getById(id: String): SmsEditRuleEntity?
+
+    @Query("SELECT COUNT(*) FROM sms_edit_rules")
+    suspend fun count(): Int
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(rule: SmsEditRuleEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(rules: List<SmsEditRuleEntity>)
+
+    @Query("DELETE FROM sms_edit_rules WHERE id = :id")
+    suspend fun deleteById(id: String)
+
+    @Query("DELETE FROM sms_edit_rules WHERE id IN (:ids)")
+    suspend fun deleteByIds(ids: Set<String>)
+
+    @Query("DELETE FROM sms_edit_rules")
     suspend fun deleteAll()
 }

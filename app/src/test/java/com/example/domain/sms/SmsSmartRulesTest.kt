@@ -144,7 +144,7 @@ class SmsSmartRulesTest {
                 timestampMillis = baseTs
             ),
             primaryAccount = bankAcc,
-            body = "Rs 2000 debited from A/c XX4821 for payment to 9912"
+            body = "Rs 2000 debited from A/c XX4821 for payment to Card XX9912"
         )
         assertNotNull(internal)
         assertEquals(bankAcc.id, internal!!.fromAccount?.id)

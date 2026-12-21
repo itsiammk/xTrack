@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AccessTime
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.CalendarToday
 import androidx.compose.material.icons.outlined.CheckCircleOutline
@@ -37,6 +38,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -53,6 +55,7 @@ import com.example.ui.components.XSegmentedControl
 import com.example.ui.components.XSeparator
 import com.example.ui.components.XSheet
 import com.example.ui.components.XSwitch
+import com.example.ui.components.XTimePickerSheet
 import com.example.ui.theme.TabularNumberStyle
 import com.example.ui.theme.XTheme
 
@@ -60,36 +63,54 @@ import com.example.ui.theme.XTheme
 @Composable
 fun HistoricalSmsImportSheet(
     todayEpochDay: Long = DateUtils.todayEpochDay(),
+    isOnline: Boolean = true,
     isScanningPreview: Boolean,
     preview: HistoricalSmsPreview?,
     progress: HistoricalSmsProgress?,
     errorMessage: String?,
     onPreview: (monthsBack: Int) -> Unit,
     onPreviewCustomRange: (startEpochDay: Long, endEpochDay: Long) -> Unit,
+    onPreviewCustomDateTimeRange: (startMillis: Long, endMillis: Long) -> Unit = { s, e ->
+        onPreviewCustomRange(DateUtils.epochDayFromMillis(s), DateUtils.epochDayFromMillis(e))
+    },
     onStartImport: (allowGeminiFallback: Boolean) -> Unit,
+    onCancelScan: () -> Unit = {},
     onResetPreview: () -> Unit,
     onOpenInbox: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val colors = XTheme.colors
-    // 0 = 3 months, 1 = 6 months, 2 = Custom range
+    // 0 = 3 months, 1 = 6 months, 2 = Custom date & time
     var rangeModeIdx by remember { mutableIntStateOf(0) }
     var customStartDay by remember(todayEpochDay) {
         mutableLongStateOf(DateUtils.addMonths(todayEpochDay, -1))
     }
     var customEndDay by remember(todayEpochDay) { mutableLongStateOf(todayEpochDay) }
+    var customStartTime by remember { mutableStateOf("00:00") }
+    var customEndTime by remember { mutableStateOf("23:59") }
+
     var pickingStartDate by remember { mutableStateOf(false) }
     var pickingEndDate by remember { mutableStateOf(false) }
-    var allowGeminiFallback by remember { mutableStateOf(true) }
+    var pickingStartTime by remember { mutableStateOf(false) }
+    var pickingEndTime by remember { mutableStateOf(false) }
+    var allowGeminiFallback by remember(isOnline) { mutableStateOf(isOnline) }
 
-    val normalizedStart = minOf(customStartDay, customEndDay)
-    val normalizedEnd = maxOf(customStartDay, customEndDay)
+    val startMillisRaw = remember(customStartDay, customStartTime) {
+        DateUtils.toLocalTriggerMillis(customStartDay, customStartTime)
+    }
+    val endMillisRaw = remember(customEndDay, customEndTime) {
+        DateUtils.toLocalTriggerMillis(customEndDay, customEndTime) + 59_999L
+    }
+    val normalizedStartMillis = minOf(startMillisRaw, endMillisRaw)
+    val normalizedEndMillis = maxOf(startMillisRaw, endMillisRaw)
+    val normalizedStartDay = minOf(customStartDay, customEndDay)
+    val normalizedEndDay = maxOf(customStartDay, customEndDay)
 
     val subtitleText = when {
-        progress != null && progress.isFinished -> "Historical scan complete · ready in Inbox"
+        progress != null && progress.isFinished -> "Scan complete · drafts ready in Inbox"
         progress != null -> "Preparing SMS drafts for Inbox approval…"
         preview != null -> "Review matched counts before queuing in Inbox"
-        else -> "Scan the last 3 months, 6 months, or any custom date range"
+        else -> "Scan the last 3 months, 6 months, or any custom date & time"
     }
 
     XSheet(
@@ -119,7 +140,7 @@ fun HistoricalSmsImportSheet(
             }
 
             when {
-                // 3. Importing or Complete state
+                // 3. Scanning / Complete state
                 progress != null -> {
                     val ratio = if (progress.total > 0) {
                         (progress.processed.toFloat() / progress.total.toFloat()).coerceIn(0f, 1f)
@@ -197,10 +218,39 @@ fun HistoricalSmsImportSheet(
                                     modifier = Modifier.weight(1f)
                                 )
                             }
+                            if (progress.ignoredOrSkipped > 0 || progress.refundsNetted > 0) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    HistoricalStatTile(
+                                        label = "Refunds netted",
+                                        value = progress.refundsNetted.toString(),
+                                        color = colors.success,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    HistoricalStatTile(
+                                        label = "Skipped",
+                                        value = progress.ignoredOrSkipped.toString(),
+                                        color = colors.mutedForeground,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                            }
                         }
                     }
 
-                    if (progress.isFinished) {
+                    if (!progress.isFinished) {
+                        XButton(
+                            onClick = onCancelScan,
+                            variant = XButtonVariant.Outline,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("historical_sms_cancel_button")
+                        ) {
+                            Text("Stop scan")
+                        }
+                    } else {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -238,11 +288,11 @@ fun HistoricalSmsImportSheet(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = "${preview.rangeLabel} scan",
+                                    text = preview.rangeLabel,
                                     style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                                     color = colors.foreground,
                                     modifier = Modifier.weight(1f).padding(end = 8.dp),
-                                    maxLines = 1,
+                                    maxLines = 2,
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 XBadge(
@@ -265,6 +315,34 @@ fun HistoricalSmsImportSheet(
                                 value = preview.needsAiCount.toString(),
                                 valueColor = if (preview.needsAiCount > 0) colors.primary else colors.mutedForeground
                             )
+                        }
+                    }
+
+                    // Show redacted samples of unmatched SMS so user knows exactly what PII-scrubbed text would go to AI
+                    if (preview.unmatchedSamples.isNotEmpty()) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(colors.muted.copy(alpha = 0.45f))
+                                .border(1.dp, colors.border, RoundedCornerShape(10.dp))
+                                .padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = "Redacted sample(s) for unmatched formats:",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = colors.mutedForeground
+                            )
+                            preview.unmatchedSamples.forEach { sample ->
+                                Text(
+                                    text = sample,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                    color = colors.foreground,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                     }
 
@@ -296,7 +374,7 @@ fun HistoricalSmsImportSheet(
                                     color = colors.foreground
                                 )
                                 Text(
-                                    text = "Learns local templates; OTPs never leave device",
+                                    text = "PII scrubbed on-device · OTPs never leave phone",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = colors.mutedForeground
                                 )
@@ -331,7 +409,7 @@ fun HistoricalSmsImportSheet(
                         ) {
                             Text(
                                 if (preview.candidates.isNotEmpty()) {
-                                    "Import ${preview.candidates.size} SMS"
+                                    "Queue ${preview.candidates.size} in Inbox"
                                 } else {
                                     "Nothing new"
                                 }
@@ -343,12 +421,12 @@ fun HistoricalSmsImportSheet(
                 // 1. Config & Range Selection state
                 else -> {
                     Text(
-                        text = "Select time range",
+                        text = "Select date & time range",
                         style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                         color = colors.foreground
                     )
                     XSegmentedControl(
-                        options = listOf("Last 3 months", "Last 6 months", "Custom"),
+                        options = listOf("Last 3 mo", "Last 6 mo", "Custom"),
                         selectedIndex = rangeModeIdx,
                         onSelect = { rangeModeIdx = it },
                         modifier = Modifier.testTag("historical_sms_range_segment")
@@ -359,21 +437,46 @@ fun HistoricalSmsImportSheet(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            DateRangePickBox(
+                            RangePickBox(
+                                icon = Icons.Outlined.CalendarToday,
                                 label = "From date",
-                                dateText = DateUtils.formatShortDate(normalizedStart),
+                                valueText = DateUtils.formatShortDate(normalizedStartDay),
                                 onClick = { pickingStartDate = true },
                                 modifier = Modifier
-                                    .weight(1f)
+                                    .weight(1.2f)
                                     .testTag("historical_sms_from_date_button")
                             )
-                            DateRangePickBox(
-                                label = "To date",
-                                dateText = DateUtils.formatShortDate(normalizedEnd),
-                                onClick = { pickingEndDate = true },
+                            RangePickBox(
+                                icon = Icons.Outlined.AccessTime,
+                                label = "From time",
+                                valueText = DateUtils.formatTime12h(customStartTime),
+                                onClick = { pickingStartTime = true },
                                 modifier = Modifier
                                     .weight(1f)
+                                    .testTag("historical_sms_from_time_button")
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            RangePickBox(
+                                icon = Icons.Outlined.CalendarToday,
+                                label = "To date",
+                                valueText = DateUtils.formatShortDate(normalizedEndDay),
+                                onClick = { pickingEndDate = true },
+                                modifier = Modifier
+                                    .weight(1.2f)
                                     .testTag("historical_sms_to_date_button")
+                            )
+                            RangePickBox(
+                                icon = Icons.Outlined.AccessTime,
+                                label = "To time",
+                                valueText = DateUtils.formatTime12h(customEndTime),
+                                onClick = { pickingEndTime = true },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("historical_sms_to_time_button")
                             )
                         }
                     }
@@ -396,12 +499,12 @@ fun HistoricalSmsImportSheet(
                         )
                         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(
-                                text = "Queue in Inbox before saving",
+                                text = "Inbox-first safety",
                                 style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
                                 color = colors.foreground
                             )
                             Text(
-                                text = "Personal chats, OTPs, and promo SMS are filtered out on your phone. Matched alerts go to Inbox for your approval.",
+                                text = "Nothing is auto-saved silently. Matched bank/UPI alerts go to Inbox for your approval, and edits you make are remembered for future SMS.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.mutedForeground
                             )
@@ -414,7 +517,7 @@ fun HistoricalSmsImportSheet(
                             when (rangeModeIdx) {
                                 0 -> onPreview(3)
                                 1 -> onPreview(6)
-                                else -> onPreviewCustomRange(normalizedStart, normalizedEnd)
+                                else -> onPreviewCustomDateTimeRange(normalizedStartMillis, normalizedEndMillis)
                             }
                         },
                         enabled = !isScanningPreview,
@@ -432,11 +535,20 @@ fun HistoricalSmsImportSheet(
                         } else {
                             Icon(Icons.Outlined.History, contentDescription = null, modifier = Modifier.size(18.dp))
                             val btnLabel = when (rangeModeIdx) {
-                                0 -> "Preview 3-month SMS"
-                                1 -> "Preview 6-month SMS"
-                                else -> "Preview ${DateUtils.formatShortDate(normalizedStart)} – ${DateUtils.formatShortDate(normalizedEnd)}"
+                                0 -> "Preview last 3 months"
+                                1 -> "Preview last 6 months"
+                                else -> "Preview custom range"
                             }
                             Text(btnLabel, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                    if (isScanningPreview) {
+                        XButton(
+                            onClick = onCancelScan,
+                            variant = XButtonVariant.Ghost,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Cancel")
                         }
                     }
                 }
@@ -447,7 +559,7 @@ fun HistoricalSmsImportSheet(
     if (pickingStartDate) {
         XDatePickerSheet(
             title = "Scan from date",
-            initialEpochDay = normalizedStart,
+            initialEpochDay = normalizedStartDay,
             onSelect = { day ->
                 val clamped = day.coerceAtMost(todayEpochDay)
                 customStartDay = clamped
@@ -459,7 +571,7 @@ fun HistoricalSmsImportSheet(
     if (pickingEndDate) {
         XDatePickerSheet(
             title = "Scan to date",
-            initialEpochDay = normalizedEnd,
+            initialEpochDay = normalizedEndDay,
             onSelect = { day ->
                 val clamped = day.coerceAtMost(todayEpochDay)
                 customEndDay = clamped
@@ -468,12 +580,29 @@ fun HistoricalSmsImportSheet(
             onDismiss = { pickingEndDate = false }
         )
     }
+    if (pickingStartTime) {
+        XTimePickerSheet(
+            title = "Scan from time",
+            initialTime24h = customStartTime,
+            onSelect = { customStartTime = it },
+            onDismiss = { pickingStartTime = false }
+        )
+    }
+    if (pickingEndTime) {
+        XTimePickerSheet(
+            title = "Scan to time",
+            initialTime24h = customEndTime,
+            onSelect = { customEndTime = it },
+            onDismiss = { pickingEndTime = false }
+        )
+    }
 }
 
 @Composable
-private fun DateRangePickBox(
+private fun RangePickBox(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
     label: String,
-    dateText: String,
+    valueText: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -486,12 +615,12 @@ private fun DateRangePickBox(
             .background(colors.inputBackground)
             .border(1.dp, colors.border, shape)
             .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 10.dp),
+            .padding(horizontal = 10.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
+        horizontalArrangement = Arrangement.spacedBy(7.dp)
     ) {
         Icon(
-            imageVector = Icons.Outlined.CalendarToday,
+            imageVector = icon,
             contentDescription = label,
             tint = colors.primary,
             modifier = Modifier.size(16.dp)
@@ -503,7 +632,7 @@ private fun DateRangePickBox(
                 color = colors.mutedForeground
             )
             Text(
-                text = dateText,
+                text = valueText,
                 style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
                 color = colors.foreground,
                 maxLines = 1,

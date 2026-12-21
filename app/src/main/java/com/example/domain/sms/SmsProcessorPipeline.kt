@@ -6,18 +6,19 @@ import com.example.ai.CommandType
 import com.example.ai.ProposedCommand
 import com.example.ai.SmsAiParser
 import com.example.data.local.AccountEntity
+import com.example.data.local.AccountType
 import com.example.data.local.CategoryEntity
 import com.example.data.local.CategoryKind
 import com.example.data.local.InboxInputType
 import com.example.data.local.InboxItemEntity
 import com.example.data.local.InboxStatus
-import com.example.data.local.LedgerEntryEntity
 import com.example.data.local.LedgerKind
 import com.example.data.local.MerchantMemoryEntity
 import com.example.data.local.MerchantMemoryType
 import com.example.data.local.SmsPaymentMode
 import com.example.data.local.SmsProcessStatus
 import com.example.data.local.SmsRawEntity
+import com.example.data.local.TemplateCreator
 import com.example.data.local.TransactionEntity
 import com.example.data.local.TransactionSource
 import com.example.data.local.TransactionType
@@ -44,6 +45,21 @@ data class LinkAccountResult(
     val accountName: String?
 )
 
+data class TesterPreviewResult(
+    val filterPassed: Boolean,
+    val filterReason: String,
+    val redactedForAi: String,
+    val parsed: ParsedSmsData?,
+    val parseSource: String,
+    val matchedAccountName: String?,
+    val isUnknownAccount: Boolean,
+    val matchedCategoryName: String?,
+    val commandType: String,
+    val appliedRuleLabel: String?,
+    val bodySignature: String,
+    val ccBillDue: CcBillDueInfo? = null
+)
+
 class SmsProcessorPipeline(
     private val db: XTrackDatabase,
     private val prefs: PreferencesRepository,
@@ -56,42 +72,225 @@ class SmsProcessorPipeline(
 ) {
     private val processMutex = Mutex()
 
+    @Volatile
+    private var starterTemplatesChecked = false
+
+    @Volatile
+    private var ignoredInsertCounter = 0
+
     suspend fun ensureStarterTemplatesSeeded() {
-        if (db.parseTemplateDao().count() == 0) {
-            db.parseTemplateDao().insertAll(StarterSmsTemplates.defaults())
+        if (starterTemplatesChecked && db.parseTemplateDao().count() > 0) return
+        val existingAll = db.parseTemplateDao().getAll()
+        val starters = StarterSmsTemplates.defaults()
+        if (existingAll.isEmpty()) {
+            db.parseTemplateDao().insertAll(starters)
+            starterTemplatesChecked = true
+            return
         }
+        val byKey = existingAll.filter { !it.templateKey.isNullOrBlank() }.associateBy { it.templateKey!! }
+        val toInsert = mutableListOf<com.example.data.local.ParseTemplateEntity>()
+        for (tpl in starters) {
+            val key = tpl.templateKey ?: continue
+            val existing = byKey[key]
+            if (existing == null) {
+                // Avoid duplicating old v1 starter rows that had null templateKey
+                val legacySame = existingAll.firstOrNull {
+                    it.createdBy == TemplateCreator.STARTER &&
+                        it.senderPattern == tpl.senderPattern &&
+                        it.regex == tpl.regex
+                }
+                if (legacySame != null) {
+                    db.parseTemplateDao().update(
+                        legacySame.copy(
+                            templateKey = key,
+                            version = tpl.version,
+                            fieldMap = tpl.fieldMap
+                        )
+                    )
+                } else {
+                    toInsert.add(tpl)
+                }
+            } else if (existing.createdBy == TemplateCreator.STARTER && existing.version < tpl.version) {
+                // Upgrade starter template in-place while preserving hit/miss counters & enabled state
+                db.parseTemplateDao().update(
+                    existing.copy(
+                        senderPattern = tpl.senderPattern,
+                        regex = tpl.regex,
+                        fieldMap = tpl.fieldMap,
+                        version = tpl.version
+                    )
+                )
+            }
+        }
+        if (toInsert.isNotEmpty()) {
+            db.parseTemplateDao().insertAll(toInsert)
+        }
+        starterTemplatesChecked = true
     }
 
+    /**
+     * Always routes parsed bank/UPI SMS or notifications to the Inbox for user review & approval.
+     * Gemini HTTP fallback executes OUTSIDE [processMutex] so slow networks never stall local capture.
+     */
     suspend fun processIncomingSms(
         sender: String,
         body: String,
         receivedAtMillis: Long,
         requireAutoCaptureEnabled: Boolean = true,
         notifySummary: Boolean = true,
-        allowGeminiFallback: Boolean = true
-    ): SmsProcessOutcome = processMutex.withLock {
+        allowGeminiFallback: Boolean = true,
+        simSlot: Int = -1,
+        source: String = "LIVE",
+        channel: String = "SMS",
+        bypassFilter: Boolean = false
+    ): SmsProcessOutcome {
+        // Phase A (locked, fast local DB + filter + regex)
+        val prep = processMutex.withLock {
+            prepareLocal(
+                sender = sender,
+                body = body,
+                receivedAtMillis = receivedAtMillis,
+                requireAutoCaptureEnabled = requireAutoCaptureEnabled,
+                simSlot = simSlot,
+                source = source,
+                channel = channel,
+                bypassFilter = bypassFilter
+            )
+        }
+
+        if (prep is LocalPrep.Done) {
+            return prep.outcome
+        }
+        val work = prep as LocalPrep.Continue
+
+        // Phase B (UNLOCKED): Optional Gemini fallback only when local regex missed and NOT OTP/ignored
+        var parsed = work.localParsed
+        var geminiCatSuggestion: String? = null
+        var geminiCatIsGuess = true
+        var geminiIsLikelyPerson = false
+        var geminiConfidenceOverride: Int? = null
+        var learnedTemplateCandidate: com.example.data.local.ParseTemplateEntity? = null
+
+        val onlineOk = connectivity?.checkOnlineNow() != false
+        val ai = smsAiParser
+        if (parsed == null && allowGeminiFallback && ai != null && onlineOk) {
+            val aiResult = runCatching {
+                ai.parseUnmatchedSms(
+                    sender = work.sender,
+                    body = work.body,
+                    receivedAtMillis = receivedAtMillis,
+                    categories = work.categories
+                )
+            }.getOrNull()
+            if (aiResult != null) {
+                parsed = aiResult.parsed.copy(parseSource = SmsParseSource.GEMINI)
+                geminiCatSuggestion = aiResult.suggestedCategoryName
+                geminiCatIsGuess = aiResult.isCategoryGuess
+                geminiIsLikelyPerson = aiResult.isLikelyPerson
+                geminiConfidenceOverride = aiResult.geminiConfidence
+                learnedTemplateCandidate = RegexTemplateSynthesizer.synthesize(
+                    sender = work.sender,
+                    body = work.body,
+                    receivedAtMillis = receivedAtMillis,
+                    parsed = aiResult.parsed,
+                    rawDateTimeSnippet = aiResult.rawDateTimeSnippet
+                )
+            }
+        }
+
+        var aiCategoryHint = geminiCatSuggestion
+        var aiCategoryGuess = geminiCatIsGuess
+        if (parsed != null && aiCategoryHint.isNullOrBlank() && allowGeminiFallback && ai != null && onlineOk) {
+            val merchantKey = MerchantNormalizer.normalizeKey(parsed.merchantRaw)
+            val hasKnownRule = work.rules.any {
+                (it.kind == SmsEditRuleKind.MESSAGE && it.signature == work.bodySignature) ||
+                    (merchantKey.isNotEmpty() && it.kind == SmsEditRuleKind.MERCHANT && it.signature == merchantKey)
+            }
+            val memoryHit = if (merchantKey.isNotEmpty()) merchantMemory.lookup(parsed.merchantRaw) else null
+            if (!hasKnownRule && memoryHit == null && !parsed.merchantRaw.isNullOrBlank()) {
+                val hintCheck = hasBuiltInCategoryHint(parsed.merchantRaw, parsed.direction)
+                if (!hintCheck) {
+                    val pair = runCatching {
+                        ai.suggestCategoryForMerchant(parsed.merchantRaw, parsed.direction, work.categories)
+                    }.getOrNull()
+                    if (pair != null) {
+                        aiCategoryHint = pair.first
+                        aiCategoryGuess = pair.second
+                    }
+                }
+            }
+        }
+
+        // Phase C (locked, fast Room write + dedup + Inbox insert)
+        return processMutex.withLock {
+            finalizeIntoInbox(
+                work = work,
+                initialParsed = parsed,
+                learnedTemplateCandidate = learnedTemplateCandidate,
+                geminiCatSuggestion = aiCategoryHint,
+                geminiCatIsGuess = aiCategoryGuess,
+                geminiIsLikelyPerson = geminiIsLikelyPerson,
+                geminiConfidenceOverride = geminiConfidenceOverride,
+                notifySummary = notifySummary
+            )
+        }
+    }
+
+    private sealed class LocalPrep {
+        data class Done(val outcome: SmsProcessOutcome) : LocalPrep()
+        data class Continue(
+            val smsId: Long,
+            val sender: String,
+            val body: String,
+            val receivedAtMillis: Long,
+            val simSlot: Int,
+            val channel: String,
+            val bodySignature: String,
+            val accounts: List<AccountEntity>,
+            val categories: List<CategoryEntity>,
+            val templates: List<com.example.data.local.ParseTemplateEntity>,
+            val rules: List<SmsEditRule>,
+            val localParsed: ParsedSmsData?
+        ) : LocalPrep()
+    }
+
+    private suspend fun prepareLocal(
+        sender: String,
+        body: String,
+        receivedAtMillis: Long,
+        requireAutoCaptureEnabled: Boolean,
+        simSlot: Int,
+        source: String,
+        channel: String,
+        bypassFilter: Boolean
+    ): LocalPrep {
         val currentPrefs = prefs.getCurrent()
         DateUtils.setTimeZoneId(currentPrefs.timeZoneMode.zoneId)
 
         if (requireAutoCaptureEnabled && !currentPrefs.smsAutoCaptureEnabled) {
-            return@withLock SmsProcessOutcome.Skipped("Auto capture disabled")
+            return LocalPrep.Done(SmsProcessOutcome.Skipped("Auto capture disabled"))
         }
 
         val cleanSender = sender.trim()
         val cleanBody = body.trim()
         if (cleanSender.isEmpty() || cleanBody.isEmpty()) {
-            return@withLock SmsProcessOutcome.Skipped("Blank SMS")
+            return LocalPrep.Done(SmsProcessOutcome.Skipped("Blank SMS"))
         }
 
         ensureStarterTemplatesSeeded()
 
-        val existingRaw = db.smsRawDao().findDuplicateRaw(
-            sender = cleanSender,
-            body = cleanBody,
-            receivedAt = receivedAtMillis
-        )
-        if (existingRaw != null && existingRaw.processedStatus != SmsProcessStatus.PENDING) {
-            return@withLock SmsProcessOutcome.Skipped("Already processed (${existingRaw.processedStatus})")
+        val contentHash = SmsInboxMetaCodec.computeContentHash(cleanSender, cleanBody, receivedAtMillis)
+        val existingRaw = db.smsRawDao().findByContentHash(contentHash)
+            ?: db.smsRawDao().findDuplicateRaw(
+                sender = cleanSender,
+                body = cleanBody,
+                receivedAt = receivedAtMillis
+            )
+        if (!bypassFilter && existingRaw != null &&
+            existingRaw.processedStatus != SmsProcessStatus.PENDING &&
+            existingRaw.processedStatus != SmsProcessStatus.FAILED
+        ) {
+            return LocalPrep.Done(SmsProcessOutcome.Skipped("Already processed (${existingRaw.processedStatus})"))
         }
 
         val smsId = existingRaw?.id ?: db.smsRawDao().insert(
@@ -99,99 +298,146 @@ class SmsProcessorPipeline(
                 sender = cleanSender,
                 body = cleanBody,
                 receivedAt = receivedAtMillis,
-                processedStatus = SmsProcessStatus.PENDING
+                processedStatus = SmsProcessStatus.PENDING,
+                contentHash = contentHash,
+                simSlot = simSlot,
+                source = source
             )
         )
 
         val trackedRules = SmsTrackedSenderCodec.decode(currentPrefs.smsTrackedSendersJson)
-        val filterDecision = SmsMessageFilter.evaluate(cleanSender, cleanBody, trackedRules)
-        if (filterDecision is SmsFilterDecision.Ignore) {
-            db.smsRawDao().updateStatus(smsId, SmsProcessStatus.IGNORED)
-            return@withLock SmsProcessOutcome.Ignored(smsId, filterDecision.reason)
+        if (!bypassFilter) {
+            val filterDecision = SmsMessageFilter.evaluate(cleanSender, cleanBody, trackedRules)
+            if (filterDecision is SmsFilterDecision.Ignore) {
+                db.smsRawDao().updateStatusWithReason(smsId, SmsProcessStatus.IGNORED, filterDecision.reason)
+                if (++ignoredInsertCounter % 25 == 0) {
+                    db.smsRawDao().trimIgnored(120)
+                }
+                return LocalPrep.Done(SmsProcessOutcome.Ignored(smsId, filterDecision.reason))
+            }
+            registerTrackedSenderIfMissing(trackedRules, filterDecision as SmsFilterDecision.Keep)
         }
-
-        val keep = filterDecision as SmsFilterDecision.Keep
-        registerTrackedSenderIfMissing(trackedRules, keep)
 
         val accounts = db.accountDao().getAll().filter { !it.archived }
         val categories = db.categoryDao().getAll()
+        val templates = db.parseTemplateDao().getEnabled()
+        val rules = smsEditLearner.loadRules()
+        val bodySig = SmsEditRuleCodec.buildMessageSignature(cleanSender, cleanBody)
 
-        // Layer A: On-device regex templates
-        val templates = db.parseTemplateDao().getAll()
-        var parsed = SmsRegexEngine.parseWithTemplates(
+        // Check credit card bill-due reminder SMS before transaction parsing
+        val ccDue = SmsMessageFilter.detectCreditCardBillDue(cleanSender, cleanBody, receivedAtMillis)
+        val hasStrongVerb = Regex(
+            "\\b(?:debited|credited|spent|paid|sent|received|withdrawn|charged|purchased)\\b",
+            RegexOption.IGNORE_CASE
+        ).containsMatchIn(cleanBody)
+        if (ccDue != null && !hasStrongVerb) {
+            val inboxId = createCcBillDueInboxItem(
+                smsId = smsId,
+                sender = cleanSender,
+                body = cleanBody,
+                ccDue = ccDue,
+                accounts = accounts,
+                receivedAtMillis = receivedAtMillis,
+                simSlot = simSlot,
+                bodySignature = bodySig,
+                channel = channel
+            )
+            db.smsRawDao().updateStatusWithReason(smsId, SmsProcessStatus.NEEDS_REVIEW, "CC bill reminder")
+            refreshDailySummaryNotification()
+            return LocalPrep.Done(
+                SmsProcessOutcome.NeedsReview(
+                    smsId = smsId,
+                    inboxId = inboxId,
+                    confidence = 90,
+                    reason = "Credit card bill reminder queued"
+                )
+            )
+        }
+
+        val localParsed = SmsRegexEngine.parseWithTemplates(
             sender = cleanSender,
             body = cleanBody,
             receivedAtMillis = receivedAtMillis,
             templates = templates
         )
 
-        var geminiCatSuggestion: String? = null
-        var geminiCatIsGuess = true
-        var geminiIsLikelyPerson = false
-        var geminiConfidenceOverride: Int? = null
+        return LocalPrep.Continue(
+            smsId = smsId,
+            sender = cleanSender,
+            body = cleanBody,
+            receivedAtMillis = receivedAtMillis,
+            simSlot = simSlot,
+            channel = channel,
+            bodySignature = bodySig,
+            accounts = accounts,
+            categories = categories,
+            templates = templates,
+            rules = rules,
+            localParsed = localParsed
+        )
+    }
 
-        // Layer B: Gemini fallback ONLY when no regex template matched (and NEVER for OTP/ignored SMS)
-        if (parsed == null && allowGeminiFallback && smsAiParser != null && (connectivity?.checkOnlineNow() != false)) {
-            val aiResult = smsAiParser.parseUnmatchedSms(
-                sender = cleanSender,
-                body = cleanBody,
-                receivedAtMillis = receivedAtMillis,
-                categories = categories
-            )
-            if (aiResult != null) {
-                parsed = aiResult.parsed
-                geminiCatSuggestion = aiResult.suggestedCategoryName
-                geminiCatIsGuess = aiResult.isCategoryGuess
-                geminiIsLikelyPerson = aiResult.isLikelyPerson
-                geminiConfidenceOverride = aiResult.geminiConfidence
-
-                val learnedTemplate = RegexTemplateSynthesizer.synthesize(
-                    sender = cleanSender,
-                    body = cleanBody,
-                    receivedAtMillis = receivedAtMillis,
-                    parsed = aiResult.parsed,
-                    rawDateTimeSnippet = aiResult.rawDateTimeSnippet
-                )
-                if (learnedTemplate != null && templates.none { it.regex == learnedTemplate.regex }) {
-                    db.parseTemplateDao().insert(learnedTemplate)
-                }
-            }
+    private suspend fun finalizeIntoInbox(
+        work: LocalPrep.Continue,
+        initialParsed: ParsedSmsData?,
+        learnedTemplateCandidate: com.example.data.local.ParseTemplateEntity?,
+        geminiCatSuggestion: String?,
+        geminiCatIsGuess: Boolean,
+        geminiIsLikelyPerson: Boolean,
+        geminiConfidenceOverride: Int?,
+        notifySummary: Boolean
+    ): SmsProcessOutcome {
+        if (learnedTemplateCandidate != null && work.templates.none { it.regex == learnedTemplateCandidate.regex }) {
+            db.parseTemplateDao().insert(learnedTemplateCandidate)
         }
 
-        // Look up message-level learned rule early so unparseable formats can also recover offline
-        val preMsgRule = smsEditLearner.findMatchingRule(cleanSender, cleanBody, parsed?.merchantRaw)
+        var parsed = initialParsed
+        val preMsgRule = smsEditLearner.findMatchingRule(
+            sender = work.sender,
+            body = work.body,
+            merchantRaw = parsed?.merchantRaw,
+            preloadedRules = work.rules
+        )
         if (parsed == null && preMsgRule != null && preMsgRule.kind == SmsEditRuleKind.MESSAGE) {
             parsed = SmsEditRuleCodec.synthesizeMinimalParsedFromRule(
-                sender = cleanSender,
-                body = cleanBody,
-                receivedAtMillis = receivedAtMillis,
+                sender = work.sender,
+                body = work.body,
+                receivedAtMillis = work.receivedAtMillis,
                 rule = preMsgRule
-            )
+            )?.copy(parseSource = SmsParseSource.RULE)
         }
 
         if (parsed == null) {
             val inboxId = createUnparsedSmsInboxItem(
-                smsId = smsId,
-                sender = cleanSender,
-                body = cleanBody,
-                receivedAtMillis = receivedAtMillis
+                smsId = work.smsId,
+                sender = work.sender,
+                body = work.body,
+                receivedAtMillis = work.receivedAtMillis,
+                simSlot = work.simSlot,
+                bodySignature = work.bodySignature,
+                channel = work.channel
             )
-            db.smsRawDao().updateStatus(smsId, SmsProcessStatus.NEEDS_REVIEW)
+            db.smsRawDao().updateStatusWithReason(work.smsId, SmsProcessStatus.NEEDS_REVIEW, "No template match")
             if (notifySummary) refreshDailySummaryNotification()
-            return@withLock SmsProcessOutcome.NeedsReview(
-                smsId = smsId,
+            return SmsProcessOutcome.NeedsReview(
+                smsId = work.smsId,
                 inboxId = inboxId,
                 confidence = 0,
                 reason = "Needs review (no template match)"
             )
         }
 
-        val accountMapping = SmsSmartRulesEngine.mapAccount(accounts, parsed)
+        // Track regex template hit count
+        parsed.templateId?.let { tid ->
+            db.parseTemplateDao().incrementHit(tid, System.currentTimeMillis())
+        }
+
+        val accountMapping = SmsSmartRulesEngine.mapAccount(work.accounts, parsed)
         var matchedAccount = accountMapping.account
         val merchantKey = MerchantNormalizer.normalizeKey(parsed.merchantRaw)
         var displayMerchant = MerchantNormalizer.toDisplayName(parsed.merchantRaw) ?: parsed.merchantRaw
 
-        // Smart Rule 1: Deduplication against saved transactions (UPI Ref first, then ±5m window)
+        // Smart Rule 1: Deduplication against saved transactions (UPI Ref + ±5m window + cross-channel)
         val refDup = parsed.upiRef?.takeIf { it.isNotBlank() }?.let { db.transactionDao().getByUpiRef(it) }
         val windowCandidates = db.transactionDao().findInAmountAndTimeWindow(
             amountPaise = parsed.amountPaise,
@@ -209,24 +455,37 @@ class SmsProcessorPipeline(
             if (merged != null) {
                 db.transactionDao().update(merged)
             }
-            db.smsRawDao().updateStatus(smsId, SmsProcessStatus.MERGED_DUPLICATE)
-            return@withLock SmsProcessOutcome.Ignored(smsId, "Merged duplicate transaction #${duplicateTx.id}")
+            db.smsRawDao().updateStatusWithReason(
+                work.smsId,
+                SmsProcessStatus.MERGED_DUPLICATE,
+                "Merged with tx #${duplicateTx.id}"
+            )
+            return SmsProcessOutcome.Ignored(work.smsId, "Merged duplicate transaction #${duplicateTx.id}")
         }
 
-        // Also avoid queuing a duplicate SMS Inbox item for the exact same UPI payment while pending approval
-        if (!parsed.upiRef.isNullOrBlank()) {
-            val pendingWithSameRef = db.inboxDao().getAll().any { item ->
-                item.smsId != null &&
-                    item.status in setOf(InboxStatus.READY_TO_REVIEW, InboxStatus.UNPARSED) &&
-                    SmsInboxMetaCodec.extractFromCommandJson(item.parsedJson)?.upiRef == parsed.upiRef
-            }
-            if (pendingWithSameRef) {
-                db.smsRawDao().updateStatus(smsId, SmsProcessStatus.MERGED_DUPLICATE)
-                return@withLock SmsProcessOutcome.Ignored(smsId, "Merged duplicate alert (UPI Ref ${parsed.upiRef})")
+        // Avoid queuing duplicate pending SMS / Notification Inbox drafts for the same payment
+        val pendingSmsItems = db.inboxDao().getPendingSmsItems()
+        val pendingMetas = mutableListOf<Triple<Long, Long, SmsInboxMeta>>()
+        val pendingAmts = HashMap<Long, Long>()
+        for (item in pendingSmsItems) {
+            val meta = SmsInboxMetaCodec.extractFromCommandJson(item.parsedJson) ?: continue
+            pendingMetas.add(Triple(item.id, item.createdAt, meta))
+            item.parsedJson?.let { CommandJsonCodec.decodeStrict(it) }?.firstOrNull()?.amountPaise?.let {
+                pendingAmts[item.id] = it
             }
         }
+        val dupInboxId = SmsSmartRulesEngine.isDuplicatePendingInbox(pendingMetas, parsed, pendingAmts)
+        if (dupInboxId != null) {
+            db.smsRawDao().updateStatusWithReason(
+                work.smsId,
+                SmsProcessStatus.MERGED_DUPLICATE,
+                "Duplicate of pending Inbox #$dupInboxId"
+            )
+            return SmsProcessOutcome.Ignored(work.smsId, "Merged duplicate alert (already in Inbox)")
+        }
 
-        // Smart Rule 2: Refund / Reversal detection (queued to Inbox for user approval — never auto-deletes)
+        // Smart Rule 2: Refund / Reversal detection (keeps exact originalTxId for 1-tap Net Off!)
+        var refundOriginalTxId: Long? = null
         var refundHintNote: String? = null
         if (parsed.isRefundOrReversal && parsed.direction == SmsDirection.CREDIT) {
             val recentExpenses = db.transactionDao().findRecentExpensesForRefundMatch(parsed.dateEpochDay - 30L)
@@ -236,13 +495,20 @@ class SmsProcessorPipeline(
                 resolvedAccountId = matchedAccount?.id
             )
             if (refundMatch != null) {
+                refundOriginalTxId = refundMatch.originalTx.id
                 val origLabel = refundMatch.originalTx.payee?.takeIf { it.isNotBlank() } ?: "expense"
-                refundHintNote = "Refund for ${MoneyUtils.formatInr(refundMatch.originalTx.amountPaise)} ($origLabel)"
+                val kindLabel = if (refundMatch.isFullRefund) "Full refund" else "Partial refund"
+                refundHintNote = "$kindLabel for ${MoneyUtils.formatInr(refundMatch.originalTx.amountPaise)} ($origLabel)"
             }
         }
 
-        // Check learned edit rules (user edits from ReviewSheet / AddSheet) & merchant_memory
-        val learnedRule = smsEditLearner.findMatchingRule(cleanSender, cleanBody, parsed.merchantRaw)
+        // Check learned edit rules & merchant memory (using preloaded rules!)
+        val learnedRule = smsEditLearner.findMatchingRule(
+            sender = work.sender,
+            body = work.body,
+            merchantRaw = parsed.merchantRaw,
+            preloadedRules = work.rules
+        )
         val memoryHit: MerchantMemoryEntity? = if (merchantKey.isNotEmpty()) merchantMemory.lookup(parsed.merchantRaw) else null
         val merchantKnown = learnedRule != null || memoryHit != null
 
@@ -252,12 +518,12 @@ class SmsProcessorPipeline(
             displayMerchant = memoryHit.displayName
         }
 
-        // Smart Rule 3: Detect ATM withdrawal, Credit Card bill payment, or internal self-transfer
+        // Smart Rule 3: ATM withdrawal, Credit Card bill payment, or internal self-transfer
         val specialTransfer = SmsSmartRulesEngine.resolveSpecialTransfer(
-            accounts = accounts,
+            accounts = work.accounts,
             parsed = parsed,
             primaryAccount = matchedAccount,
-            body = cleanBody
+            body = work.body
         )
 
         val resolvedCmdType = when {
@@ -279,23 +545,25 @@ class SmsProcessorPipeline(
             CommandType.REPAYMENT_PAID
         )
 
-        // Apply user-learned account preference (explicit ACCOUNT last4/sender rules first, then edit rules)
+        // Apply user-learned account preference (sender+last4, exact body signature, or merchant fallback)
         var unknownAccountFlag = accountMapping.isUnknownLast4
         var accountLearnedApplied = false
         val learnedAccountRule = smsEditLearner.findLearnedAccountRule(
-            sender = cleanSender,
-            body = cleanBody,
+            sender = work.sender,
+            body = work.body,
             last4 = parsed.accountLast4,
-            merchantRaw = parsed.merchantRaw
+            merchantRaw = parsed.merchantRaw,
+            preloadedRules = work.rules
         )
         if (learnedAccountRule?.preferredAccountId != null) {
-            val learnedAcc = accounts.firstOrNull { it.id == learnedAccountRule.preferredAccountId }
+            val learnedAcc = work.accounts.firstOrNull { it.id == learnedAccountRule.preferredAccountId }
             if (learnedAcc != null) {
                 val isExactAccountRule = learnedAccountRule.kind == SmsEditRuleKind.ACCOUNT
                 val compatibleLast4 = isExactAccountRule ||
                     parsed.accountLast4 == null ||
                     SmsEditRuleCodec.normalizeLast4(learnedAccountRule.sourceAccountLast4) ==
                         SmsEditRuleCodec.normalizeLast4(parsed.accountLast4) ||
+                    learnedAccountRule.signature == work.bodySignature ||
                     (!accountMapping.isUnknownLast4 &&
                         !accountMapping.explicitlyMappedByLast4OrBank &&
                         learnedAccountRule.sourceAccountLast4 == null)
@@ -307,7 +575,7 @@ class SmsProcessorPipeline(
             }
         }
         if (!accountLearnedApplied && learnedRule?.preferredAccountId != null) {
-            val learnedAcc = accounts.firstOrNull { it.id == learnedRule.preferredAccountId }
+            val learnedAcc = work.accounts.firstOrNull { it.id == learnedRule.preferredAccountId }
             val parsedL4 = SmsEditRuleCodec.normalizeLast4(parsed.accountLast4)
             val ruleL4 = SmsEditRuleCodec.normalizeLast4(learnedRule.sourceAccountLast4)
             val sameLast4 = parsedL4 == null ||
@@ -321,13 +589,12 @@ class SmsProcessorPipeline(
         }
 
         val learnedToAccount = learnedRule?.preferredToAccountId?.let { tid ->
-            accounts.firstOrNull { it.id == tid }
+            work.accounts.firstOrNull { it.id == tid }
         }
 
-        // Resolve category: Learned edit rule -> merchant_memory -> keyword hints -> Gemini guess
         val desiredCatKind = if (resolvedCmdType == CommandType.INCOME) CategoryKind.INCOME else CategoryKind.EXPENSE
         val learnedCategory = if (!isTransferLike && !isLedgerType && !learnedRule?.preferredCategoryName.isNullOrBlank()) {
-            categories.firstOrNull {
+            work.categories.firstOrNull {
                 it.kind == desiredCatKind && it.name.equals(learnedRule!!.preferredCategoryName, ignoreCase = true)
             }
         } else null
@@ -337,18 +604,33 @@ class SmsProcessorPipeline(
         } else if (isTransferLike || isLedgerType) {
             ResolvedCategoryResult(null, categoryKnown = true, isGuess = false)
         } else {
-            resolveCategoryWithMemoryAndAi(
-                categories = categories,
+            resolveCategoryLocalAndHint(
+                categories = work.categories,
                 parsed = parsed,
                 memoryHit = memoryHit,
                 geminiCatSuggestion = geminiCatSuggestion,
                 geminiCatIsGuess = geminiCatIsGuess,
-                allowAiCategoryGuess = allowGeminiFallback && smsAiParser != null && (connectivity?.checkOnlineNow() != false),
                 desiredKindOverride = desiredCatKind
             )
         }
 
-        val heuristicPerson = MerchantNormalizer.isLikelyPersonName(parsed.merchantRaw, parsed.mode, cleanBody)
+        // Balance reconciliation discrepancy & anomaly alerts (P3-3 & P3-10)
+        val recentTxs = db.transactionDao().getRecent(60)
+        val anomalyAlert = SmsSmartRulesEngine.detectSpendAnomaly(parsed, recentTxs, merchantKey)
+        val balanceDiffPaise = if (matchedAccount != null && parsed.availableBalancePaise != null &&
+            matchedAccount.type != AccountType.CREDIT_CARD
+        ) {
+            val currentBal = computeAccountBalancePaise(matchedAccount)
+            SmsSmartRulesEngine.checkBalanceDiscrepancy(
+                bankAvailableBalancePaise = parsed.availableBalancePaise,
+                currentXTrackBalancePaise = currentBal,
+                incomingAmountPaise = parsed.amountPaise,
+                direction = parsed.direction,
+                accountType = matchedAccount.type
+            )
+        } else null
+
+        val heuristicPerson = MerchantNormalizer.isLikelyPersonName(parsed.merchantRaw, parsed.mode, work.body)
         val isP2pUnlearned = !isTransferLike &&
             !isLedgerType &&
             learnedRule == null &&
@@ -371,9 +653,7 @@ class SmsProcessorPipeline(
         if (geminiConfidenceOverride != null) {
             confidence = ((confidence + geminiConfidenceOverride) / 2).coerceIn(0, 100)
         }
-        if (hasAnyLearnedRule) {
-            confidence = confidence.coerceAtLeast(88)
-        }
+        if (hasAnyLearnedRule) confidence = confidence.coerceAtLeast(88)
         if (isCategoryGuess && categoryKnown && !isTransferLike && !isLedgerType) {
             confidence = (confidence - 8).coerceAtLeast(35)
         }
@@ -383,17 +663,20 @@ class SmsProcessorPipeline(
 
         val transferFrom = if (isTransferLike) (matchedAccount ?: specialTransfer?.fromAccount) else matchedAccount
         val transferTo = if (isTransferLike) (learnedToAccount ?: specialTransfer?.toAccount) else null
-        val personForInbox = if (isLedgerType) {
-            learnedRule?.preferredPersonName ?: displayMerchant
-        } else null
+        val personForInbox = if (isLedgerType) learnedRule?.preferredPersonName ?: displayMerchant else null
         val noteForInbox = learnedRule?.preferredNote ?: specialTransfer?.note ?: refundHintNote
 
-        // Inbox-first policy: EVERY SMS draft goes to Inbox for user approval / editing.
-        // Edits made during approval are learned and applied automatically to future matching SMS.
+        val effectiveParseSource = when {
+            work.channel == "NOTIFICATION" && parsed.parseSource == SmsParseSource.REGEX -> SmsParseSource.NOTIFICATION
+            learnedRule != null && parsed.parseSource == SmsParseSource.REGEX -> SmsParseSource.RULE
+            else -> parsed.parseSource
+        }
+
+        // Inbox-first policy: EVERY SMS draft goes to Inbox for user verification & approval.
         val inboxId = createReadySmsInboxItem(
-            smsId = smsId,
-            sender = cleanSender,
-            body = cleanBody,
+            smsId = work.smsId,
+            sender = work.sender,
+            body = work.body,
             parsed = parsed,
             displayMerchant = displayMerchant,
             merchantKey = merchantKey,
@@ -408,27 +691,258 @@ class SmsProcessorPipeline(
             suggestedAccountLabel = accountMapping.suggestedAccountLabel,
             appliedLearnedRule = hasAnyLearnedRule,
             confidence = confidence,
-            receivedAtMillis = receivedAtMillis
+            receivedAtMillis = work.receivedAtMillis,
+            parseSource = effectiveParseSource,
+            refundOriginalTxId = refundOriginalTxId,
+            refundHint = refundHintNote,
+            balanceReconcileDiffPaise = balanceDiffPaise,
+            anomalyAlert = anomalyAlert,
+            simSlot = work.simSlot,
+            bodySignature = work.bodySignature,
+            channel = work.channel
         )
-        db.smsRawDao().updateStatus(smsId, SmsProcessStatus.NEEDS_REVIEW)
+        db.smsRawDao().updateStatusWithReason(work.smsId, SmsProcessStatus.NEEDS_REVIEW, null)
         if (notifySummary) refreshDailySummaryNotification()
-        return@withLock SmsProcessOutcome.NeedsReview(
-            smsId = smsId,
+        return SmsProcessOutcome.NeedsReview(
+            smsId = work.smsId,
             inboxId = inboxId,
             confidence = confidence,
             reason = when {
                 unknownAccountFlag -> "Unknown account ••${parsed.accountLast4}"
                 isP2pUnlearned -> "Confirm Expense or Ledger for $displayMerchant"
+                refundOriginalTxId != null -> refundHintNote ?: "Refund match ready"
                 hasAnyLearnedRule -> "Ready for approval (learned rule applied)"
                 else -> "Ready in Inbox for approval"
             }
         )
     }
 
+    private suspend fun computeAccountBalancePaise(account: AccountEntity): Long {
+        val allTx = db.transactionDao().getAll()
+        val allLedger = db.ledgerEntryDao().getAll()
+        var bal = account.openingBalancePaise
+        for (tx in allTx) {
+            when (tx.type) {
+                TransactionType.INCOME -> if (tx.accountId == account.id) bal += tx.amountPaise
+                TransactionType.EXPENSE -> if (tx.accountId == account.id) bal -= tx.amountPaise
+                TransactionType.TRANSFER -> {
+                    if (tx.accountId == account.id) bal -= tx.amountPaise
+                    if (tx.toAccountId == account.id) bal += tx.amountPaise
+                }
+            }
+        }
+        for (le in allLedger) {
+            if (le.accountId == account.id) {
+                when (le.kind) {
+                    LedgerKind.BORROW, LedgerKind.REPAY_RECEIVED -> bal += le.amountPaise
+                    LedgerKind.LEND, LedgerKind.REPAY_PAID -> bal -= le.amountPaise
+                }
+            }
+        }
+        return bal
+    }
+
     /**
-     * Links an unknown 4-digit SMS account suffix to an existing account OR creates a new account with [last4],
-     * remembers the mapping for future SMS, updates ALL matching pending SMS items already in Inbox,
-     * and immediately confirms & saves the current [inboxItemId].
+     * Records a user correction against the regex template that parsed the SMS.
+     * Auto-quarantines noisy templates (missCount >= 3 && missCount > hitCount).
+     */
+    suspend fun recordTemplateCorrection(templateId: Long?) {
+        if (templateId == null) return
+        db.parseTemplateDao().incrementMiss(templateId)
+        val tpl = db.parseTemplateDao().getAll().firstOrNull { it.id == templateId } ?: return
+        if (tpl.missCount >= 3 && tpl.missCount > tpl.hitCount && tpl.isEnabled) {
+            db.parseTemplateDao().setEnabled(tpl.id, false)
+        }
+    }
+
+    suspend fun setTemplateEnabled(templateId: Long, enabled: Boolean) {
+        db.parseTemplateDao().setEnabled(templateId, enabled)
+    }
+
+    suspend fun deleteTemplate(templateId: Long) {
+        db.parseTemplateDao().deleteById(templateId)
+    }
+
+    /** Live dry-run preview for the Settings > Auto Capture "Test / Paste SMS" sandbox. */
+    suspend fun parsePreviewForTester(sender: String, body: String): TesterPreviewResult {
+        ensureStarterTemplatesSeeded()
+        val cleanSender = sender.trim()
+        val cleanBody = body.trim()
+        val currentPrefs = prefs.getCurrent()
+        val trackedRules = SmsTrackedSenderCodec.decode(currentPrefs.smsTrackedSendersJson)
+        val decision = SmsMessageFilter.evaluate(cleanSender, cleanBody, trackedRules)
+        val redacted = SmsPiiScrubber.redactForPreview(cleanBody)
+        val bodySig = SmsEditRuleCodec.buildMessageSignature(cleanSender, cleanBody)
+        if (decision is SmsFilterDecision.Ignore) {
+            return TesterPreviewResult(
+                filterPassed = false,
+                filterReason = decision.reason,
+                redactedForAi = redacted,
+                parsed = null,
+                parseSource = "-",
+                matchedAccountName = null,
+                isUnknownAccount = false,
+                matchedCategoryName = null,
+                commandType = "-",
+                appliedRuleLabel = null,
+                bodySignature = bodySig
+            )
+        }
+        val ccDue = SmsMessageFilter.detectCreditCardBillDue(cleanSender, cleanBody, System.currentTimeMillis())
+        val templates = db.parseTemplateDao().getEnabled()
+        val rules = smsEditLearner.loadRules()
+        var parsed = SmsRegexEngine.parseWithTemplates(cleanSender, cleanBody, System.currentTimeMillis(), templates)
+        var source = if (parsed != null) SmsParseSource.REGEX else "UNPARSED"
+        val preRule = smsEditLearner.findMatchingRule(cleanSender, cleanBody, parsed?.merchantRaw, rules)
+        if (parsed == null && preRule != null && preRule.kind == SmsEditRuleKind.MESSAGE) {
+            parsed = SmsEditRuleCodec.synthesizeMinimalParsedFromRule(cleanSender, cleanBody, System.currentTimeMillis(), preRule)
+            if (parsed != null) source = SmsParseSource.RULE
+        }
+        val accounts = db.accountDao().getAll().filter { !it.archived }
+        val categories = db.categoryDao().getAll()
+        val accMap = parsed?.let { SmsSmartRulesEngine.mapAccount(accounts, it) }
+        val learnedAccRule = smsEditLearner.findLearnedAccountRule(
+            cleanSender, cleanBody, parsed?.accountLast4, parsed?.merchantRaw, rules
+        )
+        val resolvedAccName = learnedAccRule?.preferredAccountName
+            ?: accMap?.account?.name
+            ?: accMap?.suggestedAccountLabel
+        val isUnknown = learnedAccRule == null && (accMap?.isUnknownLast4 == true)
+        val memHit = parsed?.merchantRaw?.let { merchantMemory.lookup(it) }
+        val cmdType = when {
+            ccDue != null && parsed == null -> CommandType.REMINDER
+            preRule != null -> preRule.targetCommandType
+            memHit?.type == MerchantMemoryType.TRANSFER -> CommandType.TRANSFER
+            memHit?.type == MerchantMemoryType.LEDGER_BORROW -> CommandType.BORROW
+            memHit?.type == MerchantMemoryType.LEDGER_LEND -> CommandType.LEND
+            parsed?.direction == SmsDirection.CREDIT -> CommandType.INCOME
+            parsed != null -> CommandType.EXPENSE
+            else -> "-"
+        }
+        val catName = preRule?.preferredCategoryName
+            ?: memHit?.category?.takeIf { it.isNotBlank() }
+            ?: parsed?.let {
+                resolveCategoryLocalAndHint(categories, it, memHit, null, true).category?.name
+            }
+        val ruleLabel = learnedAccRule?.let { "Account rule (${it.preferredAccountName})" }
+            ?: preRule?.let { "Edit rule (${it.kind})" }
+        return TesterPreviewResult(
+            filterPassed = true,
+            filterReason = "Passed bank/UPI filter",
+            redactedForAi = redacted,
+            parsed = parsed,
+            parseSource = source,
+            matchedAccountName = resolvedAccName,
+            isUnknownAccount = isUnknown,
+            matchedCategoryName = catName,
+            commandType = cmdType,
+            appliedRuleLabel = ruleLabel,
+            bodySignature = bodySig,
+            ccBillDue = ccDue
+        )
+    }
+
+    /**
+     * Rescues a falsely ignored SMS log entry by bypassing the filter and queueing it in Inbox.
+     */
+    suspend fun rescueDroppedSms(smsId: Long): SmsProcessOutcome {
+        val raw = db.smsRawDao().getById(smsId) ?: return SmsProcessOutcome.Skipped("SMS log not found")
+        db.smsRawDao().updateStatusWithReason(smsId, SmsProcessStatus.PENDING, null)
+        return processIncomingSms(
+            sender = raw.sender,
+            body = raw.body,
+            receivedAtMillis = raw.receivedAt,
+            requireAutoCaptureEnabled = false,
+            notifySummary = true,
+            allowGeminiFallback = true,
+            simSlot = raw.simSlot,
+            source = "RESCUED",
+            channel = if (raw.source == "NOTIFICATION") "NOTIFICATION" else "SMS",
+            bypassFilter = true
+        )
+    }
+
+    /** Retries FAILED/PENDING raw SMS items left behind by transient errors or process kills. */
+    suspend fun retryRetryableSms(): Int {
+        val retryable = db.smsRawDao().getRetryable(30)
+        var retried = 0
+        for (raw in retryable) {
+            val outcome = runCatching {
+                processIncomingSms(
+                    sender = raw.sender,
+                    body = raw.body,
+                    receivedAtMillis = raw.receivedAt,
+                    requireAutoCaptureEnabled = true,
+                    notifySummary = false,
+                    allowGeminiFallback = true,
+                    simSlot = raw.simSlot,
+                    source = raw.source,
+                    channel = if (raw.source == "NOTIFICATION") "NOTIFICATION" else "SMS"
+                )
+            }.onFailure { err ->
+                db.smsRawDao().markFailed(raw.id, err.message?.take(120))
+            }.getOrNull()
+            if (outcome != null && outcome !is SmsProcessOutcome.Skipped) {
+                retried++
+            }
+        }
+        if (retried > 0) refreshDailySummaryNotification()
+        return retried
+    }
+
+    /**
+     * 1-tap refund net-off: reduces or deletes the original expense matched by [refundInboxId]
+     * and marks both the Inbox item and raw SMS as REFUND_NETTED.
+     */
+    suspend fun netRefundInboxItem(inboxId: Long, originalTxId: Long): Boolean {
+        val item = db.inboxDao().getById(inboxId) ?: return false
+        val origTx = db.transactionDao().getById(originalTxId) ?: return false
+        val cmds = item.parsedJson?.let { CommandJsonCodec.decodeStrict(it) }.orEmpty()
+        val refundPaise = cmds.firstOrNull()?.amountPaise ?: return false
+        if (refundPaise <= 0L) return false
+
+        db.withTransaction {
+            if (refundPaise >= origTx.amountPaise) {
+                db.transactionDao().deleteById(origTx.id)
+            } else {
+                val remaining = origTx.amountPaise - refundPaise
+                val tag = "Refund netted (${MoneyUtils.formatInr(refundPaise)})"
+                val newNote = listOfNotNull(origTx.note?.takeIf { it.isNotBlank() }, tag).joinToString(" · ")
+                db.transactionDao().update(origTx.copy(amountPaise = remaining, note = newNote))
+            }
+            db.inboxDao().update(item.copy(status = InboxStatus.CONFIRMED, updatedAt = System.currentTimeMillis()))
+            item.smsId?.let { sId ->
+                db.smsRawDao().updateStatusWithReason(sId, SmsProcessStatus.REFUND_NETTED, "Netted tx #${origTx.id}")
+            }
+        }
+        origTx.categoryId?.let { inboxPipeline.evaluateBudgets(setOf(it)) }
+        refreshDailySummaryNotification()
+        return true
+    }
+
+    /**
+     * Approves multiple ready Inbox SMS drafts in one pass (skips unknown-account, unparsed, or P2P items).
+     */
+    suspend fun bulkApproveInbox(ids: Set<Long>): Int {
+        var approved = 0
+        for (id in ids) {
+            val item = db.inboxDao().getById(id) ?: continue
+            if (item.status != InboxStatus.READY_TO_REVIEW) continue
+            val meta = SmsInboxMetaCodec.extractFromCommandJson(item.parsedJson)
+            if (meta?.isUnknownAccount == true || meta?.isP2pCandidate == true) continue
+            if (meta?.isCreditCardBillDue == true) continue
+            val res = confirmSmsInboxQuick(id)
+            if (res != null) approved++
+        }
+        refreshDailySummaryNotification()
+        return approved
+    }
+
+    /**
+     * Links an unknown 4-digit SMS account suffix (OR body pattern when last4 is absent!)
+     * to an existing account or creates a new account, remembers BOTH (sender+last4) and
+     * the normalized SMS body signature, updates matching pending drafts in Inbox,
+     * and confirms [inboxItemId].
      */
     suspend fun linkOrCreateAccountAndConfirmInbox(
         inboxItemId: Long,
@@ -443,6 +957,9 @@ class SmsProcessorPipeline(
         val triggerRawSms = triggerItem.smsId?.let { db.smsRawDao().getById(it) }
         val triggerSender = triggerRawSms?.sender ?: triggerMeta?.sender.orEmpty()
         val triggerLast4 = SmsEditRuleCodec.normalizeLast4(last4 ?: triggerMeta?.accountLast4)
+        val triggerBody = triggerRawSms?.body ?: triggerItem.rawText
+        val triggerBodySig = triggerMeta?.bodySignature
+            ?: SmsEditRuleCodec.buildMessageSignature(triggerSender, triggerBody)
 
         val targetAcc = db.withTransaction {
             val chosenId = if (existingAccountId != null) {
@@ -455,7 +972,7 @@ class SmsProcessorPipeline(
                 db.accountDao().insert(
                     AccountEntity(
                         name = newAccountName.trim(),
-                        type = newAccountType ?: com.example.data.local.AccountType.BANK,
+                        type = newAccountType ?: AccountType.BANK,
                         openingBalancePaise = 0L,
                         last4 = triggerLast4
                     )
@@ -482,7 +999,8 @@ class SmsProcessorPipeline(
                             triggerMeta.copy(
                                 isUnknownAccount = false,
                                 suggestedAccountLabel = null,
-                                appliedLearnedRule = true
+                                appliedLearnedRule = true,
+                                bodySignature = triggerBodySig
                             )
                         )
                     }
@@ -503,7 +1021,7 @@ class SmsProcessorPipeline(
         smsEditLearner.rememberAccountMapping(
             sender = triggerSender,
             last4 = triggerLast4,
-            body = triggerItem.rawText,
+            body = triggerBody,
             accountId = targetAcc.id,
             accountName = targetAcc.name,
             cmdTypeHint = triggerCmdType
@@ -513,6 +1031,7 @@ class SmsProcessorPipeline(
             account = targetAcc,
             sender = triggerSender,
             last4 = triggerLast4,
+            bodySignature = triggerBodySig,
             excludeInboxId = inboxItemId
         )
 
@@ -525,25 +1044,21 @@ class SmsProcessorPipeline(
     }
 
     /**
-     * Propagates a newly linked/edited account choice across all pending SMS Inbox drafts
-     * that share the same 4-digit account/card suffix (or the same sender when no last4 is present).
+     * Propagates a newly linked/created account choice across all pending SMS Inbox drafts
+     * that share the same (sender + last4) OR the exact same normalized message body signature.
      */
     suspend fun applyLearnedAccountToPendingInbox(
         account: AccountEntity,
         sender: String,
         last4: String?,
+        bodySignature: String? = null,
         excludeInboxId: Long? = null
     ): Int {
         val cleanLast4 = SmsEditRuleCodec.normalizeLast4(last4 ?: account.last4)
         val targetSenderCore = SmsMessageFilter.extractSenderCore(sender)
-        if (cleanLast4 == null && targetSenderCore.isBlank()) return 0
+        if (cleanLast4 == null && targetSenderCore.isBlank() && bodySignature.isNullOrBlank()) return 0
 
-        val allInbox = db.inboxDao().getAll()
-        val pendingSms = allInbox.filter {
-            it.id != excludeInboxId &&
-                it.smsId != null &&
-                it.status in setOf(InboxStatus.READY_TO_REVIEW, InboxStatus.UNPARSED)
-        }
+        val pendingSms = db.inboxDao().getPendingSmsItems().filter { it.id != excludeInboxId }
         if (pendingSms.isEmpty()) return 0
 
         var updatedCount = 0
@@ -553,21 +1068,21 @@ class SmsProcessorPipeline(
                 val meta = SmsInboxMetaCodec.extractFromCommandJson(rawParsedJson) ?: continue
                 val itemLast4 = SmsEditRuleCodec.normalizeLast4(meta.accountLast4)
                 val itemSenderCore = SmsMessageFilter.extractSenderCore(meta.sender)
+                val itemBodySig = meta.bodySignature ?: SmsEditRuleCodec.buildMessageSignature(meta.sender, item.rawText)
 
-                val matches = if (cleanLast4 != null) {
-                    itemLast4 == cleanLast4 && (
-                        targetSenderCore.isBlank() ||
-                            itemSenderCore.isBlank() ||
-                            itemSenderCore.equals(targetSenderCore, ignoreCase = true) ||
-                            meta.isUnknownAccount
-                        )
-                } else {
+                val bodySigMatch = !bodySignature.isNullOrBlank() && itemBodySig == bodySignature &&
+                    (cleanLast4 == null || itemLast4 == null || itemLast4 == cleanLast4)
+                val last4SenderMatch = cleanLast4 != null &&
+                    itemLast4 == cleanLast4 &&
+                    targetSenderCore.isNotBlank() &&
+                    itemSenderCore.equals(targetSenderCore, ignoreCase = true)
+                val senderOnlyMatch = cleanLast4 == null &&
                     itemLast4 == null &&
-                        targetSenderCore.isNotBlank() &&
-                        itemSenderCore.equals(targetSenderCore, ignoreCase = true) &&
-                        (meta.isUnknownAccount || CommandJsonCodec.decodeStrict(rawParsedJson)?.firstOrNull()?.accountId == null)
-                }
-                if (!matches) continue
+                    targetSenderCore.isNotBlank() &&
+                    itemSenderCore.equals(targetSenderCore, ignoreCase = true) &&
+                    (meta.isUnknownAccount || CommandJsonCodec.decodeStrict(rawParsedJson)?.firstOrNull()?.accountId == null)
+
+                if (!bodySigMatch && !last4SenderMatch && !senderOnlyMatch) continue
 
                 val cmds = CommandJsonCodec.decodeStrict(rawParsedJson).orEmpty()
                 if (cmds.isEmpty()) continue
@@ -588,7 +1103,8 @@ class SmsProcessorPipeline(
                     isUnknownAccount = false,
                     suggestedAccountLabel = null,
                     appliedLearnedRule = true,
-                    confidence = newConf
+                    confidence = newConf,
+                    bodySignature = itemBodySig
                 )
                 val updatedJson = SmsInboxMetaCodec.attachToCommandJson(
                     CommandJsonCodec.encode(updatedCmds),
@@ -668,7 +1184,7 @@ class SmsProcessorPipeline(
 
         val accId = first.accountId ?: accounts.firstOrNull {
             !first.accountName.isNullOrBlank() && it.name.equals(first.accountName, ignoreCase = true)
-        }?.id ?: accounts.firstOrNull()?.id ?: return null
+        }?.id ?: return null
 
         if (first.type == CommandType.LEND || first.type == CommandType.BORROW) {
             val ledgerId = merchantMemory.resolveP2pInboxAsLedger(
@@ -704,6 +1220,14 @@ class SmsProcessorPipeline(
         if (txType == TransactionType.TRANSFER && (toAccId == null || toAccId == accId)) return null
 
         val meta = SmsInboxMetaCodec.extractFromCommandJson(item.parsedJson)
+        val savedSource = if (meta?.channel == "NOTIFICATION") {
+            TransactionSource.NOTIFICATION
+        } else if (item.smsId != null) {
+            TransactionSource.SMS
+        } else {
+            TransactionSource.MANUAL
+        }
+
         val savedTxId = db.withTransaction {
             val tx = TransactionEntity(
                 type = txType,
@@ -715,7 +1239,7 @@ class SmsProcessorPipeline(
                 note = first.note,
                 dateEpochDay = first.dateEpochDay ?: DateUtils.todayEpochDay(),
                 sourceInboxId = item.id,
-                source = if (item.smsId != null) TransactionSource.SMS else TransactionSource.MANUAL,
+                source = savedSource,
                 smsId = item.smsId,
                 upiRef = meta?.upiRef,
                 confidence = item.confidence ?: meta?.confidence ?: 100,
@@ -729,7 +1253,7 @@ class SmsProcessorPipeline(
                 )
             )
             item.smsId?.let { sId ->
-                db.smsRawDao().updateStatus(sId, SmsProcessStatus.CONFIRMED)
+                db.smsRawDao().updateStatusWithReason(sId, SmsProcessStatus.CONFIRMED, null)
             }
             txId
         }
@@ -748,7 +1272,7 @@ class SmsProcessorPipeline(
         db.withTransaction {
             db.transactionDao().deleteById(txId)
             existing.smsId?.let { smsId ->
-                db.smsRawDao().updateStatus(smsId, SmsProcessStatus.UNDONE)
+                db.smsRawDao().updateStatusWithReason(smsId, SmsProcessStatus.UNDONE, "Undone by user")
             }
         }
         refreshDailySummaryNotification()
@@ -756,10 +1280,14 @@ class SmsProcessorPipeline(
     }
 
     suspend fun wipeAllRawSms(): Int {
-        val count = db.smsRawDao().getAll().size
-        db.smsRawDao().deleteAll()
-        refreshDailySummaryNotification()
-        return count
+        return db.withTransaction {
+            val count = db.smsRawDao().getAll().size
+            db.inboxDao().clearAllSmsLinks()
+            db.smsRawDao().deleteAll()
+            count
+        }.also {
+            refreshDailySummaryNotification()
+        }
     }
 
     suspend fun refreshDailySummaryNotification() {
@@ -769,29 +1297,22 @@ class SmsProcessorPipeline(
         val todayEnd = todayStart + 86_400_000L - 1L
 
         val todaySms = db.smsRawDao().getBetween(todayStart, todayEnd)
-        val autoSavedCount = todaySms.count { it.processedStatus == SmsProcessStatus.AUTO_SAVED }
-        val pendingInboxSms = db.inboxDao().getAll().filter {
-            it.smsId != null && (it.status == InboxStatus.READY_TO_REVIEW || it.status == InboxStatus.UNPARSED)
-        }
+        val todayNewDrafts = todaySms.count { it.processedStatus == SmsProcessStatus.NEEDS_REVIEW }
+        val pendingInboxSms = db.inboxDao().getPendingSmsItems()
         val needsReviewCount = pendingInboxSms.size
-        if (autoSavedCount == 0 && needsReviewCount == 0) {
+        if (todayNewDrafts == 0 && needsReviewCount == 0) {
             notifications.cancelSmsDailySummaryNotification()
             return
         }
-        val latestAuto = if (autoSavedCount > 0) db.transactionDao().getRecentAutoSaved(1).firstOrNull() else null
-        val latestDesc = latestAuto?.let { tx ->
-            val amt = MoneyUtils.formatInr(tx.amountPaise)
-            val who = tx.payee?.takeIf { it.isNotBlank() } ?: tx.note?.takeIf { it.isNotBlank() } ?: "Transaction"
-            "$amt · $who"
-        } ?: pendingInboxSms.firstOrNull()?.let { item ->
+        val latestDesc = pendingInboxSms.firstOrNull()?.let { item ->
             val firstCmd = item.parsedJson?.let { CommandJsonCodec.decodeStrict(it) }?.firstOrNull()
             firstCmd?.understood?.takeIf { it.isNotBlank() }
                 ?: item.rawText.trim().replace('\n', ' ').take(60)
         }
         notifications.showSmsDailySummaryNotification(
-            autoSavedCount = autoSavedCount,
+            autoSavedCount = todayNewDrafts,
             needsReviewCount = needsReviewCount,
-            latestAutoTxId = latestAuto?.id,
+            latestAutoTxId = null,
             latestDesc = latestDesc
         )
     }
@@ -815,19 +1336,35 @@ class SmsProcessorPipeline(
         }
     }
 
+    private fun hasBuiltInCategoryHint(merchantRaw: String, direction: String): Boolean {
+        val m = merchantRaw.lowercase()
+        return if (direction == SmsDirection.CREDIT) {
+            "salary" in m || "refund" in m
+        } else {
+            listOf(
+                "swiggy", "zomato", "dominos", "kfc", "mcdonald", "starbucks", "cafe", "restaurant", "chai",
+                "blinkit", "zepto", "instamart", "bigbasket", "dmart", "grocery", "supermarket", "kirana",
+                "uber", "ola", "rapido", "metro", "irctc", "petrol", "fuel", "indian oil", "hpcl",
+                "amazon", "flipkart", "myntra", "ajio", "meesho",
+                "jio", "airtel", "vi ", "bescom", "electricity", "recharge", "broadband",
+                "apollo", "pharmeasy", "1mg", "pharmacy", "hospital", "clinic",
+                "netflix", "spotify", "bookmyshow", "pvr", "hotstar"
+            ).any { it in m }
+        }
+    }
+
     private data class ResolvedCategoryResult(
         val category: CategoryEntity?,
         val categoryKnown: Boolean,
         val isGuess: Boolean
     )
 
-    private suspend fun resolveCategoryWithMemoryAndAi(
+    private fun resolveCategoryLocalAndHint(
         categories: List<CategoryEntity>,
         parsed: ParsedSmsData,
         memoryHit: MerchantMemoryEntity?,
         geminiCatSuggestion: String?,
         geminiCatIsGuess: Boolean,
-        allowAiCategoryGuess: Boolean,
         desiredKindOverride: String? = null
     ): ResolvedCategoryResult {
         val desiredKind = desiredKindOverride ?: when {
@@ -878,21 +1415,74 @@ class SmsProcessorPipeline(
                 ?.let { return ResolvedCategoryResult(it, categoryKnown = true, isGuess = false) }
         }
 
-        var aiCat = geminiCatSuggestion
-        var aiGuess = geminiCatIsGuess
-        if (aiCat.isNullOrBlank() && allowAiCategoryGuess && !parsed.merchantRaw.isNullOrBlank() && smsAiParser != null) {
-            val pair = smsAiParser.suggestCategoryForMerchant(parsed.merchantRaw, parsed.direction, categories)
-            aiCat = pair.first
-            aiGuess = pair.second
-        }
-        if (!aiCat.isNullOrBlank()) {
-            categories.firstOrNull { it.kind == desiredKind && it.name.equals(aiCat, ignoreCase = true) }
-                ?.let { return ResolvedCategoryResult(it, categoryKnown = true, isGuess = aiGuess) }
+        if (!geminiCatSuggestion.isNullOrBlank()) {
+            categories.firstOrNull { it.kind == desiredKind && it.name.equals(geminiCatSuggestion, ignoreCase = true) }
+                ?.let { return ResolvedCategoryResult(it, categoryKnown = true, isGuess = geminiCatIsGuess) }
         }
 
         val fallback = categories.firstOrNull { it.kind == desiredKind && it.name.contains("Other", true) }
             ?: categories.firstOrNull { it.kind == desiredKind }
         return ResolvedCategoryResult(fallback, categoryKnown = false, isGuess = true)
+    }
+
+    private suspend fun createCcBillDueInboxItem(
+        smsId: Long,
+        sender: String,
+        body: String,
+        ccDue: CcBillDueInfo,
+        accounts: List<AccountEntity>,
+        receivedAtMillis: Long,
+        simSlot: Int,
+        bodySignature: String,
+        channel: String
+    ): Long {
+        val cardLabel = buildString {
+            append(ccDue.bankName ?: "Credit Card")
+            ccDue.cardLast4?.let { append(" ••$it") }
+        }
+        val matchedCard = accounts.firstOrNull {
+            it.type == AccountType.CREDIT_CARD && !ccDue.cardLast4.isNullOrBlank() && it.last4 == ccDue.cardLast4
+        }
+        val dueDay = ccDue.dueEpochDay ?: (DateUtils.todayEpochDay() + 15L)
+        val cmd = ProposedCommand(
+            type = CommandType.REMINDER,
+            understood = "Pay $cardLabel bill (${MoneyUtils.formatInr(ccDue.totalDuePaise)})",
+            confidence = 0.9,
+            amountPaise = ccDue.totalDuePaise,
+            accountId = matchedCard?.id,
+            accountName = matchedCard?.name ?: cardLabel,
+            title = "Pay $cardLabel bill (${MoneyUtils.formatInr(ccDue.totalDuePaise)})",
+            dateEpochDay = dueDay,
+            timeOfDay = "09:00",
+            note = ccDue.minDuePaise?.let { "Min due ${MoneyUtils.formatInr(it)} · SMS statement alert" } ?: "SMS statement alert",
+            isLocalFastDraft = true
+        )
+        val meta = SmsInboxMeta(
+            smsId = smsId,
+            sender = sender,
+            confidence = 90,
+            accountLast4 = ccDue.cardLast4,
+            parseSource = SmsParseSource.REGEX,
+            simSlot = simSlot,
+            ccDueAmountPaise = ccDue.totalDuePaise,
+            ccDueEpochDay = dueDay,
+            isCreditCardBillDue = true,
+            bodySignature = bodySignature,
+            channel = channel
+        )
+        val json = SmsInboxMetaCodec.attachToCommandJson(CommandJsonCodec.encode(listOf(cmd)), meta)
+        return db.inboxDao().insert(
+            InboxItemEntity(
+                rawText = body,
+                inputType = InboxInputType.TEXT,
+                status = InboxStatus.READY_TO_REVIEW,
+                parsedJson = json,
+                createdAt = receivedAtMillis,
+                updatedAt = System.currentTimeMillis(),
+                smsId = smsId,
+                confidence = 90
+            )
+        )
     }
 
     private suspend fun createReadySmsInboxItem(
@@ -913,7 +1503,15 @@ class SmsProcessorPipeline(
         suggestedAccountLabel: String?,
         appliedLearnedRule: Boolean = false,
         confidence: Int,
-        receivedAtMillis: Long
+        receivedAtMillis: Long,
+        parseSource: String,
+        refundOriginalTxId: Long?,
+        refundHint: String?,
+        balanceReconcileDiffPaise: Long?,
+        anomalyAlert: String?,
+        simSlot: Int,
+        bodySignature: String,
+        channel: String
     ): Long {
         val understood = buildString {
             append(MoneyUtils.formatInr(parsed.amountPaise))
@@ -947,7 +1545,7 @@ class SmsProcessorPipeline(
             categoryName = matchedCategory?.name,
             personName = personName,
             payee = displayMerchant,
-            note = noteOverride ?: buildSmsAutoNote(parsed, sender),
+            note = noteOverride ?: buildSmsAutoNote(parsed, sender, channel),
             dateEpochDay = parsed.dateEpochDay,
             isLocalFastDraft = true
         )
@@ -965,7 +1563,17 @@ class SmsProcessorPipeline(
             isP2pCandidate = isP2pCandidate,
             isUnknownAccount = isUnknownAccount,
             suggestedAccountLabel = suggestedAccountLabel,
-            appliedLearnedRule = appliedLearnedRule
+            appliedLearnedRule = appliedLearnedRule,
+            parseSource = parseSource,
+            templateLabel = parsed.templateLabel,
+            templateId = parsed.templateId,
+            refundOriginalTxId = refundOriginalTxId,
+            refundHint = refundHint,
+            balanceReconcileDiffPaise = balanceReconcileDiffPaise,
+            anomalyAlert = anomalyAlert,
+            simSlot = simSlot,
+            bodySignature = bodySignature,
+            channel = channel
         )
         val enrichedJson = SmsInboxMetaCodec.attachToCommandJson(cmdJson, meta)
         return db.inboxDao().insert(
@@ -986,12 +1594,19 @@ class SmsProcessorPipeline(
         smsId: Long,
         sender: String,
         body: String,
-        receivedAtMillis: Long
+        receivedAtMillis: Long,
+        simSlot: Int,
+        bodySignature: String,
+        channel: String
     ): Long {
         val meta = SmsInboxMeta(
             smsId = smsId,
             sender = sender,
-            confidence = 0
+            confidence = 0,
+            parseSource = if (channel == "NOTIFICATION") SmsParseSource.NOTIFICATION else SmsParseSource.REGEX,
+            simSlot = simSlot,
+            bodySignature = bodySignature,
+            channel = channel
         )
         val metaJson = SmsInboxMetaCodec.attachToCommandJson("{\"commands\":[]}", meta)
         return db.inboxDao().insert(
@@ -1008,9 +1623,10 @@ class SmsProcessorPipeline(
         )
     }
 
-    private fun buildSmsAutoNote(parsed: ParsedSmsData, sender: String): String {
+    private fun buildSmsAutoNote(parsed: ParsedSmsData, sender: String, channel: String): String {
+        val prefix = if (channel == "NOTIFICATION") "Notif" else "SMS"
         val parts = buildList {
-            add("SMS · ${SmsMessageFilter.extractSenderCore(sender)}")
+            add("$prefix · ${SmsMessageFilter.extractSenderCore(sender)}")
             if (parsed.mode != SmsPaymentMode.OTHER) add(parsed.mode)
             parsed.accountLast4?.let { add("••$it") }
             parsed.upiRef?.let { add("Ref $it") }

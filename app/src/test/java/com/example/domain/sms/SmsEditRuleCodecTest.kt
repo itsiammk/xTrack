@@ -183,15 +183,15 @@ class SmsEditRuleCodecTest {
         )
         assertEquals(11L, hitExact?.preferredAccountId)
 
-        // Same 4 digits reported under different bank sender header still matches ACCOUNT rule
-        val hitCrossHeader = SmsEditRuleCodec.findLearnedAccountRule(
+        // Different bank sender header with the same 4 digits must NOT collide
+        val missCrossSender = SmsEditRuleCodec.findLearnedAccountRule(
             rules = rules,
-            sender = "VK-HDFCCC",
+            sender = "VK-ICICIB",
             body = "Card ending 4821 spent Rs 850",
             last4 = "4821",
             merchantRaw = "UBER"
         )
-        assertEquals(11L, hitCrossHeader?.preferredAccountId)
+        assertNull(missCrossSender)
 
         // Different last4 (7777) must NOT match 4821 or 9999 rules
         val missDifferentLast4 = SmsEditRuleCodec.findLearnedAccountRule(

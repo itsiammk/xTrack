@@ -34,6 +34,7 @@ import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.QrCode2
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.DropdownMenu
@@ -359,6 +360,7 @@ fun RewardAccountHeaderRow(
     onAddCard: () -> Unit,
     onEdit: () -> Unit,
     onDuplicateBlueprint: () -> Unit,
+    onShareBlueprint: () -> Unit = {},
     onMoveUp: () -> Unit,
     onMoveDown: () -> Unit,
     onDelete: () -> Unit
@@ -401,10 +403,13 @@ fun RewardAccountHeaderRow(
             } else {
                 cardCountText
             }
+            val bpSuffix = accountUi.account.blueprintId?.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
             Text(
-                text = subText,
+                text = subText + bpSuffix,
                 style = MaterialTheme.typography.labelSmall,
-                color = colors.mutedForeground
+                color = colors.mutedForeground,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
         if (accountUi.expiringCount > 0) {
@@ -457,6 +462,11 @@ fun RewardAccountHeaderRow(
                     text = { Text("Copy blueprint") },
                     leadingIcon = { Icon(Icons.Outlined.ContentCopy, contentDescription = null) },
                     onClick = { menuExpanded = false; onDuplicateBlueprint() }
+                )
+                DropdownMenuItem(
+                    text = { Text("Share blueprint ID") },
+                    leadingIcon = { Icon(Icons.Outlined.QrCode2, contentDescription = null) },
+                    onClick = { menuExpanded = false; onShareBlueprint() }
                 )
                 if (canMoveUp) {
                     DropdownMenuItem(

@@ -31,15 +31,19 @@ object RegexTemplateSynthesizer {
         fun overlaps(start: Int, end: Int): Boolean =
             spans.any { s -> start < s.end && end > s.start }
 
-        // 1. Locate amount in body matching parsed.amountPaise
-        val rupeesDouble = parsed.amountPaise / 100.0
-        val amtCandidateRegex = Regex("(?:Rs\\.?|INR|₹)?\\s*([\\d,]+(?:\\.\\d{1,2})?)", RegexOption.IGNORE_CASE)
-        val amtMatch = amtCandidateRegex.findAll(cleanBody).firstOrNull { m ->
-            val v = SmsRegexEngine.parseInrAmountToPaise(m.groupValues[1])
-            v == parsed.amountPaise
-        } ?: return null
+        // 1. Locate amount in body matching parsed.amountPaise — prefer currency-prefixed match (never Avl Bal)
+        val amtCandidateRegex = Regex("(Rs\\.?|INR|₹)?\\s*([\\d,]+(?:\\.\\d{1,2})?)", RegexOption.IGNORE_CASE)
+        val amtMatches = amtCandidateRegex.findAll(cleanBody).filter { m ->
+            val v = SmsRegexEngine.parseInrAmountToPaise(m.groupValues[2])
+            val startCtx = cleanBody.substring((m.range.first - 16).coerceAtLeast(0), m.range.first).lowercase()
+            val looksLikeBalance = "bal" in startCtx || "lmt" in startCtx || "limit" in startCtx
+            v == parsed.amountPaise && !looksLikeBalance
+        }.toList()
+        val amtMatch = amtMatches.firstOrNull { it.groupValues[1].isNotBlank() }
+            ?: amtMatches.firstOrNull()
+            ?: return null
 
-        val amtNumGroup = amtMatch.groups[1] ?: return null
+        val amtNumGroup = amtMatch.groups[2] ?: return null
         spans.add(
             CapturedSpan(
                 start = amtNumGroup.range.first,
@@ -162,6 +166,9 @@ object RegexTemplateSynthesizer {
             regexSb.append(escapeStaticLiteral(cleanBody.substring(cursor, activeSliceEnd)))
         }
 
+        val regexPattern = regexSb.toString()
+        if (!SmsRegexEngine.isSafeRegexPattern(regexPattern)) return null
+
         val senderCore = SmsMessageFilter.extractSenderCore(sender)
         val bank = parsed.bankHint ?: SmsMessageFilter.inferBankDisplayName(sender, cleanBody) ?: senderCore
         fieldMap["fixedDirection"] = parsed.direction
@@ -172,15 +179,25 @@ object RegexTemplateSynthesizer {
 
         val candidate = ParseTemplateEntity(
             senderPattern = senderCore.ifBlank { sender.trim().uppercase() },
-            regex = regexSb.toString(),
+            regex = regexPattern,
             fieldMap = SmsFieldMapCodec.encode(fieldMap),
-            createdBy = TemplateCreator.GEMINI
+            createdBy = TemplateCreator.GEMINI,
+            version = 1,
+            isEnabled = true,
+            templateKey = "gemini:${senderCore.lowercase()}:${regexPattern.hashCode().toUInt().toString(16)}"
         )
 
-        // Strict verification gate: generated regex MUST compile and reproduce the parsed amount & direction!
+        // Strict verification gate: generated regex MUST compile safely and reproduce amount, direction,
+        // and any captured accountLast4 / upiRef.
         val reParsed = SmsRegexEngine.tryMatchTemplate(sender, cleanBody, receivedAtMillis, candidate)
             ?: return null
         if (reParsed.amountPaise != parsed.amountPaise || reParsed.direction != parsed.direction) {
+            return null
+        }
+        if (!parsed.accountLast4.isNullOrBlank() && "accountLast4" in fieldMap && reParsed.accountLast4 != parsed.accountLast4) {
+            return null
+        }
+        if (!parsed.upiRef.isNullOrBlank() && "upiRef" in fieldMap && reParsed.upiRef != parsed.upiRef) {
             return null
         }
         return candidate
@@ -217,15 +234,17 @@ object RegexTemplateSynthesizer {
                 }
                 continue
             }
-            // Replace volatile 4+ digit numbers inside surrounding text (like old card/bal digits)
+            // Replace volatile 4+ digit numbers inside surrounding text (like old card/bal/ref/date digits)
             if (ch.isDigit()) {
                 val runStart = i
                 while (i < segment.length && segment[i].isDigit()) i++
                 val len = i - runStart
                 if (len >= 6) {
                     sb.append("[A-Za-z0-9]+")
+                } else if (len >= 3) {
+                    sb.append("\\d{1,5}")
                 } else {
-                    sb.append(segment.substring(runStart, i))
+                    sb.append("\\d{1,2}")
                 }
                 continue
             }

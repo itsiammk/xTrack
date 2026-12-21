@@ -28,10 +28,15 @@ import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.Undo
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.BatterySaver
+import androidx.compose.material.icons.outlined.BugReport
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.NotificationsActive
+import androidx.compose.material.icons.outlined.Rule
 import androidx.compose.material.icons.outlined.Sms
+import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -55,11 +60,14 @@ import androidx.compose.ui.unit.dp
 import com.example.data.local.SmsProcessStatus
 import com.example.data.local.SmsRawEntity
 import com.example.data.local.TransactionEntity
+import com.example.domain.sms.SmsEditRule
 import com.example.domain.sms.SmsEditRuleCodec
 import com.example.domain.sms.SmsEditRuleKind
 import com.example.domain.sms.SmsTrackedSenderCodec
+import com.example.domain.sms.TesterPreviewResult
 import com.example.domain.util.DateUtils
 import com.example.platform.SmsPermissionHelper
+import com.example.platform.XTrackNotificationListener
 import com.example.ui.XTrackUiState
 import com.example.ui.components.AmountDirection
 import com.example.ui.components.AmountDirectionText
@@ -96,16 +104,30 @@ fun AutoCaptureScreen(
     onWipeRawSms: () -> Unit,
     onDeleteMerchantRule: (String) -> Unit = {},
     onDeleteEditRule: (String) -> Unit = {},
+    onUpdateEditRule: (SmsEditRule) -> Unit = {},
     onDeleteTransactionsBulk: (Set<Long>) -> Unit = {},
-    onDeleteRulesBulk: (Set<String>, Set<String>) -> Unit = { _, _ -> }
+    onDeleteRulesBulk: (Set<String>, Set<String>) -> Unit = { _, _ -> },
+    onRescueDroppedSms: (Long) -> Unit = {},
+    onRunCatchUpNow: () -> Unit = {},
+    onParsePreviewForTester: (suspend (String, String) -> TesterPreviewResult)? = null,
+    onSetTemplateEnabled: (Long, Boolean) -> Unit = { _, _ -> },
+    onDeleteTemplate: (Long) -> Unit = {},
+    onSetNotificationCaptureEnabled: (Boolean) -> Unit = {}
 ) {
     val colors = XTheme.colors
     val dimens = XTheme.dimens
     val context = LocalContext.current
     val (permStatus, _) = rememberLiveSmsPermissionStatus()
+    val notifAccessGranted = remember(state.prefs.smsNotificationCaptureEnabled, permStatus) {
+        XTrackNotificationListener.isEnabled(context)
+    }
 
     var showPermissionSheet by remember { mutableStateOf(false) }
     var showAddSenderSheet by remember { mutableStateOf(false) }
+    var showIgnoredSheet by remember { mutableStateOf(false) }
+    var showTesterSheet by remember { mutableStateOf(false) }
+    var showTemplatesSheet by remember { mutableStateOf(false) }
+    var editingRule by remember { mutableStateOf<SmsEditRule?>(null) }
     var confirmWipeRaw by remember { mutableStateOf(false) }
     var txSelectionMode by remember { mutableStateOf(false) }
     var selectedTxIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
@@ -148,12 +170,23 @@ fun AutoCaptureScreen(
             .filter { it.autoSaved || it.source == "SMS" }
             .sortedByDescending { it.createdAt }
     }
+    val smsInboxIds = remember(state.inboxItems) {
+        state.inboxItems.filter { it.smsId != null }.mapTo(hashSetOf()) { it.id }
+    }
+    val recentSmsLedgerEntries = remember(state.ledgerEntries, smsInboxIds) {
+        state.ledgerEntries
+            .filter { it.sourceInboxId != null && it.sourceInboxId in smsInboxIds }
+            .sortedByDescending { it.createdAt }
+            .take(15)
+    }
+    val peopleById = remember(state.people) { state.people.associateBy { it.id } }
 
     val trackedSenders = remember(state.prefs.smsTrackedSendersJson) {
         SmsTrackedSenderCodec.decode(state.prefs.smsTrackedSendersJson)
     }
-    val learnedEditRules = remember(state.prefs.smsEditRulesJson) {
-        SmsEditRuleCodec.decode(state.prefs.smsEditRulesJson)
+    val learnedEditRules = remember(state.smsEditRules, state.prefs.smsEditRulesJson) {
+        if (state.smsEditRules.isNotEmpty()) state.smsEditRules
+        else SmsEditRuleCodec.decode(state.prefs.smsEditRulesJson)
     }
     val unmirroredMerchantMemories = remember(state.merchantMemories, learnedEditRules) {
         val ruleMerIds = learnedEditRules.mapTo(hashSetOf()) { it.id }
@@ -372,6 +405,57 @@ fun AutoCaptureScreen(
                                 }
                             }
                         }
+                        Spacer(Modifier.height(10.dp))
+                        XSeparator()
+                        Spacer(Modifier.height(10.dp))
+                        // Optional Notification Capture (UPI / Bank / RCS)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.weight(1f).padding(end = 8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.NotificationsActive,
+                                    contentDescription = null,
+                                    tint = if (state.prefs.smsNotificationCaptureEnabled && notifAccessGranted) colors.success else colors.mutedForeground,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Column {
+                                    Text(
+                                        text = "UPI & RCS notification capture",
+                                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                        color = colors.foreground
+                                    )
+                                    Text(
+                                        text = if (notifAccessGranted) "Access granted · optional backup for GPay/PhonePe/RCS"
+                                        else "Optional · catches alerts that bypass SMS",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.mutedForeground
+                                    )
+                                }
+                            }
+                            if (!notifAccessGranted) {
+                                XButton(
+                                    onClick = { XTrackNotificationListener.openSettings(context) },
+                                    variant = XButtonVariant.Outline,
+                                    size = XButtonSize.Sm,
+                                    modifier = Modifier.testTag("autocapture_notif_access_button")
+                                ) {
+                                    Text("Enable")
+                                }
+                            } else {
+                                XSwitch(
+                                    checked = state.prefs.smsNotificationCaptureEnabled,
+                                    onCheckedChange = onSetNotificationCaptureEnabled,
+                                    modifier = Modifier.testTag("autocapture_notif_capture_switch")
+                                )
+                            }
+                        }
                     }
                 }
 
@@ -395,10 +479,50 @@ fun AutoCaptureScreen(
                         )
                         CountStatBox(
                             label = "Ignored",
-                            value = todayIgnored.toString(),
+                            value = maxOf(todayIgnored, state.ignoredSmsLogs.size).toString(),
                             highlightColor = colors.mutedForeground,
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier
+                                .weight(1f)
+                                .clickable { showIgnoredSheet = true }
+                                .testTag("autocapture_ignored_stat_box")
                         )
+                    }
+                }
+
+                // Diagnostics & Power Tools Row
+                item(key = "tools_row") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        XButton(
+                            onClick = { showIgnoredSheet = true },
+                            variant = XButtonVariant.Outline,
+                            size = XButtonSize.Sm,
+                            modifier = Modifier.weight(1f).testTag("autocapture_tools_ignored")
+                        ) {
+                            Text("Ignored (${state.ignoredSmsLogs.size})", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        if (onParsePreviewForTester != null) {
+                            XButton(
+                                onClick = { showTesterSheet = true },
+                                variant = XButtonVariant.Outline,
+                                size = XButtonSize.Sm,
+                                modifier = Modifier.weight(1f).testTag("autocapture_tools_tester")
+                            ) {
+                                Icon(Icons.Outlined.BugReport, contentDescription = null, modifier = Modifier.size(14.dp))
+                                Text("Test", maxLines = 1)
+                            }
+                        }
+                        XButton(
+                            onClick = { showTemplatesSheet = true },
+                            variant = XButtonVariant.Outline,
+                            size = XButtonSize.Sm,
+                            modifier = Modifier.weight(1f).testTag("autocapture_tools_templates")
+                        ) {
+                            Icon(Icons.Outlined.Rule, contentDescription = null, modifier = Modifier.size(14.dp))
+                            Text("Rules", maxLines = 1)
+                        }
                     }
                 }
 
@@ -437,16 +561,32 @@ fun AutoCaptureScreen(
                         Spacer(Modifier.height(10.dp))
                         XSeparator()
                         Spacer(Modifier.height(10.dp))
-                        XButton(
-                            onClick = {
-                                if (!permStatus.readSms) showPermissionSheet = true
-                                else onOpenHistoricalImport()
-                            },
-                            variant = XButtonVariant.Outline,
-                            modifier = Modifier.fillMaxWidth().testTag("autocapture_scan_old_sms_button")
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Icon(Icons.Outlined.History, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Text("Scan old SMS (3/6 months or custom dates)")
+                            XButton(
+                                onClick = {
+                                    if (!permStatus.readSms) showPermissionSheet = true
+                                    else onOpenHistoricalImport()
+                                },
+                                variant = XButtonVariant.Outline,
+                                modifier = Modifier.weight(1.3f).testTag("autocapture_scan_old_sms_button")
+                            ) {
+                                Icon(Icons.Outlined.History, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Text("Scan old SMS", maxLines = 1)
+                            }
+                            XButton(
+                                onClick = {
+                                    if (!permStatus.readSms) showPermissionSheet = true
+                                    else onRunCatchUpNow()
+                                },
+                                variant = XButtonVariant.Outline,
+                                modifier = Modifier.weight(1f).testTag("autocapture_catch_up_button")
+                            ) {
+                                Icon(Icons.Outlined.Sync, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Text("Catch up", maxLines = 1)
+                            }
                         }
                         if (state.prefs.smsLastScanSummary.isNotBlank()) {
                             Spacer(Modifier.height(6.dp))
@@ -640,6 +780,52 @@ fun AutoCaptureScreen(
                                         Icon(Icons.AutoMirrored.Outlined.Undo, contentDescription = null, modifier = Modifier.size(15.dp))
                                         Text("Undo")
                                     }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (recentSmsLedgerEntries.isNotEmpty()) {
+                    item(key = "recent_sms_ledger_card") {
+                        XCard {
+                            Text(
+                                text = "SMS ledger entries (${recentSmsLedgerEntries.size})",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = colors.foreground
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            recentSmsLedgerEntries.forEachIndexed { idx, le ->
+                                if (idx > 0) XSeparator()
+                                val person = peopleById[le.personId]
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                        Text(
+                                            text = "${person?.name ?: "Person"} · ${le.kind.replace("_", " ")}",
+                                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                            color = colors.foreground,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = DateUtils.formatRelativeDay(le.dateEpochDay, state.todayEpochDay),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = colors.mutedForeground
+                                        )
+                                    }
+                                    AmountDirectionText(
+                                        amountPaise = le.amountPaise,
+                                        direction = if (le.kind == "BORROW" || le.kind == "REPAY_RECEIVED") AmountDirection.RECEIVED else AmountDirection.SPENT,
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        iconSize = 13.dp,
+                                        showZeroNeutral = false
+                                    )
                                 }
                             }
                         }
@@ -889,6 +1075,17 @@ fun AutoCaptureScreen(
                                         }
                                         if (!ruleSelectionMode) {
                                             IconButton(
+                                                onClick = { editingRule = rule },
+                                                modifier = Modifier.size(48.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Outlined.Edit,
+                                                    contentDescription = "Edit $titleLabel rule",
+                                                    tint = colors.mutedForeground,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
+                                            IconButton(
                                                 onClick = { onDeleteEditRule(rule.id) },
                                                 modifier = Modifier.size(48.dp)
                                             ) {
@@ -1133,6 +1330,43 @@ fun AutoCaptureScreen(
                 onDeleteRulesBulk(rIds, mKeys)
             },
             onDismiss = { confirmBulkDeleteRules = false }
+        )
+    }
+
+    if (showIgnoredSheet) {
+        IgnoredSmsSheet(
+            ignoredLogs = state.ignoredSmsLogs,
+            onRescue = { smsId -> onRescueDroppedSms(smsId) },
+            onDismiss = { showIgnoredSheet = false }
+        )
+    }
+
+    if (showTesterSheet && onParsePreviewForTester != null) {
+        SmsTesterSheet(
+            onTest = onParsePreviewForTester,
+            onDismiss = { showTesterSheet = false }
+        )
+    }
+
+    if (showTemplatesSheet) {
+        TemplateManagerSheet(
+            templates = state.parseTemplates,
+            onToggleEnabled = onSetTemplateEnabled,
+            onDelete = onDeleteTemplate,
+            onDismiss = { showTemplatesSheet = false }
+        )
+    }
+
+    editingRule?.let { rule ->
+        EditSmsRuleDialog(
+            rule = rule,
+            accounts = state.activeAccounts,
+            categories = state.categories,
+            onSave = { updated ->
+                onUpdateEditRule(updated)
+                editingRule = null
+            },
+            onDismiss = { editingRule = null }
         )
     }
 }

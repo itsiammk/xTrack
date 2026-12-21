@@ -64,7 +64,8 @@ class MerchantMemoryManager(private val db: XTrackDatabase) {
     ): List<Long> {
         val key = MerchantNormalizer.normalizeKey(rawMerchant)
         if (key.isEmpty() || targetCategoryId == null) return emptyList()
-        return db.transactionDao().getAll()
+        val minDay = DateUtils.todayEpochDay() - 365L
+        return db.transactionDao().findRecentExpensesForRefundMatch(minDay)
             .filter { tx ->
                 tx.id != excludeTxId &&
                     tx.type != TransactionType.TRANSFER &&
@@ -95,7 +96,8 @@ class MerchantMemoryManager(private val db: XTrackDatabase) {
     suspend fun rememberP2pChoice(
         rawMerchant: String?,
         choiceType: String,
-        fallbackCategoryName: String = "Other"
+        fallbackCategoryName: String = "Other",
+        personId: Long? = null
     ) {
         val key = MerchantNormalizer.normalizeKey(rawMerchant)
         if (key.isEmpty()) return
@@ -105,26 +107,57 @@ class MerchantMemoryManager(private val db: XTrackDatabase) {
                 merchantKey = key,
                 displayName = display,
                 category = fallbackCategoryName,
-                type = choiceType
+                type = choiceType,
+                personId = personId,
+                updatedAt = System.currentTimeMillis()
             )
         )
     }
 
-    suspend fun resolveOrCreatePerson(displayName: String): PersonEntity {
+    suspend fun resolveOrCreatePerson(displayName: String, rawHandle: String? = null): PersonEntity {
         val clean = displayName.trim()
-        val existing = db.personDao().getAll().firstOrNull { p ->
+        val cleanHandle = rawHandle?.trim()?.takeIf { it.isNotBlank() }
+        val all = db.personDao().getAll()
+        // 1. Prefer exact VPA/handle alias match first (avoids merging two different "Rahul"s)
+        if (cleanHandle != null && ('@' in cleanHandle || cleanHandle.count { it.isDigit() } >= 8)) {
+            all.firstOrNull { p ->
+                p.aliases.split(',').any { it.trim().equals(cleanHandle, ignoreCase = true) }
+            }?.let { return it }
+        }
+        // 2. Match exact name only if single-token name isn't colliding with a different VPA handle
+        val nameMatches = all.filter { p ->
             p.name.equals(clean, ignoreCase = true) ||
                 p.aliases.split(',').any { it.trim().equals(clean, ignoreCase = true) }
         }
-        if (existing != null) return existing
-        val id = db.personDao().insert(PersonEntity(name = clean))
-        return PersonEntity(id = id, name = clean)
+        val safeExisting = nameMatches.firstOrNull { p ->
+            if (cleanHandle == null || '@' !in cleanHandle) true
+            else {
+                val existingVpas = p.aliases.split(',').map { it.trim() }.filter { '@' in it }
+                existingVpas.isEmpty() || existingVpas.any { it.equals(cleanHandle, ignoreCase = true) }
+            }
+        }
+        if (safeExisting != null) {
+            if (cleanHandle != null && '@' in cleanHandle &&
+                safeExisting.aliases.split(',').none { it.trim().equals(cleanHandle, ignoreCase = true) }
+            ) {
+                val updatedAliases = listOfNotNull(safeExisting.aliases.takeIf { it.isNotBlank() }, cleanHandle).joinToString(",")
+                val updated = safeExisting.copy(aliases = updatedAliases)
+                db.personDao().update(updated)
+                return updated
+            }
+            return safeExisting
+        }
+        val finalName = if (nameMatches.isNotEmpty() && cleanHandle != null && '@' in cleanHandle) {
+            "$clean (${cleanHandle.substringBefore('@').take(12)})"
+        } else clean
+        val initialAliases = if (cleanHandle != null && !cleanHandle.equals(finalName, ignoreCase = true)) cleanHandle else ""
+        val id = db.personDao().insert(PersonEntity(name = finalName, aliases = initialAliases))
+        return PersonEntity(id = id, name = finalName, aliases = initialAliases)
     }
 
     /**
-     * Converts a pending P2P SMS inbox item into either a Ledger entry (Lend/Borrow)
-     * and saves the user's choice into merchant_memory so future payments to this person
-     * are routed automatically without asking again.
+     * Converts a pending P2P SMS inbox item into a Ledger entry (Lend/Borrow)
+     * and saves the user's choice into merchant_memory. Never guesses an account when unknown.
      */
     suspend fun resolveP2pInboxAsLedger(
         inboxId: Long,
@@ -142,19 +175,24 @@ class MerchantMemoryManager(private val db: XTrackDatabase) {
         val displayPerson = MerchantNormalizer.toDisplayName(rawPerson) ?: rawPerson
         val memType = if (kind == LedgerKind.BORROW) MerchantMemoryType.LEDGER_BORROW else MerchantMemoryType.LEDGER_LEND
 
-        rememberP2pChoice(
-            rawMerchant = rawPerson,
-            choiceType = memType,
-            fallbackCategoryName = if (kind == LedgerKind.BORROW) "Other Income" else "Other"
-        )
-
+        // Strict account resolution: do NOT silently guess when flagged unknown or ambiguous
         val accountId = cmd.accountId
-            ?: meta.accountLast4?.let { l4 -> accounts.firstOrNull { it.last4 == l4 }?.id }
-            ?: accounts.firstOrNull { !it.archived }?.id
+            ?: if (!meta.isUnknownAccount && !meta.accountLast4.isNullOrBlank()) {
+                val matching = accounts.filter { !it.archived && it.last4 == meta.accountLast4 }
+                if (matching.size == 1) matching.first().id else null
+            } else {
+                null
+            }
             ?: return null
 
         return db.withTransaction {
-            val person = resolveOrCreatePerson(displayPerson)
+            val person = resolveOrCreatePerson(displayPerson, rawHandle = meta.merchantDisplay)
+            rememberP2pChoice(
+                rawMerchant = rawPerson,
+                choiceType = memType,
+                fallbackCategoryName = if (kind == LedgerKind.BORROW) "Other Income" else "Other",
+                personId = person.id
+            )
             val ledgerId = db.ledgerEntryDao().insert(
                 LedgerEntryEntity(
                     personId = person.id,

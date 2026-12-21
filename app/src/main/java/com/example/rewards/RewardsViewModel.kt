@@ -114,6 +114,7 @@ class RewardsViewModel(application: Application) : AndroidViewModel(application)
 
     init {
         viewModelScope.launch(Dispatchers.IO) {
+            repo.ensureBlueprintIds()
             repo.rescheduleAlarms()
         }
     }
@@ -502,6 +503,26 @@ class RewardsViewModel(application: Application) : AndroidViewModel(application)
         withContext(Dispatchers.IO) {
             repo.decryptCode(redemption)
         }
+
+    suspend fun exportAccountBlueprint(accountId: Long, includeLast4: Boolean = false): BlueprintExport? =
+        withContext(Dispatchers.IO) {
+            repo.exportAccountBlueprint(accountId, includeLast4)
+        }
+
+    suspend fun exportAllBlueprint(includeLast4: Boolean = false): BlueprintExport =
+        withContext(Dispatchers.IO) {
+            repo.exportAllBlueprint(includeLast4)
+        }
+
+    fun importBlueprint(rawInput: String, onDone: (BlueprintImportResult) -> Unit = {}) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val res = repo.importBlueprint(rawInput)
+            _events.tryEmit(RewardToastEvent.Show(res.message))
+            withContext(Dispatchers.Main) {
+                onDone(res)
+            }
+        }
+    }
 
     fun emitToast(message: String) {
         _events.tryEmit(RewardToastEvent.Show(message))

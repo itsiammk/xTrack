@@ -12,10 +12,10 @@ object MerchantNormalizer {
     )
     private val VPA_HANDLE_REGEX = Regex("@[a-z0-9._-]{2,24}\\b", RegexOption.IGNORE_CASE)
     private val NOISE_TOKENS = setOf(
-        "pvt", "ltd", "private", "limited", "llp", "inc", "co", "india", "ind",
+        "pvt", "ltd", "private", "limited", "llp", "inc", "india",
         "blr", "del", "mum", "hyd", "chn", "pun", "kol", "ggn", "noida",
-        "upi", "pay", "tx", "txn", "order", "ord", "inv", "bill", "pos", "ecom",
-        "bank", "vpa", "ref", "id"
+        "upi", "tx", "txn", "order", "ord", "inv", "pos", "ecom",
+        "vpa", "ref", "id"
     )
     private val BUSINESS_KEYWORDS = setOf(
         "pvt", "ltd", "llp", "inc", "mart", "store", "shop", "traders", "enterprise", "enterprises",
@@ -23,7 +23,7 @@ object MerchantNormalizer {
         "kitchen", "bakery", "sweets", "pharmacy", "medical", "medicos", "hospital", "clinic",
         "labs", "diagnostics", "petrol", "fuel", "fuels", "pump", "motors", "auto", "garage",
         "travel", "travels", "airlines", "indigo", "vistara", "airindia", "railway", "irctc",
-        "metro", "telecom", "digital", "solutions", "technologies", "tech", "systems", "Pay",
+        "metro", "telecom", "digital", "solutions", "technologies", "tech", "systems", "pay",
         "wallet", "swiggy", "zomato", "uber", "ola", "rapido", "amazon", "flipkart", "blinkit",
         "zepto", "instamart", "bigbasket", "dmart", "reliance", "jio", "airtel", "vodafone",
         "nykaa", "myntra", "ajio", "meesho", "netflix", "spotify", "hotstar", "bookmyshow",
@@ -40,7 +40,7 @@ object MerchantNormalizer {
         "payment", "credit", "debit", "card", "upi", "wallet", "vpa"
     )
 
-    // Common brand alias collapsing for Hinglish / noisy bank descriptors
+    // Strictly unambiguous national brand alias collapsing (avoid collapsing distinct local shops like "Sharma Kirana" vs "Gupta Kirana")
     private val BRAND_ALIASES: List<Pair<Regex, String>> = listOf(
         Regex("\\bswiggy\\b", RegexOption.IGNORE_CASE) to "swiggy",
         Regex("\\bzomato\\b", RegexOption.IGNORE_CASE) to "zomato",
@@ -53,9 +53,8 @@ object MerchantNormalizer {
         Regex("\\bola\\s*(?:cabs|money|electric)?\\b", RegexOption.IGNORE_CASE) to "ola",
         Regex("\\brapido\\b", RegexOption.IGNORE_CASE) to "rapido",
         Regex("\\bdmart\\b|\\bd\\s*mart\\b", RegexOption.IGNORE_CASE) to "dmart",
-        Regex("\\bchai\\s*(?:wala|point|sutta)\\b", RegexOption.IGNORE_CASE) to "chai point",
-        Regex("\\bkirana\\b", RegexOption.IGNORE_CASE) to "kirana",
-        Regex("\\bdoodh\\s*wala\\b|\\bmilk\\s*basket\\b", RegexOption.IGNORE_CASE) to "milk",
+        Regex("\\bchai\\s*point\\b", RegexOption.IGNORE_CASE) to "chai point",
+        Regex("\\bmilk\\s*basket\\b", RegexOption.IGNORE_CASE) to "milkbasket",
         Regex("\\bapollo\\s*(?:pharmacy|hospital)?\\b", RegexOption.IGNORE_CASE) to "apollo",
         Regex("\\bnetflix\\b", RegexOption.IGNORE_CASE) to "netflix",
         Regex("\\bairtel\\b", RegexOption.IGNORE_CASE) to "airtel",
@@ -177,9 +176,16 @@ object MerchantNormalizer {
         val ka = normalizeKey(a)
         val kb = normalizeKey(b)
         if (ka.isEmpty() || kb.isEmpty()) return 0.0
-        if (ka == kb || ka in kb || kb in ka) return 1.0
-        val ta = ka.split(' ').toSet()
-        val tb = kb.split(' ').toSet()
+        if (ka == kb) return 1.0
+        // Only treat substring as strong match if shorter string is >= 6 chars and >= 65% of longer string
+        val shorter = if (ka.length <= kb.length) ka else kb
+        val longer = if (ka.length <= kb.length) kb else ka
+        if (shorter.length >= 6 && shorter in longer && shorter.length.toDouble() / longer.length.toDouble() >= 0.65) {
+            return 0.9
+        }
+        val ta = ka.split(' ').filter { it.length >= 2 }.toSet()
+        val tb = kb.split(' ').filter { it.length >= 2 }.toSet()
+        if (ta.isEmpty() || tb.isEmpty()) return 0.0
         val inter = ta.intersect(tb).size.toDouble()
         val union = ta.union(tb).size.toDouble()
         return if (union == 0.0) 0.0 else inter / union

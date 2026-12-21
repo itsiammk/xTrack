@@ -93,7 +93,8 @@ data class UserPrefs(
     val smsLastScanAtMillis: Long = 0L,
     val smsLastScanSummary: String = "",
     val smsPermissionPromptShown: Boolean = false,
-    val smsEditRulesJson: String = ""
+    val smsEditRulesJson: String = "",
+    val smsNotificationCaptureEnabled: Boolean = false
 )
 
 class PreferencesRepository(private val context: Context) {
@@ -134,6 +135,7 @@ class PreferencesRepository(private val context: Context) {
         val SMS_LAST_SCAN_SUMMARY = stringPreferencesKey("sms_last_scan_summary")
         val SMS_PERMISSION_PROMPT_SHOWN = booleanPreferencesKey("sms_permission_prompt_shown")
         val SMS_EDIT_RULES_JSON = stringPreferencesKey("sms_edit_rules_json")
+        val SMS_NOTIFICATION_CAPTURE_ENABLED = booleanPreferencesKey("sms_notification_capture_enabled")
         val BUDGET_NOTIFIED_PREFIX = "budget_notified_"
         const val SYNC_APP_LOCK = "sync_app_lock_enabled"
     }
@@ -188,7 +190,8 @@ class PreferencesRepository(private val context: Context) {
             smsLastScanAtMillis = prefs[Keys.SMS_LAST_SCAN_AT_MILLIS] ?: 0L,
             smsLastScanSummary = prefs[Keys.SMS_LAST_SCAN_SUMMARY].orEmpty(),
             smsPermissionPromptShown = prefs[Keys.SMS_PERMISSION_PROMPT_SHOWN] ?: false,
-            smsEditRulesJson = prefs[Keys.SMS_EDIT_RULES_JSON].orEmpty()
+            smsEditRulesJson = prefs[Keys.SMS_EDIT_RULES_JSON].orEmpty(),
+            smsNotificationCaptureEnabled = prefs[Keys.SMS_NOTIFICATION_CAPTURE_ENABLED] ?: false
         )
     }
 
@@ -378,5 +381,9 @@ class PreferencesRepository(private val context: Context) {
 
     suspend fun setSmsEditRulesJson(json: String) {
         context.xTrackDataStore.edit { it[Keys.SMS_EDIT_RULES_JSON] = json }
+    }
+
+    suspend fun setSmsNotificationCaptureEnabled(enabled: Boolean) {
+        context.xTrackDataStore.edit { it[Keys.SMS_NOTIFICATION_CAPTURE_ENABLED] = enabled }
     }
 }

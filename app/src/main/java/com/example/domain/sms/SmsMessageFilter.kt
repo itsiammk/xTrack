@@ -1,15 +1,19 @@
 package com.example.domain.sms
 
+import com.example.domain.util.DateUtils
+
 /**
  * First-pass deterministic SMS filter.
  * Runs strictly on-device before any template matching or Gemini fallback.
- * Never allows OTPs, promos, failed/pending alerts, balance-only alerts, or logins to reach Gemini.
+ * Never allows real OTP payloads, promos, failed/pending alerts, balance-only alerts,
+ * or login alerts to reach Gemini — while preserving legitimate transaction alerts that
+ * carry safety footers ("Not you? Do not share OTP/PIN") or completed refund text.
  */
 object SmsMessageFilter {
 
-    // DLT transactional sender headers in India: e.g. VM-UBOI, AD-HDFCBK, AX-ICICIB, JX-SBIINB-S, TM-PAYTMB
     private val DLT_HEADER_REGEX = Regex("^[A-Z0-9]{2}-[A-Z0-9]{3,14}(?:-[STPG])?$")
     private val ALPHA_HEADER_REGEX = Regex("^[A-Z0-9-]{4,16}$")
+    private val NUMERIC_SHORTCODE_REGEX = Regex("^\\d{5,7}$")
 
     val KNOWN_BANK_KEYWORDS: List<Pair<String, String>> = listOf(
         "UBOI" to "Union Bank",
@@ -70,6 +74,7 @@ object SmsMessageFilter {
         "ONECARD" to "OneCard",
         "CRED" to "CRED",
         "JUPITER" to "Jupiter",
+        "FIMONEY" to "Fi Money",
         "FI" to "Fi Money",
         "BHIM" to "BHIM UPI",
         "AMAZONPAY" to "Amazon Pay",
@@ -78,34 +83,63 @@ object SmsMessageFilter {
         "JIOPAY" to "JioPay"
     )
 
-    // Required transaction intent words (or completed refund signals)
+    // Precompiled word-boundary regexes prevent "FI" matching "OFFICE"/"FINANCE" or "CRED" matching "CREDITED"
+    private val KEYWORD_BOUNDARY_REGEXES: List<Triple<String, String, Regex>> =
+        KNOWN_BANK_KEYWORDS.map { (kw, name) ->
+            val rx = Regex("(?<![A-Z0-9])${Regex.escape(kw)}(?![A-Z0-9])", RegexOption.IGNORE_CASE)
+            Triple(kw, name, rx)
+        }
+
+    // Body inference strictly excludes ambiguous short tokens and "CRED" (which appears in "CREDITED")
+    private val SAFE_BODY_BANK_REGEXES: List<Pair<String, Regex>> = listOf(
+        "Union Bank" to Regex("\\bunion\\s+bank\\b", RegexOption.IGNORE_CASE),
+        "HDFC Bank" to Regex("\\bhdfc\\s+bank\\b", RegexOption.IGNORE_CASE),
+        "HDFC Card" to Regex("\\bhdfc\\s+(?:bank\\s+)?(?:credit\\s+)?card\\b", RegexOption.IGNORE_CASE),
+        "ICICI Bank" to Regex("\\bicici\\s+bank\\b", RegexOption.IGNORE_CASE),
+        "Axis Bank" to Regex("\\baxis\\s+bank\\b", RegexOption.IGNORE_CASE),
+        "SBI" to Regex("\\bsbi\\b|\\bstate\\s+bank\\b", RegexOption.IGNORE_CASE),
+        "Kotak Bank" to Regex("\\bkotak\\s*(?:mahindra|bank)?\\b", RegexOption.IGNORE_CASE),
+        "IndusInd" to Regex("\\bindusind\\b", RegexOption.IGNORE_CASE),
+        "Yes Bank" to Regex("\\byes\\s+bank\\b", RegexOption.IGNORE_CASE),
+        "IDFC First" to Regex("\\bidfc\\s*(?:first)?\\b", RegexOption.IGNORE_CASE),
+        "Paytm" to Regex("\\bpaytm\\b", RegexOption.IGNORE_CASE),
+        "PhonePe" to Regex("\\bphonepe\\b", RegexOption.IGNORE_CASE),
+        "Google Pay" to Regex("\\bgoogle\\s*pay\\b|\\bgpay\\b", RegexOption.IGNORE_CASE),
+        "Amazon Pay" to Regex("\\bamazon\\s*pay\\b", RegexOption.IGNORE_CASE),
+        "OneCard" to Regex("\\bonecard\\b", RegexOption.IGNORE_CASE),
+        "Amex" to Regex("\\bamex\\b|\\bamerican\\s+express\\b", RegexOption.IGNORE_CASE),
+        "CRED" to Regex("\\bcred\\s+(?:club|pay|card|app)\\b", RegexOption.IGNORE_CASE),
+        "Fi Money" to Regex("\\bfi\\s*money\\b|\\bfederal\\s+bank\\s+fi\\b", RegexOption.IGNORE_CASE)
+    )
+
     private val TXN_SIGNAL_REGEX = Regex(
         "\\b(?:debited|credited|spent|paid|sent|received|withdrawn|upi|txn|txns|transaction|transfer|transferred|purchase|purchased|charged|autopay|auto-debit|autodebit)\\b",
         RegexOption.IGNORE_CASE
     )
-
-    private val CURRENCY_SIGNAL_REGEX = Regex(
-        "(?:rs\\.?|inr|₹)\\s*\\d",
+    private val STRONG_TXN_ACTION_REGEX = Regex(
+        "\\b(?:debited|credited|spent|paid|sent|received|withdrawn|charged|purchased|autopay|auto-debit|autodebit|transferred)\\b",
+        RegexOption.IGNORE_CASE
+    )
+    private val CURRENCY_SIGNAL_REGEX = Regex("(?:rs\\.?|inr|₹)\\s*\\d", RegexOption.IGNORE_CASE)
+    private val COMPLETED_REFUND_REGEX = Regex(
+        "\\b(?:refund|reversal|reversed)\\b.*\\b(?:credited|processed|received|settled|back\\s+to)\\b",
         RegexOption.IGNORE_CASE
     )
 
-    // Strict OTP rejection — never let OTPs leave the device or be processed
-    private val OTP_PHRASES = listOf(
-        "one time password",
-        "one-time password",
-        "verification code",
-        "security code",
-        "do not share",
-        "never share",
-        "valid for ",
-        "expires in",
-        "secret code",
-        "login otp",
-        "transaction otp"
+    // True OTP payload detectors (vs benign security footers like "Not you? Do not share OTP/PIN")
+    private val TRUE_OTP_PAYLOAD_REGEX = Regex(
+        "(?:\\b(?:otp|mpin|cvv|passcode|verification\\s+code|security\\s+code|one[-\\s]time\\s+password|secret\\s+code)\\s*(?:is|:|-|for\\s+your|to\\s+complete|to\\s+authorize|to\\s+login|to\\s+verify)\\b|\\b\\d{4,8}\\s+is\\s+(?:your|the)\\s+(?:otp|one[-\\s]time\\s+password|verification\\s+code|code|pin)\\b|\\buse\\s+(?:otp|code)\\s+\\d{4,8}\\b|\\b(?:login|transaction|txn)\\s+otp\\b)",
+        RegexOption.IGNORE_CASE
     )
-    private val OTP_WORD_REGEX = Regex("\\b(?:otp|mpin|cvv|passcode)\\b", RegexOption.IGNORE_CASE)
+    private val OTP_FOOTER_STRIP_REGEX = Regex(
+        "(?:not\\s+you\\?|if\\s+not\\s+(?:done|initiated|you)|please\\s+call|to\\s+block|report\\s+fraud|never\\s+share|do\\s+not\\s+share).*$",
+        setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
+    )
+    private val GENERIC_OTP_WORD_REGEX = Regex(
+        "\\b(?:otp|mpin|cvv|passcode|one[-\\s]time\\s+password|verification\\s+code|security\\s+code|secret\\s+code)\\b",
+        RegexOption.IGNORE_CASE
+    )
 
-    // Strict promo/marketing rejection
     private val PROMO_PHRASES = listOf(
         "pre-approved",
         "preapproved",
@@ -134,12 +168,10 @@ object SmsMessageFilter {
         "total amount due",
         "statement is generated",
         "e-statement",
-        "bill generated",
-        "bit.ly/",
-        "tinyurl.com/"
+        "bill generated"
     )
+    private val PROMO_SHORT_URL_REGEX = Regex("\\b(?:bit\\.ly|tinyurl\\.com)/", RegexOption.IGNORE_CASE)
 
-    // Failed / declined / pending-reversal rejection
     private val FAILED_PHRASES = listOf(
         "failed",
         "declined",
@@ -162,7 +194,6 @@ object SmsMessageFilter {
         "txn cancelled"
     )
 
-    // Login / security / KYC alert rejection
     private val LOGIN_SECURITY_PHRASES = listOf(
         "logged in",
         "new login",
@@ -180,7 +211,6 @@ object SmsMessageFilter {
         "nominee"
     )
 
-    // Balance-only alert cues
     private val BALANCE_ONLY_PHRASES = listOf(
         "available balance is",
         "avail bal is",
@@ -192,13 +222,25 @@ object SmsMessageFilter {
         "balance enquiry",
         "bal enquiry"
     )
-    private val STRONG_TXN_ACTION_REGEX = Regex(
-        "\\b(?:debited|credited|spent|paid|sent|received|withdrawn|charged|purchased|autopay|auto-debit|transferred)\\b",
+
+    private val CC_DUE_CUE_REGEX = Regex(
+        "\\b(?:total\\s+(?:amount\\s+)?due|statement\\s+(?:is\\s+)?generated|e-statement|bill\\s+generated|min(?:imum)?\\s+(?:amount\\s+)?due)\\b",
         RegexOption.IGNORE_CASE
     )
-
-    private val COMPLETED_REFUND_REGEX = Regex(
-        "\\b(?:refund|reversal|reversed)\\b.*\\b(?:credited|processed|received|settled)\\b",
+    private val CC_DUE_TOTAL_REGEX = Regex(
+        "(?:total\\s+(?:amount\\s+)?due|tot\\s+due|amt\\s+due)[:\\s-]*(?:rs\\.?|inr|₹)\\s*([\\d,]+(?:\\.\\d{1,2})?)",
+        RegexOption.IGNORE_CASE
+    )
+    private val CC_DUE_MIN_REGEX = Regex(
+        "(?:min(?:imum)?\\s+(?:amount\\s+)?due|mad)[:\\s-]*(?:rs\\.?|inr|₹)\\s*([\\d,]+(?:\\.\\d{1,2})?)",
+        RegexOption.IGNORE_CASE
+    )
+    private val CC_DUE_DATE_REGEX = Regex(
+        "(?:due\\s+(?:date|on|by)|pay\\s+by)[:\\s-]*([0-9]{1,2}[/-][0-9A-Za-z]{2,3}[/-][0-9]{2,4}|[0-9]{1,2}\\s+[A-Za-z]{3}(?:\\s+[0-9]{2,4})?)",
+        RegexOption.IGNORE_CASE
+    )
+    private val CC_LAST4_REGEX = Regex(
+        "(?:card)\\s*(?:no\\.?|ending(?:\\s+with)?)?\\s*[Xx*]*(\\d{4})\\b",
         RegexOption.IGNORE_CASE
     )
 
@@ -214,12 +256,20 @@ object SmsMessageFilter {
 
     fun inferBankDisplayName(sender: String, body: String = ""): String? {
         val senderUpper = sender.trim().uppercase()
-        for ((kw, name) in KNOWN_BANK_KEYWORDS) {
-            if (kw in senderUpper) return name
+        val senderCore = extractSenderCore(senderUpper)
+        for ((kw, name, rx) in KEYWORD_BOUNDARY_REGEXES) {
+            if (senderCore == kw || senderUpper == kw || rx.containsMatchIn(senderUpper)) {
+                return name
+            }
         }
-        val bodyUpper = body.uppercase()
+        // Fallback prefix match for 4+ char bank headers like HDFCBK, ICICIB, AXISBK
         for ((kw, name) in KNOWN_BANK_KEYWORDS) {
-            if (kw.length >= 4 && kw in bodyUpper) return name
+            if (kw.length >= 4 && kw != "CRED" && kw in senderCore) return name
+        }
+        if (body.isNotBlank()) {
+            for ((name, rx) in SAFE_BODY_BANK_REGEXES) {
+                if (rx.containsMatchIn(body)) return name
+            }
         }
         return null
     }
@@ -240,35 +290,67 @@ object SmsMessageFilter {
 
         val core = extractSenderCore(normalized)
 
-        // Check explicit user rules first (disabled rule blocks this sender)
+        // Explicit user rules first (strict match — no short-pattern false positives)
         val matchedRule = trackedRules.firstOrNull { rule ->
             val p = rule.pattern.trim().uppercase()
-            p.isNotEmpty() && (normalized == p || core == p || p in normalized || normalized in p)
+            if (p.isEmpty()) return@firstOrNull false
+            normalized == p || core == p || (p.length >= 4 && (p in normalized || core.startsWith(p)))
         }
         if (matchedRule != null) {
             return if (matchedRule.enabled) (true to matchedRule.displayName) else (false to null)
         }
 
-        // Known bank or UPI name in sender
         inferBankDisplayName(normalized, "")?.let { known ->
             return true to known
         }
 
-        // DLT header format XX-BANKNAME(-S/-T) where core has letters + body mentions bank/UPI/card
+        val lowerBody = body.lowercase()
+        val hasStrongBankingWords = ("a/c" in lowerBody || "acct" in lowerBody || "account" in lowerBody ||
+            "upi" in lowerBody || "card" in lowerBody || "bank" in lowerBody || "inr" in lowerBody || "rs." in lowerBody)
+
+        // DLT header format XX-BANKNAME(-S/-T)
         val isDltFormat = DLT_HEADER_REGEX.matches(normalized) ||
             (ALPHA_HEADER_REGEX.matches(normalized) && normalized.any { it.isLetter() })
-        if (isDltFormat) {
+        if (isDltFormat && hasStrongBankingWords) {
             val inferred = inferBankDisplayName(normalized, body)
-            if (inferred != null) return true to inferred
-            val lowerBody = body.lowercase()
-            if ("a/c" in lowerBody || "acct" in lowerBody || "account" in lowerBody ||
-                "upi" in lowerBody || "card" in lowerBody || "bank" in lowerBody
-            ) {
-                return true to core
-            }
+            return true to (inferred ?: core)
+        }
+
+        // Numeric bank shortcodes (e.g. 561615, 57575) when message clearly looks like a bank alert
+        if (NUMERIC_SHORTCODE_REGEX.matches(normalized) && hasStrongBankingWords &&
+            STRONG_TXN_ACTION_REGEX.containsMatchIn(lowerBody) &&
+            CURRENCY_SIGNAL_REGEX.containsMatchIn(lowerBody)
+        ) {
+            val inferred = inferBankDisplayName(normalized, body) ?: "Bank ($normalized)"
+            return true to inferred
         }
 
         return false to null
+    }
+
+    /** Detects credit card statement / bill-due SMS so xTrack can draft a Plan Reminder. */
+    fun detectCreditCardBillDue(sender: String, body: String, receivedAtMillis: Long): CcBillDueInfo? {
+        val lower = body.lowercase()
+        if (!("card" in lower || "credit" in lower || "statement" in lower)) return null
+        if (!CC_DUE_CUE_REGEX.containsMatchIn(body)) return null
+        val totalStr = CC_DUE_TOTAL_REGEX.find(body)?.groupValues?.getOrNull(1) ?: return null
+        val totalPaise = SmsRegexEngine.parseInrAmountToPaise(totalStr) ?: return null
+        if (totalPaise <= 0L) return null
+        val minPaise = CC_DUE_MIN_REGEX.find(body)?.groupValues?.getOrNull(1)?.let {
+            SmsRegexEngine.parseInrAmountToPaise(it)
+        }
+        val dueDateStr = CC_DUE_DATE_REGEX.find(body)?.groupValues?.getOrNull(1)
+        val dueDay = dueDateStr?.let {
+            DateUtils.epochDayFromMillis(SmsRegexEngine.parseSmsDateTimeMillis(it, receivedAtMillis))
+        }
+        val last4 = CC_LAST4_REGEX.find(body)?.groupValues?.getOrNull(1)
+        return CcBillDueInfo(
+            totalDuePaise = totalPaise,
+            minDuePaise = minPaise,
+            dueEpochDay = dueDay,
+            cardLast4 = last4,
+            bankName = inferBankDisplayName(sender, body)
+        )
     }
 
     fun evaluate(
@@ -283,49 +365,71 @@ object SmsMessageFilter {
         }
 
         val lower = trimmedBody.lowercase()
+        val hasCurrency = CURRENCY_SIGNAL_REGEX.containsMatchIn(lower) ||
+            Regex("\\b(?:debited|credited|spent|paid|withdrawn)\\s+(?:by\\s+|for\\s+)?\\d", RegexOption.IGNORE_CASE).containsMatchIn(lower)
+        val hasStrongTxn = STRONG_TXN_ACTION_REGEX.containsMatchIn(lower)
+        val isCompletedRefund = COMPLETED_REFUND_REGEX.containsMatchIn(lower)
 
-        // 1. Strict OTP check (highest priority)
-        if (OTP_WORD_REGEX.containsMatchIn(lower) || OTP_PHRASES.any { it in lower }) {
+        // 1. Strict OTP check — ALWAYS block true OTP payloads,
+        //    but DO NOT drop real debit/credit alerts that merely carry a footer like "Do not share OTP/PIN"
+        val bodyWithoutFooter = OTP_FOOTER_STRIP_REGEX.replace(trimmedBody, " ").trim()
+        if (TRUE_OTP_PAYLOAD_REGEX.containsMatchIn(trimmedBody)) {
+            return SmsFilterDecision.Ignore("OTP or verification alert")
+        }
+        if (GENERIC_OTP_WORD_REGEX.containsMatchIn(bodyWithoutFooter) && !(hasStrongTxn && hasCurrency)) {
+            return SmsFilterDecision.Ignore("OTP or verification alert")
+        }
+        if (("do not share" in lower || "never share" in lower) && !(hasStrongTxn && hasCurrency)) {
             return SmsFilterDecision.Ignore("OTP or verification alert")
         }
 
-        // 2. Sender check (bank/UPI ID pattern or tracked sender rule)
+        // 2. Sender check (bank/UPI ID pattern, numeric bank shortcode, or tracked sender rule)
         val (senderAllowed, matchedLabel) = isBankOrUpiSender(trimmedSender, trimmedBody, trackedRules)
         if (!senderAllowed) {
             return SmsFilterDecision.Ignore("Non-bank or disabled sender")
         }
 
-        // 3. Login / security / KYC alerts
-        if (LOGIN_SECURITY_PHRASES.any { it in lower } && !CURRENCY_SIGNAL_REGEX.containsMatchIn(lower)) {
+        // 3. Login / security / KYC alerts (unless actual debit/credit occurred)
+        if (LOGIN_SECURITY_PHRASES.any { it in lower } && !hasCurrency) {
             return SmsFilterDecision.Ignore("Login or security alert")
         }
 
-        // 4. Failed / declined / pending reversal alerts
-        if (FAILED_PHRASES.any { it in lower }) {
+        // 4. Failed / declined / pending reversal alerts — BUT ALLOW completed refunds ("failed txn reversed and credited")
+        if (!isCompletedRefund && FAILED_PHRASES.any { it in lower }) {
             return SmsFilterDecision.Ignore("Failed, declined, or pending alert")
         }
 
-        // 5. Promo / loan / bill-due reminder alerts
+        // 5. Credit card statement / bill-due alerts are allowed through so pipeline can draft a Plan reminder
+        if (detectCreditCardBillDue(trimmedSender, trimmedBody, System.currentTimeMillis()) != null && !hasStrongTxn) {
+            return SmsFilterDecision.Keep(
+                normalizedSender = trimmedSender,
+                senderCore = extractSenderCore(trimmedSender),
+                matchedRuleLabel = matchedLabel
+            )
+        }
+
+        // 6. Promo / loan / marketing alerts (short URLs only reject when there's NO completed transaction verb + amount)
         if (PROMO_PHRASES.any { it in lower }) {
             return SmsFilterDecision.Ignore("Promotional or bill reminder SMS")
         }
-
-        // 6. Balance-only alerts (allow only if an actual transaction verb is also present)
-        if (BALANCE_ONLY_PHRASES.any { it in lower } && !STRONG_TXN_ACTION_REGEX.containsMatchIn(lower)) {
-            return SmsFilterDecision.Ignore("Balance-only alert")
-        }
-        if ("balance" in lower && !STRONG_TXN_ACTION_REGEX.containsMatchIn(lower) && "upi" !in lower) {
-            return SmsFilterDecision.Ignore("Balance-only alert")
+        if (PROMO_SHORT_URL_REGEX.containsMatchIn(lower) && !(hasStrongTxn && hasCurrency)) {
+            return SmsFilterDecision.Ignore("Promotional link SMS")
         }
 
-        // 7. Must carry transaction keywords AND an amount
-        val hasTxnWord = TXN_SIGNAL_REGEX.containsMatchIn(lower) || COMPLETED_REFUND_REGEX.containsMatchIn(lower)
+        // 7. Balance-only alerts
+        if (BALANCE_ONLY_PHRASES.any { it in lower } && !hasStrongTxn) {
+            return SmsFilterDecision.Ignore("Balance-only alert")
+        }
+        if ("balance" in lower && !hasStrongTxn && "upi" !in lower) {
+            return SmsFilterDecision.Ignore("Balance-only alert")
+        }
+
+        // 8. Must carry transaction keywords AND an amount
+        val hasTxnWord = TXN_SIGNAL_REGEX.containsMatchIn(lower) || isCompletedRefund
         if (!hasTxnWord) {
             return SmsFilterDecision.Ignore("No debit/credit/UPI transaction keyword")
         }
-        if (!CURRENCY_SIGNAL_REGEX.containsMatchIn(lower) &&
-            !Regex("\\b(?:debited|credited|spent|paid|withdrawn)\\s+(?:by\\s+|for\\s+)?\\d", RegexOption.IGNORE_CASE).containsMatchIn(lower)
-        ) {
+        if (!hasCurrency) {
             return SmsFilterDecision.Ignore("No transaction amount detected")
         }
 

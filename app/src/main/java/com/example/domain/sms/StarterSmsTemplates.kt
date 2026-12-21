@@ -10,6 +10,8 @@ import com.example.data.local.TemplateCreator
  */
 object StarterSmsTemplates {
 
+    const val CURRENT_STARTER_VERSION = 2
+
     private fun tpl(
         senderPattern: String,
         regex: String,
@@ -21,11 +23,16 @@ object StarterSmsTemplates {
             put("bank", bank)
             put("quality", qualityScore.toString())
         }
+        val label = map["label"] ?: bank
+        val key = "starter:${senderPattern.lowercase().replace('|', '_')}:${label.lowercase().replace(Regex("[^a-z0-9]+"), "_")}"
         return ParseTemplateEntity(
             senderPattern = senderPattern,
             regex = regex,
             fieldMap = SmsFieldMapCodec.encode(fullMap),
-            createdBy = TemplateCreator.STARTER
+            createdBy = TemplateCreator.STARTER,
+            version = CURRENT_STARTER_VERSION,
+            isEnabled = true,
+            templateKey = key
         )
     }
 
@@ -150,7 +157,7 @@ object StarterSmsTemplates {
                 "accountLast4" to "2",
                 "merchant" to "3",
                 "dateTime" to "4",
-                "balance" to "5",
+                "creditLimit" to "5",
                 "fixedDirection" to SmsDirection.DEBIT,
                 "fixedMode" to SmsPaymentMode.CARD,
                 "label" to "HDFC Card spend"

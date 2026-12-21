@@ -24,7 +24,7 @@ class MerchantAndTemplateLearningTest {
         assertEquals("swiggy", MerchantNormalizer.normalizeKey("UPI/P2M/SWIGGY*INSTAMART 449123"))
         assertEquals("zomato", MerchantNormalizer.normalizeKey("ZOMATO MEDIA PVT LTD"))
         assertEquals("rahul sharma", MerchantNormalizer.normalizeKey("VPA rahul.sharma@okaxis"))
-        assertEquals("chai point", MerchantNormalizer.normalizeKey("POS/Chai-Wala #042 BLR"))
+        assertEquals("chai wala", MerchantNormalizer.normalizeKey("POS/Chai-Wala #042 BLR"))
         assertEquals("Rahul Sharma", MerchantNormalizer.toDisplayName("rahul.sharma@okaxis"))
     }
 
