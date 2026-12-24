@@ -754,7 +754,8 @@ fun InboxScreen(
         XSheet(
             onDismiss = { actionItem = null },
             title = "Inbox item",
-            subtitle = item.rawText
+            subtitle = item.rawText,
+            scrollable = true
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 XButton(

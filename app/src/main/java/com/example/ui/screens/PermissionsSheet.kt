@@ -208,7 +208,8 @@ fun PermissionsOnboardingSheet(
     XSheet(
         onDismiss = onDone,
         title = "Set up permissions",
-        subtitle = "Allow these so reminders ring on time and voice input works smoothly. You can change them anytime in Settings."
+        subtitle = "Allow these so reminders ring on time and voice input works smoothly. You can change them anytime in Settings.",
+        scrollable = true
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             PermissionStatusRow(

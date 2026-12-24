@@ -1,5 +1,13 @@
 package com.example.ui.components
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.graphics.Rect
+import android.view.View
+import android.view.ViewTreeObserver
+import android.view.Window
+import android.view.WindowManager
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
@@ -19,14 +27,12 @@ import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
-import android.view.WindowManager
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.defaultMinSize
@@ -40,9 +46,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -73,10 +77,13 @@ import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -89,6 +96,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
@@ -99,13 +108,164 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import com.example.domain.util.DateUtils
 import com.example.ui.theme.XTheme
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
+import kotlin.math.max
 import kotlin.math.roundToInt
+
+val LocalHostImeBottomPx = compositionLocalOf { 0 }
+val LocalHostNavBarBottomPx = compositionLocalOf { 0 }
+
+private fun View.findDialogWindow(): Window? {
+    var current: Any? = this
+    while (current != null) {
+        if (current is DialogWindowProvider) return current.window
+        current = if (current is View) current.parent else null
+    }
+    return null
+}
+
+private fun Context.findActivity(): Activity? {
+    var ctx: Context? = this
+    while (ctx is ContextWrapper) {
+        if (ctx is Activity) return ctx
+        ctx = ctx.baseContext
+    }
+    return null
+}
+
+/**
+ * Returns the bottom obstruction (keyboard or navigation bar) that must be padded inside
+ * [currentView] so content always sits cleanly above the soft keyboard on API 24-36+, even
+ * inside separate Compose Dialog windows where `WindowInsets.ime` can report 0.
+ *
+ * Subtracts any space already cleared below [currentView] on screen so the layout never
+ * double-pads when the OS physically resizes the window (`adjustResize`).
+ */
+@Composable
+internal fun rememberEffectiveOverlayBottomInsets(): Pair<Int, Boolean> {
+    val view = LocalView.current
+    val context = LocalContext.current
+    val density = LocalDensity.current
+    val dialogWindow = remember(view) { view.findDialogWindow() }
+    val dialogDecor = dialogWindow?.decorView ?: view
+    val hostDecor = remember(context) { context.findActivity()?.window?.decorView }
+
+    val composeImePx = WindowInsets.ime.getBottom(density)
+    val composeNavPx = WindowInsets.navigationBars.getBottom(density)
+    val hostComposeImePx = LocalHostImeBottomPx.current
+    val hostComposeNavPx = LocalHostNavBarBottomPx.current
+
+    var alreadyClearedBottomPx by remember { mutableIntStateOf(0) }
+    var rootImePx by remember { mutableIntStateOf(0) }
+    var rootNavPx by remember { mutableIntStateOf(0) }
+    var visibleFrameObstructionPx by remember { mutableIntStateOf(0) }
+
+    DisposableEffect(view, dialogDecor, hostDecor) {
+        val updateMeasurements = {
+            val rootForBounds = hostDecor?.takeIf { it.height > 0 } ?: dialogDecor.rootView
+            val rootHeight = rootForBounds?.height ?: 0
+            val rootLoc = IntArray(2)
+            rootForBounds?.getLocationOnScreen(rootLoc)
+            val rootBottomOnScreen = rootLoc[1] + rootHeight
+
+            val viewLoc = IntArray(2)
+            view.getLocationOnScreen(viewLoc)
+            val viewBottomOnScreen = if (view.height > 0) viewLoc[1] + view.height else rootBottomOnScreen
+            val cleared = if (rootHeight > 0 && view.height > 0) {
+                (rootBottomOnScreen - viewBottomOnScreen).coerceAtLeast(0)
+            } else 0
+
+            val dRootIme = ViewCompat.getRootWindowInsets(dialogDecor)
+                ?.getInsets(WindowInsetsCompat.Type.ime())?.bottom ?: 0
+            val hRootIme = hostDecor?.let {
+                ViewCompat.getRootWindowInsets(it)?.getInsets(WindowInsetsCompat.Type.ime())?.bottom
+            } ?: 0
+            val dRootNav = ViewCompat.getRootWindowInsets(dialogDecor)
+                ?.getInsets(WindowInsetsCompat.Type.navigationBars())?.bottom ?: 0
+            val hRootNav = hostDecor?.let {
+                ViewCompat.getRootWindowInsets(it)?.getInsets(WindowInsetsCompat.Type.navigationBars())?.bottom
+            } ?: 0
+
+            val visObstruction = if (rootHeight > 0) {
+                var minVisibleBottom = rootBottomOnScreen
+                val dRect = Rect()
+                dialogDecor.getWindowVisibleDisplayFrame(dRect)
+                if (dRect.height() > 0 && dRect.bottom in 1 until minVisibleBottom) {
+                    minVisibleBottom = dRect.bottom
+                }
+                if (hostDecor != null && hostDecor !== dialogDecor) {
+                    val hRect = Rect()
+                    hostDecor.getWindowVisibleDisplayFrame(hRect)
+                    if (hRect.height() > 0 && hRect.bottom in 1 until minVisibleBottom) {
+                        minVisibleBottom = hRect.bottom
+                    }
+                }
+                (rootBottomOnScreen - minVisibleBottom).coerceAtLeast(0)
+            } else 0
+
+            val newRootIme = max(dRootIme, hRootIme)
+            val newRootNav = max(dRootNav, hRootNav)
+            if (cleared != alreadyClearedBottomPx) alreadyClearedBottomPx = cleared
+            if (newRootIme != rootImePx) rootImePx = newRootIme
+            if (newRootNav != rootNavPx) rootNavPx = newRootNav
+            if (visObstruction != visibleFrameObstructionPx) visibleFrameObstructionPx = visObstruction
+        }
+
+        // Initial measurement once attached
+        updateMeasurements()
+
+        val listener = ViewTreeObserver.OnGlobalLayoutListener { updateMeasurements() }
+        val layoutChangeListener = View.OnLayoutChangeListener { _, _, _, _, bottom, _, _, _, oldBottom ->
+            if (bottom != oldBottom) updateMeasurements()
+        }
+        val dialogVto = dialogDecor.viewTreeObserver
+        if (dialogVto.isAlive) dialogVto.addOnGlobalLayoutListener(listener)
+        dialogDecor.addOnLayoutChangeListener(layoutChangeListener)
+
+        val hostVto = if (hostDecor != null && hostDecor !== dialogDecor) hostDecor.viewTreeObserver else null
+        if (hostVto?.isAlive == true) hostVto.addOnGlobalLayoutListener(listener)
+        if (hostDecor != null && hostDecor !== dialogDecor) {
+            hostDecor.addOnLayoutChangeListener(layoutChangeListener)
+        }
+
+        onDispose {
+            if (dialogDecor.viewTreeObserver.isAlive) {
+                dialogDecor.viewTreeObserver.removeOnGlobalLayoutListener(listener)
+            }
+            dialogDecor.removeOnLayoutChangeListener(layoutChangeListener)
+            if (hostDecor != null && hostDecor !== dialogDecor) {
+                if (hostDecor.viewTreeObserver.isAlive) {
+                    hostDecor.viewTreeObserver.removeOnGlobalLayoutListener(listener)
+                }
+                hostDecor.removeOnLayoutChangeListener(layoutChangeListener)
+            }
+        }
+    }
+
+    val navBarPx = max(max(composeNavPx, hostComposeNavPx), rootNavPx)
+    val liveImePx = max(max(composeImePx, hostComposeImePx), rootImePx)
+
+    val imeThresholdPx = navBarPx + with(density) { 48.dp.roundToPx() }
+    val rawImePx = if (liveImePx > 0) {
+        liveImePx
+    } else if (visibleFrameObstructionPx > imeThresholdPx) {
+        visibleFrameObstructionPx
+    } else {
+        0
+    }
+
+    val isImeOpen = rawImePx > 0
+    val requiredTotalFromScreenBottom = max(navBarPx, rawImePx)
+    val missingBottomPaddingPx = (requiredTotalFromScreenBottom - alreadyClearedBottomPx).coerceAtLeast(0)
+    return missingBottomPaddingPx to isImeOpen
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -151,14 +311,28 @@ fun XSheet(
             decorFitsSystemWindows = false
         )
     ) {
-        val dialogWindow = (LocalView.current.parent as? DialogWindowProvider)?.window
+        val dialogView = LocalView.current
+        val dialogWindow = remember(dialogView) { dialogView.findDialogWindow() }
         SideEffect {
             dialogWindow?.let { win ->
-                @Suppress("DEPRECATION")
-                win.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+                win.setLayout(
+                    WindowManager.LayoutParams.MATCH_PARENT,
+                    WindowManager.LayoutParams.MATCH_PARENT
+                )
                 WindowCompat.setDecorFitsSystemWindows(win, false)
+                @Suppress("DEPRECATION")
+                win.setSoftInputMode(
+                    WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE or
+                        WindowManager.LayoutParams.SOFT_INPUT_STATE_UNCHANGED
+                )
+                win.clearFlags(WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM)
+                win.clearFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)
             }
         }
+        val (bottomInsetPx, isImeOpen) = rememberEffectiveOverlayBottomInsets()
+        val bottomInsetDp = with(density) { bottomInsetPx.toDp() }
+        val outerTopPad = if (isImeOpen) 6.dp else dimens.itemSpacing
+        val outerBottomPad = bottomInsetDp + if (isImeOpen) 6.dp else dimens.itemSpacing
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -177,8 +351,12 @@ fun XSheet(
                 modifier = Modifier
                     .fillMaxSize()
                     .statusBarsPadding()
-                    .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
-                    .padding(horizontal = dimens.itemSpacing, vertical = dimens.itemSpacing)
+                    .padding(
+                        start = dimens.itemSpacing,
+                        end = dimens.itemSpacing,
+                        top = outerTopPad,
+                        bottom = outerBottomPad
+                    )
             ) {
                 val isWide = maxWidth >= 600.dp
             val shape = if (isWide) RoundedCornerShape(dimens.cardRadius + 8.dp)
@@ -258,8 +436,8 @@ fun XSheet(
                             .padding(
                                 start = dimens.sheetHorizontalPad,
                                 end = dimens.sheetHorizontalPad,
-                                top = dimens.screenTopPad,
-                                bottom = dimens.sheetBottomPad
+                                top = if (isImeOpen) (dimens.screenTopPad * 0.65f).coerceAtLeast(8.dp) else dimens.screenTopPad,
+                                bottom = if (isImeOpen) (dimens.sheetBottomPad * 0.6f).coerceAtLeast(10.dp) else dimens.sheetBottomPad
                             )
                     ) {
                         Box(
@@ -369,14 +547,27 @@ fun XDialog(
             decorFitsSystemWindows = false
         )
     ) {
-        val dialogWindow = (LocalView.current.parent as? DialogWindowProvider)?.window
+        val dialogView = LocalView.current
+        val dialogWindow = remember(dialogView) { dialogView.findDialogWindow() }
+        val density = LocalDensity.current
         SideEffect {
             dialogWindow?.let { win ->
-                @Suppress("DEPRECATION")
-                win.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+                win.setLayout(
+                    WindowManager.LayoutParams.MATCH_PARENT,
+                    WindowManager.LayoutParams.MATCH_PARENT
+                )
                 WindowCompat.setDecorFitsSystemWindows(win, false)
+                @Suppress("DEPRECATION")
+                win.setSoftInputMode(
+                    WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE or
+                        WindowManager.LayoutParams.SOFT_INPUT_STATE_UNCHANGED
+                )
+                win.clearFlags(WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM)
+                win.clearFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)
             }
         }
+        val (bottomInsetPx, isImeOpen) = rememberEffectiveOverlayBottomInsets()
+        val bottomInsetDp = with(density) { bottomInsetPx.toDp() }
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -392,12 +583,16 @@ fun XDialog(
                         onClick = onDismiss
                     )
             )
-            Box(
+            BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxSize()
                     .statusBarsPadding()
-                    .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                    .padding(
+                        start = 16.dp,
+                        end = 16.dp,
+                        top = if (isImeOpen) 8.dp else 14.dp,
+                        bottom = bottomInsetDp + if (isImeOpen) 8.dp else 14.dp
+                    ),
                 contentAlignment = Alignment.Center
             ) {
             AnimatedVisibility(
@@ -409,6 +604,7 @@ fun XDialog(
                     modifier = Modifier
                         .fillMaxWidth()
                         .widthIn(max = 460.dp)
+                        .heightIn(max = maxHeight)
                         .clip(shape)
                         .background(colors.sheetBackground)
                         .then(
@@ -418,6 +614,7 @@ fun XDialog(
                         .pointerInput(Unit) {
                             detectTapGestures { }
                         }
+                        .verticalScroll(rememberScrollState())
                         .padding(18.dp)
                 ) {
                     Row(
@@ -720,7 +917,13 @@ fun <T> XSelectSheet(
         }
 
         if (showInlineCreate && createLabel != null && onCreate != null) {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 XInput(
                     value = inlineCreateName,
                     onValueChange = { inlineCreateName = it },
@@ -864,7 +1067,7 @@ fun XDatePickerSheet(
     val daysInMonth = DateUtils.daysInMonth(year, month)
     val firstDowOffset = DateUtils.dayOfWeek(viewingMonthStart) - 1 // 0=Mon..6=Sun
 
-    XSheet(onDismiss = onDismiss, title = title) {
+    XSheet(onDismiss = onDismiss, title = title, scrollable = true) {
         // Quick picks
         Row(
             modifier = Modifier

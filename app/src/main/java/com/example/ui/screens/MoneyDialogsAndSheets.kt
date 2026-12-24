@@ -115,7 +115,7 @@ internal fun MoneyDialogsAndSheets(
         val acc = accountsById[tx.accountId]
         val toAcc = accountsById[tx.toAccountId]
         val person = peopleById[tx.personId]
-        XSheet(onDismiss = onDismissDetailTx, title = "Transaction details") {
+        XSheet(onDismiss = onDismissDetailTx, title = "Transaction details", scrollable = true) {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 when (tx.type) {
                     TransactionType.EXPENSE -> AmountDirectionText(
@@ -398,7 +398,7 @@ internal fun MoneyDialogsAndSheets(
 
     // Filter sheet
     if (showFilterSheet) {
-        XSheet(onDismiss = onDismissFilterSheet, title = "Filter transactions") {
+        XSheet(onDismiss = onDismissFilterSheet, title = "Filter transactions", scrollable = true) {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text("Source", style = MaterialTheme.typography.labelMedium, color = colors.foreground)
                 Row(

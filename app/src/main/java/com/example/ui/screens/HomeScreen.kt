@@ -908,7 +908,8 @@ private fun HomeAccountsBreakdownSheet(
     XSheet(
         onDismiss = onDismiss,
         title = "Accounts breakdown",
-        subtitle = "Bank & cash minus card due"
+        subtitle = "Bank & cash minus card due",
+        scrollable = true
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             XCard(contentPadding = 12.dp) {

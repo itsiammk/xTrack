@@ -38,8 +38,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
@@ -459,7 +463,7 @@ internal fun SettingsSheetsHost(
     if (showCategoriesSheet) {
         var newCatName by rememberSaveable { mutableStateOf("") }
         var newCatKindIdx by rememberSaveable { mutableIntStateOf(0) }
-        XSheet(onDismiss = onDismissCategoriesSheet, title = "Manage categories") {
+        XSheet(onDismiss = onDismissCategoriesSheet, title = "Manage categories", scrollable = true) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 XInput(value = newCatName, onValueChange = { newCatName = it }, label = "Add category", placeholder = "e.g. Construction, Pets")
                 XSegmentedControl(listOf("Expense", "Income"), newCatKindIdx, { newCatKindIdx = it })
@@ -500,7 +504,7 @@ internal fun SettingsSheetsHost(
     }
 
     if (showRecurringSheet) {
-        XSheet(onDismiss = onDismissRecurringSheet, title = "Recurring rules") {
+        XSheet(onDismiss = onDismissRecurringSheet, title = "Recurring rules", scrollable = true) {
             if (state.recurringRules.isEmpty()) {
                 Text(
                     "No recurring rules yet. Say \"rent 5500 auto debit hua\" to create one — due payments appear in Inbox for confirmation.",
@@ -540,13 +544,15 @@ internal fun SettingsSheetsHost(
         var keyDraft by rememberSaveable(showApiKeySheet) { mutableStateOf("") }
         var showKeyPlain by rememberSaveable { mutableStateOf(false) }
 
+        val focusManager = LocalFocusManager.current
         XSheet(
             onDismiss = {
                 onDismissApiKeySheet()
                 onClearApiKeyTestResult()
             },
             title = "Gemini API key",
-            subtitle = "Optional. Encrypted with Android Keystore AES-256-GCM and excluded from all backups."
+            subtitle = "Optional. Encrypted with Android Keystore AES-256-GCM and excluded from all backups.",
+            scrollable = true
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 if (hasSavedKey) {
@@ -598,6 +604,8 @@ internal fun SettingsSheetsHost(
                             )
                         }
                     },
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
                     modifier = Modifier.testTag("settings_gemini_api_key_input")
                 )
 
@@ -705,7 +713,8 @@ internal fun SettingsSheetsHost(
         XSheet(
             onDismiss = onDismissAiModelSheet,
             title = "AI model",
-            subtitle = "Choose speed vs reasoning depth. Automatic fallback activates if a model hits quota or timeout."
+            subtitle = "Choose speed vs reasoning depth. Automatic fallback activates if a model hits quota or timeout.",
+            scrollable = true
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 AiModelTier.entries.forEach { tier ->
@@ -814,7 +823,8 @@ fun ExportExcelSheet(
     XSheet(
         onDismiss = onDismiss,
         title = "Export Excel (.xlsx)",
-        subtitle = "Includes Expenses (with line items), Income, Transfers, Ledger, People balances, Buy, To-do, Reminders, Monthly summary, Rewards Status & Reward History."
+        subtitle = "Includes Expenses (with line items), Income, Transfers, Ledger, People balances, Buy, To-do, Reminders, Monthly summary, Rewards Status & Reward History.",
+        scrollable = true
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             XSegmentedControl(

@@ -564,7 +564,8 @@ fun CooldownActionDialog(
     XSheet(
         onDismiss = onDismiss,
         title = item.name,
-        subtitle = if (status.isCompleted) "72-hour cool-off complete" else "Cooling-off wishlist check"
+        subtitle = if (status.isCompleted) "72-hour cool-off complete" else "Cooling-off wishlist check",
+        scrollable = true
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             XCard(contentPadding = 12.dp) {

@@ -351,7 +351,9 @@ fun XInput(
     val bringIntoViewRequester = remember { BringIntoViewRequester() }
     LaunchedEffect(focused) {
         if (focused) {
-            delay(220)
+            delay(140)
+            runCatching { bringIntoViewRequester.bringIntoView() }
+            delay(240)
             runCatching { bringIntoViewRequester.bringIntoView() }
         }
     }
@@ -461,7 +463,9 @@ fun XTextarea(
     val bringIntoViewRequester = remember { BringIntoViewRequester() }
     LaunchedEffect(focused) {
         if (focused) {
-            delay(220)
+            delay(140)
+            runCatching { bringIntoViewRequester.bringIntoView() }
+            delay(240)
             runCatching { bringIntoViewRequester.bringIntoView() }
         }
     }

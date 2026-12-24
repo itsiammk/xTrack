@@ -73,7 +73,7 @@ fun RewardFabMenuSheet(
     onAddOffer: () -> Unit,
     onDismiss: () -> Unit
 ) {
-    XSheet(onDismiss = onDismiss, title = "Add to Rewards") {
+    XSheet(onDismiss = onDismiss, title = "Add to Rewards", scrollable = true) {
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             FabMenuOptionRow(
                 icon = Icons.Outlined.AccountBalance,

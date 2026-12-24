@@ -107,10 +107,13 @@ import com.example.rewards.RewardToastEvent
 import com.example.rewards.RewardsOverlaysHost
 import com.example.rewards.RewardsViewModel
 import com.example.rewards.rememberRewardsOverlayController
+import com.example.ui.components.LocalHostImeBottomPx
+import com.example.ui.components.LocalHostNavBarBottomPx
 import com.example.ui.components.UniversalSearchSheet
 import com.example.ui.components.XSeparator
 import com.example.ui.components.XToastHost
 import com.example.ui.components.XToastState
+import com.example.ui.components.rememberEffectiveOverlayBottomInsets
 import com.example.ui.screens.AddSheet
 import com.example.ui.screens.AskYourDataSheet
 import com.example.ui.screens.AutoCaptureScreen
@@ -378,8 +381,17 @@ fun XTrackAppRoot(
             BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                 val isWideScreen = maxWidth >= 600.dp
                 val density = LocalDensity.current
-                val isImeVisible = WindowInsets.ime.getBottom(density) > 0
+                val hostComposeImePx = WindowInsets.ime.getBottom(density)
+                val hostComposeNavPx = WindowInsets.navigationBars.getBottom(density)
+                val (effectiveHostBottomPx, isImeVisible) = rememberEffectiveOverlayBottomInsets()
+                val fallbackHostExtraBottomDp = with(density) {
+                    (effectiveHostBottomPx - maxOf(hostComposeImePx, hostComposeNavPx)).coerceAtLeast(0).toDp()
+                }
 
+                CompositionLocalProvider(
+                    LocalHostImeBottomPx provides hostComposeImePx,
+                    LocalHostNavBarBottomPx provides hostComposeNavPx
+                ) {
                 Row(modifier = Modifier.fillMaxSize()) {
                     if (isWideScreen && showNavChrome) {
                         XNavigationRail(
@@ -500,6 +512,7 @@ fun XTrackAppRoot(
                                 .padding(innerPadding)
                                 .consumeWindowInsets(innerPadding)
                                 .imePadding()
+                                .padding(bottom = fallbackHostExtraBottomDp)
                         ) {
                             composable(XRoutes.HOME) {
                                 HomeScreen(
@@ -797,7 +810,7 @@ fun XTrackAppRoot(
                         .align(Alignment.BottomCenter)
                         .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
                         .padding(
-                            bottom = when {
+                            bottom = fallbackHostExtraBottomDp + when {
                                 isImeVisible -> 12.dp
                                 !isWideScreen && showNavChrome -> 82.dp
                                 else -> 20.dp
@@ -1081,6 +1094,7 @@ fun XTrackAppRoot(
                             viewModel.markPermissionsPromptShown()
                         }
                     )
+                }
                 }
             }
         }

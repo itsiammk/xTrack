@@ -1503,7 +1503,8 @@ fun SourceSmsViewerSheet(
     XSheet(
         onDismiss = onDismiss,
         title = "Source SMS · ${sms.sender}",
-        subtitle = DateUtils.formatDateTimeMillis(sms.receivedAt)
+        subtitle = DateUtils.formatDateTimeMillis(sms.receivedAt),
+        scrollable = true
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(

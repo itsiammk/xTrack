@@ -82,7 +82,8 @@ fun CompleteRecurringReminderSheet(
             "Verify completion before updating your recurring schedule."
         } else {
             "Choose whether to bring this reminder back for the upcoming $periodWord."
-        }
+        },
+        scrollable = true
     ) {
         if (step == 1) {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
