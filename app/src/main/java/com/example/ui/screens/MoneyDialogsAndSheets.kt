@@ -55,6 +55,7 @@ import com.example.ui.components.XInput
 import com.example.ui.components.XSegmentedControl
 import com.example.ui.components.XSeparator
 import com.example.ui.components.XSheet
+import com.example.ui.components.privacyMaskedMoney
 import com.example.ui.theme.TabularNumberStyle
 import com.example.ui.theme.XTheme
 
@@ -239,7 +240,7 @@ internal fun MoneyDialogsAndSheets(
             val cur = budgetsByCategory[cat.id]?.monthlyLimitPaise
             mutableStateOf(cur?.let { MoneyUtils.formatRupeesPlain(it) }.orEmpty())
         }
-        XSheet(onDismiss = onDismissBudget, title = "Monthly budget · ${cat.name}") {
+        XSheet(onDismiss = onDismissBudget, title = "Monthly budget · ${cat.name}", scrollable = true) {
             XInput(
                 value = limitText,
                 onValueChange = { limitText = it },
@@ -498,7 +499,7 @@ internal fun SummaryStatCard(
             )
         } else {
             Text(
-                text = value,
+                text = privacyMaskedMoney(value),
                 style = MaterialTheme.typography.titleMedium.merge(TabularNumberStyle),
                 color = valueColor,
                 maxLines = 1,

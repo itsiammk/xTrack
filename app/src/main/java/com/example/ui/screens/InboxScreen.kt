@@ -1,6 +1,8 @@
 package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -26,6 +28,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.AccountBalance
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
@@ -37,6 +41,7 @@ import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Inbox
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.SkipNext
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -53,11 +58,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -83,6 +91,8 @@ import com.example.ui.components.XBadge
 import com.example.ui.components.XBadgeVariant
 import com.example.ui.components.XButton
 import com.example.ui.components.XButtonSize
+import com.example.ui.components.XCelebrationSweep
+import com.example.ui.components.rememberXHaptics
 import com.example.ui.components.XButtonVariant
 import com.example.ui.components.XCard
 import com.example.ui.components.XCheckbox
@@ -130,14 +140,22 @@ fun InboxScreen(
     onDeleteItemsBulk: (Set<Long>) -> Unit = {}
 ) {
     val colors = XTheme.colors
-    var doneExpanded by remember { mutableStateOf(false) }
+    var doneExpanded by rememberSaveable { mutableStateOf(false) }
     var actionItem by remember { mutableStateOf<InboxItemEntity?>(null) }
     var unknownAccountSheetItem by remember { mutableStateOf<InboxItemEntity?>(null) }
-    var selectionMode by remember { mutableStateOf(false) }
-    var selectedIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
-    var confirmBulkDelete by remember { mutableStateOf(false) }
-    var activeFilter by remember { mutableStateOf(InboxFilter.ALL) }
-    var searchQuery by remember { mutableStateOf("") }
+    var selectionMode by rememberSaveable { mutableStateOf(false) }
+    var selectedIds by rememberSaveable(
+        stateSaver = listSaver(
+            save = { it.toList() },
+            restore = { it.toSet() }
+        )
+    ) { mutableStateOf(emptySet<Long>()) }
+    var confirmBulkDelete by rememberSaveable { mutableStateOf(false) }
+    var activeFilterName by rememberSaveable { mutableStateOf(InboxFilter.ALL.name) }
+    val activeFilter = InboxFilter.entries.firstOrNull { it.name == activeFilterName } ?: InboxFilter.ALL
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    var focusMode by rememberSaveable { mutableStateOf(false) }
+    var focusIndex by rememberSaveable { mutableIntStateOf(0) }
 
     BackHandler(onBack = onBack)
     BackHandler(enabled = selectionMode) {
@@ -316,11 +334,21 @@ fun InboxScreen(
         XSeparator()
 
         if (state.inboxItems.isEmpty()) {
-            XEmptyState(
-                icon = Icons.Outlined.Inbox,
-                title = "Inbox is empty",
-                description = "Anything you type, speak, or capture from bank SMS lands safely here first."
-            )
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 18.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                XCelebrationSweep(
+                    title = "Inbox zero",
+                    subtitle = "Everything reviewed",
+                    triggerKey = "inbox_zero"
+                )
+                XEmptyState(
+                    icon = Icons.Outlined.Inbox,
+                    title = "All caught up",
+                    description = "Anything you type, speak, or capture from bank SMS lands safely here first."
+                )
+            }
         } else {
             LazyColumn(
                 modifier = Modifier.weight(1f).fillMaxWidth(),
@@ -339,20 +367,33 @@ fun InboxScreen(
                 }
 
                 item(key = "inbox_filters") {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        InboxFilter.entries.forEach { filter ->
-                            FilterChip(
-                                selected = activeFilter == filter,
-                                onClick = { activeFilter = filter },
-                                label = { Text(filter.label, maxLines = 1) },
-                                modifier = Modifier
-                                    .defaultMinSize(minHeight = 48.dp)
-                                    .testTag("inbox_filter_${filter.name.lowercase()}")
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            InboxFilter.entries.forEach { filter ->
+                                FilterChip(
+                                    selected = activeFilter == filter,
+                                    onClick = { activeFilterName = filter.name },
+                                    label = { Text(filter.label, maxLines = 1) },
+                                    modifier = Modifier
+                                        .defaultMinSize(minHeight = 48.dp)
+                                        .testTag("inbox_filter_${filter.name.lowercase()}")
+                                )
+                            }
+                        }
+                        if (!selectionMode && ready.isNotEmpty()) {
+                            XSegmentedControl(
+                                options = listOf("List view", "Focus queue (${ready.size})"),
+                                selectedIndex = if (focusMode) 1 else 0,
+                                onSelect = { idx ->
+                                    focusMode = idx == 1
+                                    focusIndex = 0
+                                },
+                                modifier = Modifier.testTag("inbox_mode_toggle")
                             )
                         }
                     }
@@ -398,113 +439,127 @@ fun InboxScreen(
                     }
                 }
 
-                if (ready.isNotEmpty()) {
-                    item(key = "header_ready") {
+                if (focusMode && !selectionMode && ready.isNotEmpty()) {
+                    val safeIdx = focusIndex.coerceIn(0, ready.lastIndex)
+                    val focusedItem = ready[safeIdx]
+                    val focusedMeta = metaById[focusedItem.id]
+                    val canQuickApprove = isQuickApprovableSms(focusedItem, focusedMeta)
+                    item(key = "focus_header") {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            SectionLabel("Ready to review (${ready.size})")
-                            if (!selectionMode && quickApprovableReadyIds.isNotEmpty()) {
-                                XButton(
-                                    onClick = { onBulkApproveSms(quickApprovableReadyIds) },
-                                    variant = XButtonVariant.Outline,
-                                    size = XButtonSize.Sm,
-                                    modifier = Modifier.testTag("inbox_approve_ready_button")
+                            SectionLabel("Focus · ${safeIdx + 1} of ${ready.size} ready")
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                IconButton(
+                                    onClick = { if (safeIdx > 0) focusIndex = safeIdx - 1 },
+                                    enabled = safeIdx > 0,
+                                    modifier = Modifier.size(48.dp).testTag("inbox_focus_prev")
                                 ) {
-                                    Icon(Icons.Outlined.DoneAll, contentDescription = null, modifier = Modifier.size(15.dp))
-                                    Text("Approve Ready (${quickApprovableReadyIds.size})")
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowLeft,
+                                        contentDescription = "Previous item",
+                                        tint = if (safeIdx > 0) colors.foreground else colors.mutedForeground.copy(alpha = 0.4f)
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { if (safeIdx < ready.lastIndex) focusIndex = safeIdx + 1 },
+                                    enabled = safeIdx < ready.lastIndex,
+                                    modifier = Modifier.size(48.dp).testTag("inbox_focus_next")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                                        contentDescription = "Next item",
+                                        tint = if (safeIdx < ready.lastIndex) colors.foreground else colors.mutedForeground.copy(alpha = 0.4f)
+                                    )
                                 }
                             }
                         }
                     }
-                    items(ready, key = { it.id }) { item ->
+                    item(key = "focus_card_${focusedItem.id}") {
                         InboxRow(
-                            item = item,
-                            smsMeta = metaById[item.id],
-                            parsedCommand = cmdById[item.id],
-                            selectionMode = selectionMode,
-                            selected = item.id in selectedIds,
-                            onToggleSelect = { toggleSelect(item.id) },
-                            onLongClick = {
-                                selectionMode = true
-                                selectedIds = selectedIds + item.id
-                            },
-                            onClick = { onOpenReview(item) },
-                            onConfirmQuick = { onConfirmSmsQuick(item) },
-                            onNetRefund = { origTxId -> onNetRefundSms(item, origTxId) },
-                            onResolveP2p = { choice -> onResolveSmsP2p(item, choice) },
-                            onLinkUnknownAccount = { unknownAccountSheetItem = item },
-                            onEditClick = { onOpenReview(item) },
-                            onDelete = { onDeleteItem(item) }
+                            item = focusedItem,
+                            smsMeta = focusedMeta,
+                            parsedCommand = cmdById[focusedItem.id],
+                            selectionMode = false,
+                            selected = false,
+                            onClick = { onOpenReview(focusedItem) },
+                            onConfirmQuick = { onConfirmSmsQuick(focusedItem) },
+                            onNetRefund = { origTxId -> onNetRefundSms(focusedItem, origTxId) },
+                            onResolveP2p = { choice -> onResolveSmsP2p(focusedItem, choice) },
+                            onLinkUnknownAccount = { unknownAccountSheetItem = focusedItem },
+                            onEditClick = { onOpenReview(focusedItem) },
+                            onDelete = { onDeleteItem(focusedItem) }
                         )
                     }
-                }
-                if (waiting.isNotEmpty()) {
-                    item(key = "header_waiting") { SectionLabel("Waiting (${waiting.size})") }
-                    items(waiting, key = { it.id }) { item ->
-                        InboxRow(
-                            item = item,
-                            smsMeta = metaById[item.id],
-                            parsedCommand = cmdById[item.id],
-                            selectionMode = selectionMode,
-                            selected = item.id in selectedIds,
-                            onToggleSelect = { toggleSelect(item.id) },
-                            onLongClick = {
-                                selectionMode = true
-                                selectedIds = selectedIds + item.id
-                            },
-                            onClick = { actionItem = item },
-                            onDelete = { onDeleteItem(item) }
-                        )
-                    }
-                }
-                if (failed.isNotEmpty()) {
-                    item(key = "header_failed") { SectionLabel("Needs attention (${failed.size})") }
-                    items(failed, key = { it.id }) { item ->
-                        InboxRow(
-                            item = item,
-                            smsMeta = metaById[item.id],
-                            parsedCommand = cmdById[item.id],
-                            selectionMode = selectionMode,
-                            selected = item.id in selectedIds,
-                            onToggleSelect = { toggleSelect(item.id) },
-                            onLongClick = {
-                                selectionMode = true
-                                selectedIds = selectedIds + item.id
-                            },
-                            onClick = { actionItem = item },
-                            onDelete = { onDeleteItem(item) }
-                        )
-                    }
-                }
-                if (done.isNotEmpty()) {
-                    item(key = "header_done") {
+                    item(key = "focus_actions") {
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .defaultMinSize(minHeight = 48.dp)
-                                .clickable { doneExpanded = !doneExpanded }
-                                .padding(vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(
-                                text = "Done (last ${done.size})",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = colors.mutedForeground
-                            )
-                            Icon(
-                                imageVector = if (doneExpanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
-                                contentDescription = "Toggle done items",
-                                tint = colors.mutedForeground
-                            )
+                            XButton(
+                                onClick = {
+                                    if (canQuickApprove) onConfirmSmsQuick(focusedItem)
+                                    else onOpenReview(focusedItem)
+                                },
+                                modifier = Modifier.weight(1.3f).testTag("inbox_focus_primary_button")
+                            ) {
+                                Icon(
+                                    imageVector = if (canQuickApprove) Icons.Outlined.Check else Icons.Outlined.Edit,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(if (canQuickApprove) "Approve & next" else "Review & save")
+                            }
+                            if (ready.size > 1) {
+                                XButton(
+                                    onClick = { focusIndex = (safeIdx + 1) % ready.size },
+                                    variant = XButtonVariant.Outline,
+                                    modifier = Modifier.weight(0.9f).testTag("inbox_focus_skip_button")
+                                ) {
+                                    Icon(Icons.Outlined.SkipNext, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Text("Skip")
+                                }
+                            }
+                            XButton(
+                                onClick = { onDeleteItem(focusedItem) },
+                                variant = XButtonVariant.Destructive,
+                                modifier = Modifier.testTag("inbox_focus_delete_button")
+                            ) {
+                                Icon(Icons.Outlined.DeleteOutline, contentDescription = "Delete item", modifier = Modifier.size(18.dp))
+                            }
                         }
                     }
-                    if (doneExpanded) {
-                        items(done, key = { it.id }) { item ->
+                } else {
+                    if (ready.isNotEmpty()) {
+                        item(key = "header_ready") {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                SectionLabel("Ready to review (${ready.size})")
+                                if (!selectionMode && quickApprovableReadyIds.isNotEmpty()) {
+                                    XButton(
+                                        onClick = { onBulkApproveSms(quickApprovableReadyIds) },
+                                        variant = XButtonVariant.Outline,
+                                        size = XButtonSize.Sm,
+                                        modifier = Modifier.testTag("inbox_approve_ready_button")
+                                    ) {
+                                        Icon(Icons.Outlined.DoneAll, contentDescription = null, modifier = Modifier.size(15.dp))
+                                        Text("Approve Ready (${quickApprovableReadyIds.size})")
+                                    }
+                                }
+                            }
+                        }
+                        items(ready, key = { it.id }) { item ->
                             InboxRow(
+                                modifier = Modifier.animateItem(),
                                 item = item,
                                 smsMeta = metaById[item.id],
                                 parsedCommand = cmdById[item.id],
@@ -515,11 +570,99 @@ fun InboxScreen(
                                     selectionMode = true
                                     selectedIds = selectedIds + item.id
                                 },
-                                onClick = {
-                                    if (item.status == InboxStatus.DISCARDED) actionItem = item
-                                },
+                                onClick = { onOpenReview(item) },
+                                onConfirmQuick = { onConfirmSmsQuick(item) },
+                                onNetRefund = { origTxId -> onNetRefundSms(item, origTxId) },
+                                onResolveP2p = { choice -> onResolveSmsP2p(item, choice) },
+                                onLinkUnknownAccount = { unknownAccountSheetItem = item },
+                                onEditClick = { onOpenReview(item) },
                                 onDelete = { onDeleteItem(item) }
                             )
+                        }
+                    }
+                    if (waiting.isNotEmpty()) {
+                        item(key = "header_waiting") { SectionLabel("Waiting (${waiting.size})") }
+                        items(waiting, key = { it.id }) { item ->
+                            InboxRow(
+                                modifier = Modifier.animateItem(),
+                                item = item,
+                                smsMeta = metaById[item.id],
+                                parsedCommand = cmdById[item.id],
+                                selectionMode = selectionMode,
+                                selected = item.id in selectedIds,
+                                onToggleSelect = { toggleSelect(item.id) },
+                                onLongClick = {
+                                    selectionMode = true
+                                    selectedIds = selectedIds + item.id
+                                },
+                                onClick = { actionItem = item },
+                                onDelete = { onDeleteItem(item) }
+                            )
+                        }
+                    }
+                    if (failed.isNotEmpty()) {
+                        item(key = "header_failed") { SectionLabel("Needs attention (${failed.size})") }
+                        items(failed, key = { it.id }) { item ->
+                            InboxRow(
+                                modifier = Modifier.animateItem(),
+                                item = item,
+                                smsMeta = metaById[item.id],
+                                parsedCommand = cmdById[item.id],
+                                selectionMode = selectionMode,
+                                selected = item.id in selectedIds,
+                                onToggleSelect = { toggleSelect(item.id) },
+                                onLongClick = {
+                                    selectionMode = true
+                                    selectedIds = selectedIds + item.id
+                                },
+                                onClick = { actionItem = item },
+                                onDelete = { onDeleteItem(item) }
+                            )
+                        }
+                    }
+                    if (done.isNotEmpty()) {
+                        item(key = "header_done") {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .clickable { doneExpanded = !doneExpanded }
+                                    .padding(vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "Done (last ${done.size})",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = colors.mutedForeground
+                                )
+                                Icon(
+                                    imageVector = if (doneExpanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                                    contentDescription = "Toggle done items",
+                                    tint = colors.mutedForeground
+                                )
+                            }
+                        }
+                        if (doneExpanded) {
+                            items(done, key = { it.id }) { item ->
+                                InboxRow(
+                                    modifier = Modifier.animateItem(),
+                                    item = item,
+                                    smsMeta = metaById[item.id],
+                                    parsedCommand = cmdById[item.id],
+                                    selectionMode = selectionMode,
+                                    selected = item.id in selectedIds,
+                                    onToggleSelect = { toggleSelect(item.id) },
+                                    onLongClick = {
+                                        selectionMode = true
+                                        selectedIds = selectedIds + item.id
+                                    },
+                                    onClick = {
+                                        if (item.status == InboxStatus.DISCARDED) actionItem = item
+                                    },
+                                    onDelete = { onDeleteItem(item) }
+                                )
+                            }
                         }
                     }
                 }
@@ -653,13 +796,13 @@ fun InboxScreen(
     unknownAccountSheetItem?.let { item ->
         val meta = remember(item.parsedJson) { SmsInboxMetaCodec.extractFromCommandJson(item.parsedJson) }
         val last4 = meta?.accountLast4.orEmpty()
-        var sheetTab by remember(item.id) {
+        var sheetTab by rememberSaveable(item.id) {
             mutableIntStateOf(if (state.activeAccounts.isNotEmpty()) 0 else 1)
         }
-        var searchQuery by remember(item.id) { mutableStateOf("") }
-        var newName by remember(item.id) { mutableStateOf(meta?.suggestedAccountLabel ?: "Account ••$last4") }
+        var searchQuery by rememberSaveable(item.id) { mutableStateOf("") }
+        var newName by rememberSaveable(item.id) { mutableStateOf(meta?.suggestedAccountLabel ?: "Account ••$last4") }
         val isCard = meta?.paymentMode == SmsPaymentMode.CARD
-        var selectedNewType by remember(item.id) {
+        var selectedNewType by rememberSaveable(item.id) {
             mutableStateOf(
                 if (isCard) AccountType.CREDIT_CARD
                 else AccountType.BANK
@@ -794,9 +937,11 @@ private fun InboxRow(
     onResolveP2p: ((String) -> Unit)? = null,
     onLinkUnknownAccount: (() -> Unit)? = null,
     onEditClick: (() -> Unit)? = null,
+    modifier: Modifier = Modifier,
     onDelete: () -> Unit
 ) {
     val colors = XTheme.colors
+    val xHaptics = rememberXHaptics()
     val isSms = item.smsId != null
     val confPct = item.confidence ?: smsMeta?.confidence
     val canSwipeApprove = !selectionMode && onConfirmQuick != null && isQuickApprovableSms(item, smsMeta)
@@ -806,16 +951,27 @@ private fun InboxRow(
         confirmValueChange = { value ->
             when {
                 !selectionMode && value == SwipeToDismissBoxValue.EndToStart -> {
+                    xHaptics.destructive()
                     onDelete()
                     true
                 }
                 canSwipeApprove && value == SwipeToDismissBoxValue.StartToEnd -> {
+                    xHaptics.confirm()
                     onConfirmQuick?.invoke()
                     true
                 }
                 else -> false
             }
         }
+    )
+    val crossedThreshold = dismissState.targetValue != SwipeToDismissBoxValue.Settled
+    LaunchedEffect(crossedThreshold) {
+        if (crossedThreshold) xHaptics.tick()
+    }
+    val swipeIconScale by animateFloatAsState(
+        targetValue = if (crossedThreshold) 1.22f else 0.88f,
+        animationSpec = spring(dampingRatio = 0.6f, stiffness = 460f),
+        label = "inbox_swipe_icon_scale"
     )
 
     val (badgeText, badgeVariant) = when (item.status) {
@@ -839,6 +995,7 @@ private fun InboxRow(
         state = dismissState,
         enableDismissFromStartToEnd = canSwipeApprove,
         enableDismissFromEndToStart = !selectionMode,
+        modifier = modifier,
         backgroundContent = {
             val swipingToDelete = !selectionMode && (
                 dismissState.dismissDirection == SwipeToDismissBoxValue.EndToStart ||
@@ -866,12 +1023,20 @@ private fun InboxRow(
                     swipingToApprove -> Icon(
                         Icons.Outlined.Check,
                         contentDescription = "Approve",
-                        tint = colors.success
+                        tint = colors.success,
+                        modifier = Modifier.graphicsLayer {
+                            scaleX = swipeIconScale
+                            scaleY = swipeIconScale
+                        }
                     )
                     swipingToDelete -> Icon(
                         Icons.Outlined.DeleteOutline,
                         contentDescription = "Delete",
-                        tint = colors.destructive
+                        tint = colors.destructive,
+                        modifier = Modifier.graphicsLayer {
+                            scaleX = swipeIconScale
+                            scaleY = swipeIconScale
+                        }
                     )
                 }
             }

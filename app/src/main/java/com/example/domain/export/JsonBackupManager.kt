@@ -62,7 +62,8 @@ data class BackupPreview(
     val rewardCardsCount: Int = 0,
     val rewardOffersCount: Int = 0,
     val rewardRedemptionsCount: Int = 0,
-    val rewardCodesCount: Int = 0
+    val rewardCodesCount: Int = 0,
+    val hasEncryptedRewardCodes: Boolean = false
 ) {
     val totalRecords: Int
         get() = transactionsCount + ledgerEntriesCount + remindersCount + todosCount +
@@ -98,12 +99,15 @@ class JsonBackupManager(
             if (!hasKnownSection) {
                 throw IllegalArgumentException("Not a valid xTrack backup file")
             }
+            val encryptedObj = root.optJSONObject("rewardCodesEncrypted")
             val redemptionsArr = root.optJSONArray("rewardRedemptions")
-            var codesCount = 0
+            var codesCount = if (encryptedObj != null) root.optInt("encryptedRewardCodesCount", 0) else 0
             if (redemptionsArr != null) {
                 for (i in 0 until redemptionsArr.length()) {
                     val o = redemptionsArr.optJSONObject(i) ?: continue
                     if (o.has("codePlaintext") && !o.isNull("codePlaintext") && o.optString("codePlaintext", "").isNotBlank()) {
+                        codesCount++
+                    } else if (encryptedObj != null && o.optBoolean("hasEncryptedCode", false) && codesCount == 0) {
                         codesCount++
                     }
                 }
@@ -126,18 +130,23 @@ class JsonBackupManager(
                 rewardCardsCount = root.optJSONArray("rewardCards")?.length() ?: 0,
                 rewardOffersCount = root.optJSONArray("rewardOffers")?.length() ?: 0,
                 rewardRedemptionsCount = redemptionsArr?.length() ?: 0,
-                rewardCodesCount = codesCount
+                rewardCodesCount = codesCount,
+                hasEncryptedRewardCodes = encryptedObj != null
             )
         }
     }
 
-    suspend fun exportToFile(includeRewardCodes: Boolean = true): File {
+    suspend fun exportToFile(
+        includeRewardCodes: Boolean = true,
+        codesPassphrase: String? = null
+    ): File {
         val currentPrefs = prefs.getCurrent()
         val habits = prefs.getHabits()
+        val cleanPassphrase = codesPassphrase?.takeIf { it.isNotEmpty() }
 
         val root = JSONObject()
         root.put("app", "xTrack")
-        root.put("version", 5)
+        root.put("version", 6)
         root.put("exportedAt", System.currentTimeMillis())
         root.put("includesRewardCodes", includeRewardCodes)
 
@@ -167,6 +176,12 @@ class JsonBackupManager(
             }
             if (currentPrefs.smsEditRulesJson.isNotBlank()) {
                 put("smsEditRulesJson", currentPrefs.smsEditRulesJson)
+            }
+            put("offlineOnlyMode", currentPrefs.offlineOnlyMode)
+            put("voiceLanguageTag", currentPrefs.voiceLanguageTag)
+            put("monthlyIncomeHintPaise", currentPrefs.monthlyIncomeHintPaise)
+            if (currentPrefs.notificationAllowlistPackages.isNotBlank()) {
+                put("notificationAllowlistPackages", currentPrefs.notificationAllowlistPackages)
             }
         })
 
@@ -231,6 +246,9 @@ class JsonBackupManager(
                     t.upiRef?.let { put("upiRef", it) }
                     put("confidence", t.confidence)
                     put("autoSaved", t.autoSaved)
+                    if (t.refundedPaise != 0L) put("refundedPaise", t.refundedPaise)
+                    t.linkedBuyId?.let { put("linkedBuyId", it) }
+                    if (t.voucherSavedPaise != 0L) put("voucherSavedPaise", t.voucherSavedPaise)
                 })
             }
         })
@@ -288,6 +306,9 @@ class JsonBackupManager(
                     put("done", b.done)
                     put("createdAt", b.createdAt)
                     b.sourceInboxId?.let { put("sourceInboxId", it) }
+                    b.estimatedPricePaise?.let { put("estimatedPricePaise", it) }
+                    b.impulseWaitUntilMillis?.let { put("impulseWaitUntilMillis", it) }
+                    b.linkedOfferId?.let { put("linkedOfferId", it) }
                 })
             }
         })
@@ -410,9 +431,11 @@ class JsonBackupManager(
                     ro.valueInr?.let { put("valueInr", it) }
                     put("notes", ro.notes)
                     put("isActive", ro.isActive)
+                    ro.createdAtEpochDay?.let { put("createdAtEpochDay", it) }
                 })
             }
         })
+        val encryptedCodesPayload = linkedMapOf<String, String>()
         root.put("rewardRedemptions", JSONArray().apply {
             rewardDao.getAllRedemptions().sortedBy { it.id }.forEach { rr ->
                 put(JSONObject().apply {
@@ -426,12 +449,21 @@ class JsonBackupManager(
                     if (includeRewardCodes && !rr.codeEncrypted.isNullOrBlank()) {
                         val decrypted = rewardCodeVault.decryptCode(rr.codeEncrypted)
                         if (!decrypted.isNullOrBlank()) {
-                            put("codePlaintext", decrypted)
+                            if (cleanPassphrase != null) {
+                                encryptedCodesPayload[rr.id.toString()] = decrypted
+                                put("hasEncryptedCode", true)
+                            } else {
+                                put("codePlaintext", decrypted)
+                            }
                         }
                     }
                 })
             }
         })
+        if (encryptedCodesPayload.isNotEmpty() && cleanPassphrase != null) {
+            root.put("rewardCodesEncrypted", BackupCrypto.encryptMap(encryptedCodesPayload, cleanPassphrase))
+            root.put("encryptedRewardCodesCount", encryptedCodesPayload.size)
+        }
 
         val exportDir = File(context.cacheDir, "exports").apply { mkdirs() }
         val file = File(exportDir, "xTrack_backup_${DateUtils.formatIsoDate(DateUtils.todayEpochDay())}.json")
@@ -440,7 +472,11 @@ class JsonBackupManager(
         return file
     }
 
-    suspend fun importFromJson(rawJson: String, replaceAll: Boolean): ImportResult {
+    suspend fun importFromJson(
+        rawJson: String,
+        replaceAll: Boolean,
+        codesPassphrase: String? = null
+    ): ImportResult {
         val cleaned = rawJson.trim().removePrefix("\uFEFF")
         val root = JSONObject(cleaned)
 
@@ -448,6 +484,10 @@ class JsonBackupManager(
         if (!hasKnownSection) {
             throw IllegalArgumentException("Not a valid xTrack backup file")
         }
+
+        val decryptedCodesById: Map<String, String> = root.optJSONObject("rewardCodesEncrypted")?.let { encObj ->
+            BackupCrypto.decryptMap(encObj, codesPassphrase.orEmpty())
+        } ?: emptyMap()
 
         var importedCount = 0
         var skippedDuplicates = 0
@@ -689,7 +729,10 @@ class JsonBackupManager(
                         smsId = o.optNullableLong("smsId"),
                         upiRef = o.optNullableString("upiRef"),
                         confidence = if (o.has("confidence") && !o.isNull("confidence")) o.optInt("confidence", 100) else 100,
-                        autoSaved = o.optBoolean("autoSaved", false)
+                        autoSaved = o.optBoolean("autoSaved", false),
+                        refundedPaise = o.optLong("refundedPaise", 0L),
+                        linkedBuyId = o.optNullableLong("linkedBuyId"),
+                        voucherSavedPaise = o.optLong("voucherSavedPaise", 0L)
                     )
                     val fp = txFingerprint(candidate)
                     val dup = if (!replaceAll) existingTxKeys[fp] else null
@@ -760,7 +803,10 @@ class JsonBackupManager(
                         dateEpochDay = o.optLong("dateEpochDay", DateUtils.todayEpochDay()),
                         note = o.optNullableString("note"),
                         createdAt = o.optLong("createdAt", System.currentTimeMillis()),
-                        sourceInboxId = mappedSourceInbox
+                        sourceInboxId = mappedSourceInbox,
+                        estimatedPricePaise = o.optNullableLong("estimatedPricePaise"),
+                        impulseWaitUntilMillis = o.optNullableLong("impulseWaitUntilMillis"),
+                        linkedOfferId = o.optNullableLong("linkedOfferId")
                     )
                     val fp = ledgerFingerprint(candidate)
                     if (!replaceAll && fp in existingLedgerKeys) {
@@ -790,7 +836,10 @@ class JsonBackupManager(
                         dueEpochDay = o.optNullableLong("dueEpochDay"),
                         done = o.optBoolean("done", false),
                         createdAt = o.optLong("createdAt", System.currentTimeMillis()),
-                        sourceInboxId = mappedSourceInbox
+                        sourceInboxId = mappedSourceInbox,
+                        estimatedPricePaise = o.optNullableLong("estimatedPricePaise"),
+                        impulseWaitUntilMillis = o.optNullableLong("impulseWaitUntilMillis"),
+                        linkedOfferId = o.optNullableLong("linkedOfferId")
                     )
                     val fp = buyFingerprint(candidate)
                     if (!replaceAll && fp in existingBuyKeys) {
@@ -1013,6 +1062,7 @@ class JsonBackupManager(
                     val valueInr = o.optNullableLong("valueInr")
                     val notes = o.optString("notes", "").trim()
                     val isActive = o.optBoolean("isActive", true)
+                    val createdAtEpochDay = o.optNullableLong("createdAtEpochDay")
 
                     val existing = if (!replaceAll) {
                         existingRewardOffers.firstOrNull {
@@ -1026,7 +1076,8 @@ class JsonBackupManager(
                         val merged = existing.copy(
                             anchorDate = existing.anchorDate ?: anchorDate,
                             valueInr = existing.valueInr ?: valueInr,
-                            notes = existing.notes.ifBlank { notes }
+                            notes = existing.notes.ifBlank { notes },
+                            createdAtEpochDay = existing.createdAtEpochDay ?: createdAtEpochDay
                         )
                         if (merged != existing) {
                             rewardDao.updateOffer(merged)
@@ -1045,7 +1096,8 @@ class JsonBackupManager(
                             anchorDate = anchorDate,
                             valueInr = valueInr,
                             notes = notes,
-                            isActive = isActive
+                            isActive = isActive,
+                            createdAtEpochDay = createdAtEpochDay
                         )
                         val insertedId = rewardDao.insertOffer(entity)
                         existingRewardOffers.add(entity.copy(id = insertedId))
@@ -1067,7 +1119,8 @@ class JsonBackupManager(
                     val valueInr = o.optNullableLong("valueInr")
                     val isCodeUsed = o.optBoolean("isCodeUsed", false)
                     val codeExpiry = o.optNullableLong("codeExpiry")
-                    val plaintextCode = o.optNullableString("codePlaintext")
+                    val plaintextCode = decryptedCodesById[oldId.toString()]?.takeIf { it.isNotBlank() }
+                        ?: o.optNullableString("codePlaintext")
 
                     val existing = if (!replaceAll) {
                         rewardDao.getRedemptionForCycle(mappedOfferId, cycleKey)
@@ -1273,6 +1326,18 @@ class JsonBackupManager(
             }
             importedPrefsObj.optNullableString("smsEditRulesJson")?.let { editRulesJson ->
                 prefs.setSmsEditRulesJson(editRulesJson)
+            }
+            if (importedPrefsObj.has("offlineOnlyMode") && !importedPrefsObj.isNull("offlineOnlyMode")) {
+                prefs.setOfflineOnlyMode(importedPrefsObj.optBoolean("offlineOnlyMode", false))
+            }
+            importedPrefsObj.optNullableString("voiceLanguageTag")?.let { langTag ->
+                prefs.setVoiceLanguageTag(langTag)
+            }
+            if (importedPrefsObj.has("monthlyIncomeHintPaise") && !importedPrefsObj.isNull("monthlyIncomeHintPaise")) {
+                prefs.setMonthlyIncomeHintPaise(importedPrefsObj.optLong("monthlyIncomeHintPaise", 0L))
+            }
+            importedPrefsObj.optNullableString("notificationAllowlistPackages")?.let { csv ->
+                prefs.setNotificationAllowlistPackages(csv)
             }
         }
 

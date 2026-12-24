@@ -29,10 +29,12 @@ import com.example.domain.sms.MerchantMemoryManager
 import com.example.domain.sms.SmsInboxMetaCodec
 import com.example.domain.util.DateUtils
 import com.example.domain.util.MoneyUtils
+import com.example.data.local.AccountEntity
 import com.example.rewards.RewardCycleCalculator
 import com.example.rewards.RewardOfferEntity
 import com.example.rewards.RewardRedemptionEntity
 import com.example.rewards.RewardRepository
+import kotlin.math.abs
 
 data class ExecutionUndoBatch(
     val count: Int,
@@ -49,7 +51,10 @@ data class ExecutionUndoBatch(
     val previousEditedTransaction: TransactionEntity? = null,
     val deletedLastTransaction: Pair<TransactionEntity, List<ExpenseItemEntity>>? = null,
     val previousInboxItem: InboxItemEntity? = null,
+    val previousSmsStatus: Pair<Long, String>? = null,
+    val modifiedBuyItem: BuyItemEntity? = null,
     val touchedExpenseCategoryIds: Set<Long> = emptySet(),
+    val touchedExpenseEpochDays: Set<Long> = emptySet(),
     val createdReminders: List<ReminderEntity> = emptyList()
 )
 
@@ -157,22 +162,14 @@ class CommandExecutor(
 
             var resolvedAccount = when {
                 cmd.accountId != null -> accounts.firstOrNull { it.id == cmd.accountId }
-                !cmd.accountName.isNullOrBlank() -> accounts.firstOrNull {
-                    it.name.equals(cmd.accountName, ignoreCase = true) ||
-                        it.type.replace("_", " ").equals(cmd.accountName, ignoreCase = true) ||
-                        it.name.contains(cmd.accountName, ignoreCase = true)
-                }
+                !cmd.accountName.isNullOrBlank() -> findBestAccountMatch(accounts, cmd.accountName)
                 else -> null // NEVER auto-fill defaultAccount for normal commands
             }
 
             var resolvedToAccount = when {
                 cmd.type != CommandType.TRANSFER -> null
                 cmd.toAccountId != null -> accounts.firstOrNull { it.id == cmd.toAccountId }
-                !cmd.toAccountName.isNullOrBlank() -> accounts.firstOrNull {
-                    it.name.equals(cmd.toAccountName, ignoreCase = true) ||
-                        it.type.replace("_", " ").equals(cmd.toAccountName, ignoreCase = true) ||
-                        it.name.contains(cmd.toAccountName, ignoreCase = true)
-                }
+                !cmd.toAccountName.isNullOrBlank() -> findBestAccountMatch(accounts, cmd.toAccountName)
                 else -> null
             }
 
@@ -228,13 +225,7 @@ class CommandExecutor(
             val desiredKind = if (cmd.type == CommandType.INCOME) CategoryKind.INCOME else CategoryKind.EXPENSE
             val matchedCategory = when {
                 cmd.categoryId != null -> categories.firstOrNull { it.id == cmd.categoryId }
-                !cmd.categoryName.isNullOrBlank() -> categories.firstOrNull {
-                    it.kind == desiredKind && (
-                        it.name.equals(cmd.categoryName, ignoreCase = true) ||
-                            it.name.contains(cmd.categoryName, ignoreCase = true) ||
-                            cmd.categoryName.contains(it.name, ignoreCase = true)
-                        )
-                }
+                !cmd.categoryName.isNullOrBlank() -> findBestCategoryMatch(categories, cmd.categoryName, desiredKind)
                 else -> null
             }
 
@@ -244,16 +235,38 @@ class CommandExecutor(
             val hasSuggestedNewCat = needsCategory && matchedCategory == null && suggestedName != null
 
             val matchedPeople = if (!cmd.personName.isNullOrBlank()) {
-                people.filter { p ->
-                    p.name.equals(cmd.personName, ignoreCase = true) ||
-                        p.aliases.split(",").any { it.trim().equals(cmd.personName, ignoreCase = true) } ||
-                        p.name.contains(cmd.personName, ignoreCase = true)
+                val query = cmd.personName.trim()
+                val exactOrAlias = people.filter { p ->
+                    p.name.equals(query, ignoreCase = true) ||
+                        p.aliases.split(",").any { it.trim().equals(query, ignoreCase = true) }
+                }
+                if (exactOrAlias.isNotEmpty()) {
+                    exactOrAlias
+                } else {
+                    val wordRx = Regex("\\b${Regex.escape(query)}\\b", RegexOption.IGNORE_CASE)
+                    val wordMatches = people.filter { wordRx.containsMatchIn(it.name) }
+                    when {
+                        wordMatches.isNotEmpty() -> wordMatches
+                        query.length >= 3 -> people.filter { it.name.contains(query, ignoreCase = true) }
+                        else -> emptyList()
+                    }
                 }
             } else {
                 emptyList()
             }
             val uniquePerson = if (matchedPeople.size == 1) matchedPeople.first() else null
+            val ambiguousPeopleNames = if (matchedPeople.size > 1) {
+                matchedPeople.map { it.name }.distinct()
+            } else {
+                emptyList()
+            }
 
+            val expectedTxType = when (cmd.type) {
+                CommandType.INCOME -> TransactionType.INCOME
+                CommandType.TRANSFER -> TransactionType.TRANSFER
+                else -> TransactionType.EXPENSE
+            }
+            val nowMillis = System.currentTimeMillis()
             val isDuplicate = if (
                 cmd.type in setOf(CommandType.EXPENSE, CommandType.INCOME, CommandType.TRANSFER) &&
                 cmd.amountPaise != null && resolvedAccount != null
@@ -264,6 +277,11 @@ class CommandExecutor(
                     sinceMillis = twoMinutesAgo
                 )
                 recent.any { tx ->
+                    if (tx.type != expectedTxType) return@any false
+                    val sameDateOrClose = resolvedDateEpoch == null ||
+                        tx.dateEpochDay == resolvedDateEpoch ||
+                        abs(tx.createdAt - nowMillis) < 600_000L
+                    if (!sameDateOrClose) return@any false
                     val noteA = (tx.note ?: tx.payee).orEmpty().trim().lowercase()
                     val noteB = (resolvedNote ?: cmd.payee).orEmpty().trim().lowercase()
                     noteA.isEmpty() || noteB.isEmpty() || noteA == noteB || noteA.contains(noteB) || noteB.contains(noteA)
@@ -336,7 +354,8 @@ class CommandExecutor(
                 rewardOfferTitle = resolvedRewardOfferTitle,
                 rewardCardName = resolvedRewardCardName,
                 missingRequired = resolvedMissing,
-                possibleDuplicate = isDuplicate
+                possibleDuplicate = isDuplicate,
+                ambiguousPeopleNames = ambiguousPeopleNames
             )
         }
     }
@@ -361,106 +380,138 @@ class CommandExecutor(
         val createdReminders = mutableListOf<ReminderEntity>()
         val createdRewardRedemptions = mutableListOf<RewardRedemptionEntity>()
         val overwrittenRewardRedemptions = mutableListOf<RewardRedemptionEntity>()
-        val pendingRewardRedemptions = mutableListOf<Pair<RewardOfferEntity, ProposedCommand>>()
+        val touchedOfferIds = mutableSetOf<Long>()
+        val createdRedemptionIds = mutableSetOf<Long>()
         val touchedExpenseCatIds = mutableSetOf<Long>()
+        val touchedExpenseDays = mutableSetOf<Long>()
         var previousEditedTx: TransactionEntity? = null
         var deletedLastTx: Pair<TransactionEntity, List<ExpenseItemEntity>>? = null
         var previousInbox: InboxItemEntity? = null
+        var previousSmsStatus: Pair<Long, String>? = null
+        var modifiedBuyItem: BuyItemEntity? = null
         var lastUsedAccountId: Long? = null
         var savedCount = 0
 
-        db.withTransaction {
-            val existingAccounts = db.accountDao().getAll().filter { !it.archived }
-            val existingCategories = db.categoryDao().getAll().toMutableList()
-            val existingPeople = db.personDao().getAll().toMutableList()
-
-            if (inboxItemId != null) {
-                previousInbox = db.inboxDao().getById(inboxItemId)
+        // Encrypt any reward voucher codes into isolated separate vault files BEFORE entering DB tx
+        // so failed Room transactions never overwrite existing codes and clean up newly allocated files.
+        val preparedVaultRefs = HashMap<Int, String?>()
+        val allocatedVaultRefs = mutableListOf<String>()
+        if (rewardRepository != null) {
+            commands.forEachIndexed { idx, cmd ->
+                if (cmd.type == CommandType.REWARD_REDEEM && cmd.rewardOfferId != null && !cmd.rewardCode.isNullOrBlank()) {
+                    val ref = rewardRepository.storeCodeSeparateForTransaction(cmd.rewardCode)
+                    if (ref != null) {
+                        preparedVaultRefs[idx] = ref
+                        allocatedVaultRefs.add(ref)
+                    }
+                }
             }
-            val smsMeta = SmsInboxMetaCodec.extractFromCommandJson(previousInbox?.parsedJson)
-            val smsIdForBatch = previousInbox?.smsId ?: smsMeta?.smsId
-            val smsConfidence = previousInbox?.confidence ?: smsMeta?.confidence ?: 100
-            val memoryManager = MerchantMemoryManager(db)
+        }
 
-            suspend fun resolveOrCreateCategory(name: String?, id: Long?, kind: String): Long? {
-                if (id != null && existingCategories.any { it.id == id }) return id
-                if (!name.isNullOrBlank()) {
-                    existingCategories.firstOrNull {
-                        it.kind == kind && it.name.equals(name, ignoreCase = true)
-                    }?.let { return it.id }
-                    val newCat = CategoryEntity(
-                        name = name.trim(),
-                        icon = "other",
-                        colorHex = "#52525B",
-                        kind = kind,
-                        isDefault = false
-                    )
-                    val newId = db.categoryDao().insert(newCat)
-                    existingCategories.add(newCat.copy(id = newId))
-                    createdCategoryIds.add(newId)
+        try {
+            db.withTransaction {
+                val existingAccounts = db.accountDao().getAll().filter { !it.archived }
+                val existingCategories = db.categoryDao().getAll().toMutableList()
+                val existingPeople = db.personDao().getAll().toMutableList()
+
+                if (inboxItemId != null) {
+                    previousInbox = db.inboxDao().getById(inboxItemId)
+                }
+                val smsMeta = SmsInboxMetaCodec.extractFromCommandJson(previousInbox?.parsedJson)
+                val smsIdForBatch = previousInbox?.smsId ?: smsMeta?.smsId
+                val smsConfidence = previousInbox?.confidence ?: smsMeta?.confidence ?: 100
+                val memoryManager = MerchantMemoryManager(db)
+
+                suspend fun resolveOrCreateCategory(name: String?, id: Long?, kind: String): Long? {
+                    if (id != null && existingCategories.any { it.id == id }) return id
+                    if (!name.isNullOrBlank()) {
+                        existingCategories.firstOrNull {
+                            it.kind == kind && it.name.equals(name, ignoreCase = true)
+                        }?.let { return it.id }
+                        val newCat = CategoryEntity(
+                            name = name.trim(),
+                            icon = "other",
+                            colorHex = "#52525B",
+                            kind = kind,
+                            isDefault = false
+                        )
+                        val newId = db.categoryDao().insert(newCat)
+                        existingCategories.add(newCat.copy(id = newId))
+                        createdCategoryIds.add(newId)
+                        return newId
+                    }
+                    return existingCategories.firstOrNull { it.kind == kind && it.name.contains("Other", ignoreCase = true) }?.id
+                        ?: existingCategories.firstOrNull { it.kind == kind }?.id
+                }
+
+                suspend fun resolveOrCreatePerson(name: String?, id: Long?): Long {
+                    if (id != null && existingPeople.any { it.id == id }) return id
+                    val clean = name?.trim().orEmpty().ifBlank { "Unnamed" }
+                    val exactMatches = existingPeople.filter { it.name.equals(clean, ignoreCase = true) }
+                    if (exactMatches.size == 1) return exactMatches.first().id
+                    val newPerson = PersonEntity(name = clean)
+                    val newId = db.personDao().insert(newPerson)
+                    existingPeople.add(newPerson.copy(id = newId))
+                    createdPersonIds.add(newId)
                     return newId
                 }
-                return existingCategories.firstOrNull { it.kind == kind && it.name.contains("Other", ignoreCase = true) }?.id
-                    ?: existingCategories.firstOrNull { it.kind == kind }?.id
-            }
 
-            suspend fun resolveOrCreatePerson(name: String?, id: Long?): Long {
-                if (id != null && existingPeople.any { it.id == id }) return id
-                val clean = name?.trim().orEmpty().ifBlank { "Unnamed" }
-                existingPeople.firstOrNull { it.name.equals(clean, ignoreCase = true) }?.let { return it.id }
-                val newPerson = PersonEntity(name = clean)
-                val newId = db.personDao().insert(newPerson)
-                existingPeople.add(newPerson.copy(id = newId))
-                createdPersonIds.add(newId)
-                return newId
-            }
-
-            for (cmd in commands) {
-                when (cmd.type) {
-                    CommandType.EXPENSE -> {
-                        val amt = cmd.amountPaise ?: continue
-                        val accId = cmd.accountId ?: continue
-                        val day = cmd.dateEpochDay ?: continue
-                        if (amt <= 0L) continue
-                        val catId = resolveOrCreateCategory(cmd.categoryName, cmd.categoryId, CategoryKind.EXPENSE)
-                        val tx = TransactionEntity(
-                            type = TransactionType.EXPENSE,
-                            amountPaise = amt,
-                            accountId = accId,
-                            categoryId = catId,
-                            payee = cmd.payee?.takeIf { it.isNotBlank() },
-                            note = cmd.note?.takeIf { it.isNotBlank() },
-                            dateEpochDay = day,
-                            sourceInboxId = inboxItemId,
-                            source = if (smsIdForBatch != null) TransactionSource.SMS else TransactionSource.MANUAL,
-                            smsId = smsIdForBatch,
-                            upiRef = smsMeta?.upiRef,
-                            confidence = smsConfidence
-                        )
-                        val txId = db.transactionDao().insert(tx)
-                        val validItems = cmd.items.filter { it.name.isNotBlank() && (it.amountPaise ?: 0L) > 0L }
-                        if (validItems.isNotEmpty()) {
-                            db.expenseItemDao().insertAll(
-                                validItems.map { li ->
-                                    val label = if (!li.quantity.isNullOrBlank() && !li.name.contains(li.quantity, ignoreCase = true)) {
-                                        "${li.quantity} ${li.name}"
-                                    } else {
-                                        li.name
-                                    }
-                                    ExpenseItemEntity(transactionId = txId, name = label, amountPaise = li.amountPaise!!)
-                                }
+                for ((cmdIndex, cmd) in commands.withIndex()) {
+                    when (cmd.type) {
+                        CommandType.EXPENSE -> {
+                            val amt = cmd.amountPaise ?: continue
+                            val accId = cmd.accountId ?: continue
+                            val day = cmd.dateEpochDay ?: continue
+                            if (amt <= 0L) continue
+                            val catId = resolveOrCreateCategory(cmd.categoryName, cmd.categoryId, CategoryKind.EXPENSE)
+                            val tx = TransactionEntity(
+                                type = TransactionType.EXPENSE,
+                                amountPaise = amt,
+                                accountId = accId,
+                                categoryId = catId,
+                                payee = cmd.payee?.takeIf { it.isNotBlank() },
+                                note = cmd.note?.takeIf { it.isNotBlank() },
+                                dateEpochDay = day,
+                                sourceInboxId = inboxItemId,
+                                source = if (smsIdForBatch != null) TransactionSource.SMS else TransactionSource.MANUAL,
+                                smsId = smsIdForBatch,
+                                upiRef = smsMeta?.upiRef,
+                                confidence = smsConfidence,
+                                linkedBuyId = cmd.linkedBuyId,
+                                voucherSavedPaise = cmd.voucherSavedPaise.coerceAtLeast(0L)
                             )
-                        }
-                        if (smsIdForBatch != null && !cmd.payee.isNullOrBlank() && catId != null) {
-                            existingCategories.firstOrNull { it.id == catId }?.let { cat ->
-                                memoryManager.rememberCategory(cmd.payee, cat.name, TransactionType.EXPENSE)
+                            val txId = db.transactionDao().insert(tx)
+                            val validItems = cmd.items.filter { it.name.isNotBlank() && (it.amountPaise ?: 0L) > 0L }
+                            if (validItems.isNotEmpty()) {
+                                db.expenseItemDao().insertAll(
+                                    validItems.map { li ->
+                                        val label = if (!li.quantity.isNullOrBlank() && !li.name.contains(li.quantity, ignoreCase = true)) {
+                                            "${li.quantity} ${li.name}"
+                                        } else {
+                                            li.name
+                                        }
+                                        ExpenseItemEntity(transactionId = txId, name = label, amountPaise = li.amountPaise!!)
+                                    }
+                                )
                             }
+                            if (cmd.linkedBuyId != null) {
+                                val targetBuy = db.buyItemDao().getAll().firstOrNull { it.id == cmd.linkedBuyId }
+                                if (targetBuy != null && !targetBuy.done) {
+                                    if (modifiedBuyItem == null) modifiedBuyItem = targetBuy
+                                    db.buyItemDao().update(targetBuy.copy(done = true))
+                                }
+                            }
+                            if (smsIdForBatch != null && !cmd.payee.isNullOrBlank() && catId != null) {
+                                existingCategories.firstOrNull { it.id == catId }?.let { cat ->
+                                    memoryManager.rememberCategory(cmd.payee, cat.name, TransactionType.EXPENSE)
+                                }
+                            }
+                            createdTxIds.add(txId)
+                            if (catId != null) touchedExpenseCatIds.add(catId)
+                            touchedExpenseDays.add(day)
+                            lastUsedAccountId = accId
+                            savedCount++
                         }
-                        createdTxIds.add(txId)
-                        if (catId != null) touchedExpenseCatIds.add(catId)
-                        lastUsedAccountId = accId
-                        savedCount++
-                    }
 
                     CommandType.INCOME -> {
                         val amt = cmd.amountPaise ?: continue
@@ -626,7 +677,28 @@ class CommandExecutor(
                     CommandType.REWARD_REDEEM -> {
                         val offerId = cmd.rewardOfferId ?: continue
                         val offer = db.rewardDao().getOfferById(offerId) ?: continue
-                        pendingRewardRedemptions.add(offer to cmd)
+                        val redeemedOn = cmd.dateEpochDay ?: RewardCycleCalculator.todayEpochDay()
+                        val cycle = RewardCycleCalculator.currentCycle(offer, redeemedOn)
+                        val existing = db.rewardDao().getRedemptionForCycle(offer.id, cycle.cycleKey)
+                        if (existing != null) {
+                            overwrittenRewardRedemptions.add(existing)
+                        }
+                        val valueInr = cmd.amountPaise?.let { (it + 50L) / 100L } ?: offer.valueInr
+                        val codeRef = preparedVaultRefs[cmdIndex]
+                        val entity = RewardRedemptionEntity(
+                            id = existing?.id ?: 0L,
+                            offerId = offer.id,
+                            cycleKey = cycle.cycleKey,
+                            redeemedOn = redeemedOn,
+                            valueInr = valueInr,
+                            codeEncrypted = codeRef,
+                            isCodeUsed = false,
+                            codeExpiry = cmd.rewardExpiryEpochDay
+                        )
+                        val insertedId = db.rewardDao().upsertRedemption(entity)
+                        createdRewardRedemptions.add(entity.copy(id = insertedId))
+                        touchedOfferIds.add(offer.id)
+                        createdRedemptionIds.add(insertedId)
                         savedCount++
                     }
 
@@ -651,6 +723,7 @@ class CommandExecutor(
                             db.transactionDao().update(updated)
                             if (updated.type == TransactionType.EXPENSE && updated.categoryId != null) {
                                 touchedExpenseCatIds.add(updated.categoryId)
+                                touchedExpenseDays.add(updated.dateEpochDay)
                             }
                             savedCount++
                         }
@@ -666,31 +739,22 @@ class CommandExecutor(
                     )
                 )
                 previousInbox!!.smsId?.let { sId ->
+                    db.smsRawDao().getById(sId)?.let { raw ->
+                        previousSmsStatus = raw.id to raw.processedStatus
+                    }
                     db.smsRawDao().updateStatus(sId, SmsProcessStatus.CONFIRMED)
                 }
             }
         }
-
-        if (pendingRewardRedemptions.isNotEmpty() && rewardRepository != null) {
-            for ((offer, cmd) in pendingRewardRedemptions) {
-                val redeemedOn = cmd.dateEpochDay ?: RewardCycleCalculator.todayEpochDay()
-                val cycle = RewardCycleCalculator.currentCycle(offer, redeemedOn)
-                val existing = db.rewardDao().getRedemptionForCycle(offer.id, cycle.cycleKey)
-                if (existing != null) {
-                    overwrittenRewardRedemptions.add(existing)
-                }
-                val valueInr = cmd.amountPaise?.let { it / 100L } ?: offer.valueInr
-                val savedRedemption = rewardRepository.redeemOffer(
-                    offer = offer,
-                    cycleKey = cycle.cycleKey,
-                    redeemedOn = redeemedOn,
-                    valueInr = valueInr,
-                    plaintextCode = cmd.rewardCode?.takeIf { it.isNotBlank() },
-                    isCodeUsed = false,
-                    codeExpiry = cmd.rewardExpiryEpochDay
-                )
-                createdRewardRedemptions.add(savedRedemption)
+        } catch (t: Throwable) {
+            if (rewardRepository != null) {
+                allocatedVaultRefs.forEach { rewardRepository.deleteCodeByRef(it) }
             }
+            throw t
+        }
+
+        if (rewardRepository != null && (touchedOfferIds.isNotEmpty() || createdRedemptionIds.isNotEmpty())) {
+            rewardRepository.refreshAlarmsAfterTransaction(touchedOfferIds, createdRedemptionIds)
         }
 
         if (lastUsedAccountId != null) {
@@ -712,7 +776,10 @@ class CommandExecutor(
             previousEditedTransaction = previousEditedTx,
             deletedLastTransaction = deletedLastTx,
             previousInboxItem = previousInbox,
+            previousSmsStatus = previousSmsStatus,
+            modifiedBuyItem = modifiedBuyItem,
             touchedExpenseCategoryIds = touchedExpenseCatIds,
+            touchedExpenseEpochDays = touchedExpenseDays,
             createdReminders = createdReminders
         )
     }
@@ -724,6 +791,7 @@ class CommandExecutor(
             batch.createdLedgerIds.forEach { db.ledgerEntryDao().deleteById(it) }
             batch.createdRecurringIds.forEach { db.recurringRuleDao().deleteById(it) }
             batch.createdBuyIds.forEach { db.buyItemDao().deleteById(it) }
+            batch.modifiedBuyItem?.let { db.buyItemDao().update(it) }
             batch.createdTodoIds.forEach { db.todoDao().deleteById(it) }
             batch.createdReminderIds.forEach { db.reminderDao().deleteById(it) }
             batch.previousEditedTransaction?.let { db.transactionDao().update(it) }
@@ -734,26 +802,87 @@ class CommandExecutor(
                 }
             }
             batch.previousInboxItem?.let { db.inboxDao().update(it) }
+            batch.previousSmsStatus?.let { (smsId, oldStatus) ->
+                db.smsRawDao().updateStatus(smsId, oldStatus)
+            }
             batch.createdPersonIds.forEach { pid ->
                 db.personDao().getById(pid)?.let { db.personDao().delete(it) }
             }
             batch.createdCategoryIds.forEach { cid ->
                 db.categoryDao().getById(cid)?.let { db.categoryDao().delete(it) }
             }
-        }
-        if (batch.createdRewardRedemptions.isNotEmpty() || batch.overwrittenRewardRedemptions.isNotEmpty()) {
             batch.createdRewardRedemptions.forEach { created ->
-                if (rewardRepository != null) {
-                    rewardRepository.deleteRedemption(created)
-                } else {
-                    db.rewardDao().deleteRedemptionById(created.id)
-                }
+                db.rewardDao().deleteRedemptionById(created.id)
             }
             batch.overwrittenRewardRedemptions.forEach { old ->
                 db.rewardDao().upsertRedemption(old)
             }
+        }
+        if (batch.createdRewardRedemptions.isNotEmpty() || batch.overwrittenRewardRedemptions.isNotEmpty()) {
+            batch.createdRewardRedemptions.forEach { created ->
+                val ref = created.codeEncrypted
+                val stillReferencedByOld = batch.overwrittenRewardRedemptions.any { it.codeEncrypted == ref }
+                if (!stillReferencedByOld) {
+                    rewardRepository?.deleteCodeByRef(ref)
+                }
+            }
             rewardRepository?.rescheduleAlarms()
         }
+    }
+
+    private fun findBestAccountMatch(accounts: List<AccountEntity>, query: String): AccountEntity? {
+        val clean = query.trim()
+        if (clean.isEmpty()) return null
+        accounts.firstOrNull {
+            it.name.equals(clean, ignoreCase = true) ||
+                it.type.replace("_", " ").equals(clean, ignoreCase = true)
+        }?.let { return it }
+
+        val wordRx = Regex("\\b${Regex.escape(clean)}\\b", RegexOption.IGNORE_CASE)
+        val wordMatches = accounts.filter { wordRx.containsMatchIn(it.name) }
+        if (wordMatches.size == 1) return wordMatches.first()
+
+        if (clean.length >= 3) {
+            val prefixMatches = accounts.filter { it.name.startsWith(clean, ignoreCase = true) }
+            if (prefixMatches.size == 1) return prefixMatches.first()
+        }
+
+        if (clean.length >= 4) {
+            val containsMatches = accounts.filter {
+                it.name.contains(clean, ignoreCase = true) || clean.contains(it.name, ignoreCase = true)
+            }
+            if (containsMatches.size == 1) return containsMatches.first()
+        }
+        return null
+    }
+
+    private fun findBestCategoryMatch(
+        categories: List<CategoryEntity>,
+        query: String,
+        desiredKind: String
+    ): CategoryEntity? {
+        val clean = query.trim()
+        if (clean.isEmpty()) return null
+        val scoped = categories.filter { it.kind == desiredKind }
+        scoped.firstOrNull { it.name.equals(clean, ignoreCase = true) }?.let { return it }
+
+        val wordRx = Regex("\\b${Regex.escape(clean)}\\b", RegexOption.IGNORE_CASE)
+        val wordMatches = scoped.filter { wordRx.containsMatchIn(it.name) }
+        if (wordMatches.size == 1) return wordMatches.first()
+
+        if (clean.length >= 3) {
+            val prefixMatches = scoped.filter { it.name.startsWith(clean, ignoreCase = true) }
+            if (prefixMatches.size == 1) return prefixMatches.first()
+        }
+
+        if (clean.length >= 4) {
+            val containsMatches = scoped.filter {
+                it.name.contains(clean, ignoreCase = true) ||
+                    (it.name.length >= 4 && clean.contains(it.name, ignoreCase = true))
+            }
+            if (containsMatches.size == 1) return containsMatches.first()
+        }
+        return null
     }
 
     private fun applyEditLast(

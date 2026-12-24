@@ -94,7 +94,14 @@ data class UserPrefs(
     val smsLastScanSummary: String = "",
     val smsPermissionPromptShown: Boolean = false,
     val smsEditRulesJson: String = "",
-    val smsNotificationCaptureEnabled: Boolean = false
+    val smsNotificationCaptureEnabled: Boolean = false,
+    val offlineOnlyMode: Boolean = false,
+    val voiceLanguageTag: String = "en-IN",
+    val dismissedNudgesJson: String = "",
+    val lastSalaryPromptEpochDay: Long = 0L,
+    val lastWeeklyResetEpochDay: Long = 0L,
+    val monthlyIncomeHintPaise: Long = 0L,
+    val notificationAllowlistPackages: String = ""
 )
 
 class PreferencesRepository(private val context: Context) {
@@ -136,6 +143,13 @@ class PreferencesRepository(private val context: Context) {
         val SMS_PERMISSION_PROMPT_SHOWN = booleanPreferencesKey("sms_permission_prompt_shown")
         val SMS_EDIT_RULES_JSON = stringPreferencesKey("sms_edit_rules_json")
         val SMS_NOTIFICATION_CAPTURE_ENABLED = booleanPreferencesKey("sms_notification_capture_enabled")
+        val OFFLINE_ONLY_MODE = booleanPreferencesKey("offline_only_mode")
+        val VOICE_LANGUAGE_TAG = stringPreferencesKey("voice_language_tag")
+        val DISMISSED_NUDGES_JSON = stringPreferencesKey("dismissed_nudges_json")
+        val LAST_SALARY_PROMPT_EPOCH_DAY = longPreferencesKey("last_salary_prompt_epoch_day")
+        val LAST_WEEKLY_RESET_EPOCH_DAY = longPreferencesKey("last_weekly_reset_epoch_day")
+        val MONTHLY_INCOME_HINT_PAISE = longPreferencesKey("monthly_income_hint_paise")
+        val NOTIFICATION_ALLOWLIST_PACKAGES = stringPreferencesKey("notification_allowlist_packages")
         val BUDGET_NOTIFIED_PREFIX = "budget_notified_"
         const val SYNC_APP_LOCK = "sync_app_lock_enabled"
     }
@@ -191,7 +205,14 @@ class PreferencesRepository(private val context: Context) {
             smsLastScanSummary = prefs[Keys.SMS_LAST_SCAN_SUMMARY].orEmpty(),
             smsPermissionPromptShown = prefs[Keys.SMS_PERMISSION_PROMPT_SHOWN] ?: false,
             smsEditRulesJson = prefs[Keys.SMS_EDIT_RULES_JSON].orEmpty(),
-            smsNotificationCaptureEnabled = prefs[Keys.SMS_NOTIFICATION_CAPTURE_ENABLED] ?: false
+            smsNotificationCaptureEnabled = prefs[Keys.SMS_NOTIFICATION_CAPTURE_ENABLED] ?: false,
+            offlineOnlyMode = prefs[Keys.OFFLINE_ONLY_MODE] ?: false,
+            voiceLanguageTag = prefs[Keys.VOICE_LANGUAGE_TAG].orEmpty().ifBlank { "en-IN" },
+            dismissedNudgesJson = prefs[Keys.DISMISSED_NUDGES_JSON].orEmpty(),
+            lastSalaryPromptEpochDay = prefs[Keys.LAST_SALARY_PROMPT_EPOCH_DAY] ?: 0L,
+            lastWeeklyResetEpochDay = prefs[Keys.LAST_WEEKLY_RESET_EPOCH_DAY] ?: 0L,
+            monthlyIncomeHintPaise = prefs[Keys.MONTHLY_INCOME_HINT_PAISE] ?: 0L,
+            notificationAllowlistPackages = prefs[Keys.NOTIFICATION_ALLOWLIST_PACKAGES].orEmpty()
         )
     }
 
@@ -385,5 +406,34 @@ class PreferencesRepository(private val context: Context) {
 
     suspend fun setSmsNotificationCaptureEnabled(enabled: Boolean) {
         context.xTrackDataStore.edit { it[Keys.SMS_NOTIFICATION_CAPTURE_ENABLED] = enabled }
+    }
+
+    suspend fun setOfflineOnlyMode(enabled: Boolean) {
+        context.xTrackDataStore.edit { it[Keys.OFFLINE_ONLY_MODE] = enabled }
+    }
+
+    suspend fun setVoiceLanguageTag(tag: String) {
+        val normalized = if (tag == "hi-IN") "hi-IN" else "en-IN"
+        context.xTrackDataStore.edit { it[Keys.VOICE_LANGUAGE_TAG] = normalized }
+    }
+
+    suspend fun setDismissedNudgesJson(json: String) {
+        context.xTrackDataStore.edit { it[Keys.DISMISSED_NUDGES_JSON] = json }
+    }
+
+    suspend fun setLastSalaryPromptEpochDay(epochDay: Long) {
+        context.xTrackDataStore.edit { it[Keys.LAST_SALARY_PROMPT_EPOCH_DAY] = epochDay }
+    }
+
+    suspend fun setLastWeeklyResetEpochDay(epochDay: Long) {
+        context.xTrackDataStore.edit { it[Keys.LAST_WEEKLY_RESET_EPOCH_DAY] = epochDay }
+    }
+
+    suspend fun setMonthlyIncomeHintPaise(paise: Long) {
+        context.xTrackDataStore.edit { it[Keys.MONTHLY_INCOME_HINT_PAISE] = paise.coerceAtLeast(0L) }
+    }
+
+    suspend fun setNotificationAllowlistPackages(csv: String) {
+        context.xTrackDataStore.edit { it[Keys.NOTIFICATION_ALLOWLIST_PACKAGES] = csv }
     }
 }

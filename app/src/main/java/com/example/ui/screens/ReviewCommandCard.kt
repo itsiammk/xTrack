@@ -24,7 +24,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -38,7 +38,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.ai.CommandType
 import com.example.ai.ProposedCommand
+import com.example.data.local.BuyItemEntity
+import com.example.data.local.LedgerEntryEntity
+import com.example.data.local.PersonEntity
 import com.example.data.local.TransactionEntity
+import com.example.domain.AutoOffsetCandidate
 import com.example.ui.components.XBadge
 import com.example.ui.components.XBadgeVariant
 import com.example.ui.components.XCard
@@ -52,6 +56,10 @@ internal fun ReviewCommandCard(
     focusedField: String?,
     focusRequester: FocusRequester,
     latestTransaction: TransactionEntity?,
+    people: List<PersonEntity> = emptyList(),
+    personBalances: Map<Long, Long> = emptyMap(),
+    buyItems: List<BuyItemEntity> = emptyList(),
+    ledgerEntries: List<LedgerEntryEntity> = emptyList(),
     onRemove: () -> Unit,
     onChangeTypeClick: () -> Unit,
     onApplyAlternativeType: (String) -> Unit,
@@ -73,10 +81,15 @@ internal fun ReviewCommandCard(
     onPickRewardOffer: () -> Unit,
     onPickRewardExpiry: () -> Unit,
     onAcceptNewCategory: () -> Unit,
-    onUseOtherCategory: () -> Unit
+    onUseOtherCategory: () -> Unit,
+    onSelectDisambiguatedPerson: (PersonEntity) -> Unit = {},
+    onToggleSplitPerson: (String) -> Unit = {},
+    onToggleLinkedBuyId: (Long?) -> Unit = {},
+    onVoucherSavedChange: (Long) -> Unit = {},
+    onConvertIncomeToRepayment: (AutoOffsetCandidate) -> Unit = {}
 ) {
     val colors = XTheme.colors
-    var itemsExpanded by remember { mutableStateOf(false) }
+    var itemsExpanded by rememberSaveable(cmd.localId) { mutableStateOf(false) }
     val typeLabel = CommandType.displayLabel(cmd.type)
 
     XCard(contentPadding = 12.dp) {
@@ -231,6 +244,10 @@ internal fun ReviewCommandCard(
                 focusRequester = focusRequester,
                 itemsExpanded = itemsExpanded,
                 onToggleItemsExpanded = { itemsExpanded = !itemsExpanded },
+                people = people,
+                personBalances = personBalances,
+                buyItems = buyItems,
+                ledgerEntries = ledgerEntries,
                 onAmountChange = onAmountChange,
                 onPayeeChange = onPayeeChange,
                 onNoteChange = onNoteChange,
@@ -239,7 +256,12 @@ internal fun ReviewCommandCard(
                 onPickPerson = onPickPerson,
                 onPickDate = onPickDate,
                 onAcceptNewCategory = onAcceptNewCategory,
-                onUseOtherCategory = onUseOtherCategory
+                onUseOtherCategory = onUseOtherCategory,
+                onSelectDisambiguatedPerson = onSelectDisambiguatedPerson,
+                onToggleSplitPerson = onToggleSplitPerson,
+                onToggleLinkedBuyId = onToggleLinkedBuyId,
+                onVoucherSavedChange = onVoucherSavedChange,
+                onConvertIncomeToRepayment = onConvertIncomeToRepayment
             )
         }
     }

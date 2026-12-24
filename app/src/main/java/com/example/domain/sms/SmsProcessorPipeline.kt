@@ -171,7 +171,8 @@ class SmsProcessorPipeline(
         var geminiConfidenceOverride: Int? = null
         var learnedTemplateCandidate: com.example.data.local.ParseTemplateEntity? = null
 
-        val onlineOk = connectivity?.checkOnlineNow() != false
+        val isOfflineMode = runCatching { prefs.getCurrent().offlineOnlyMode }.getOrDefault(false)
+        val onlineOk = !isOfflineMode && connectivity?.checkOnlineNow() != false
         val ai = smsAiParser
         if (parsed == null && allowGeminiFallback && ai != null && onlineOk) {
             val aiResult = runCatching {
@@ -307,7 +308,7 @@ class SmsProcessorPipeline(
 
         val trackedRules = SmsTrackedSenderCodec.decode(currentPrefs.smsTrackedSendersJson)
         if (!bypassFilter) {
-            val filterDecision = SmsMessageFilter.evaluate(cleanSender, cleanBody, trackedRules)
+            val filterDecision = SmsMessageFilter.evaluate(cleanSender, cleanBody, trackedRules, receivedAtMillis)
             if (filterDecision is SmsFilterDecision.Ignore) {
                 db.smsRawDao().updateStatusWithReason(smsId, SmsProcessStatus.IGNORED, filterDecision.reason)
                 if (++ignoredInsertCounter % 25 == 0) {
@@ -915,7 +916,7 @@ class SmsProcessorPipeline(
                 db.smsRawDao().updateStatusWithReason(sId, SmsProcessStatus.REFUND_NETTED, "Netted tx #${origTx.id}")
             }
         }
-        origTx.categoryId?.let { inboxPipeline.evaluateBudgets(setOf(it)) }
+        origTx.categoryId?.let { inboxPipeline.evaluateBudgets(setOf(it), setOf(origTx.dateEpochDay)) }
         refreshDailySummaryNotification()
         return true
     }
@@ -1228,6 +1229,7 @@ class SmsProcessorPipeline(
             TransactionSource.MANUAL
         }
 
+        val txDateEpoch = first.dateEpochDay ?: DateUtils.todayEpochDay()
         val savedTxId = db.withTransaction {
             val tx = TransactionEntity(
                 type = txType,
@@ -1237,7 +1239,7 @@ class SmsProcessorPipeline(
                 categoryId = matchedCat?.id,
                 payee = first.payee,
                 note = first.note,
-                dateEpochDay = first.dateEpochDay ?: DateUtils.todayEpochDay(),
+                dateEpochDay = txDateEpoch,
                 sourceInboxId = item.id,
                 source = savedSource,
                 smsId = item.smsId,
@@ -1261,7 +1263,7 @@ class SmsProcessorPipeline(
             merchantMemory.rememberCategory(first.payee, matchedCat.name, txType)
         }
         if (txType == TransactionType.EXPENSE && matchedCat != null) {
-            inboxPipeline.evaluateBudgets(setOf(matchedCat.id))
+            inboxPipeline.evaluateBudgets(setOf(matchedCat.id), setOf(txDateEpoch))
         }
         refreshDailySummaryNotification()
         return savedTxId

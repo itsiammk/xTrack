@@ -25,6 +25,7 @@ import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.CalendarToday
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -38,6 +39,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -201,6 +203,14 @@ fun AddSheet(
     var buyDueType by rememberSaveable(request) {
         mutableStateOf(request.editBuyItem?.dueType ?: request.prefill?.dueType ?: BuyDueType.NONE)
     }
+    var buyEstimatedPriceText by rememberSaveable(request) {
+        mutableStateOf(
+            request.editBuyItem?.estimatedPricePaise?.let { MoneyUtils.formatRupeesPlain(it) }.orEmpty()
+        )
+    }
+    var buyCoolingOff by rememberSaveable(request) {
+        mutableStateOf((request.editBuyItem?.impulseWaitUntilMillis ?: 0L) > System.currentTimeMillis())
+    }
     var todoHasDue by rememberSaveable(request) {
         mutableStateOf(request.editTodo?.dueEpochDay != null)
     }
@@ -224,7 +234,22 @@ fun AddSheet(
     var reminderNote by rememberSaveable(request) {
         mutableStateOf(request.editReminder?.note.orEmpty())
     }
-    var lineItems by remember(request) {
+    var lineItems by rememberSaveable(
+        request,
+        stateSaver = listSaver(
+            save = { list -> list.flatMap { listOf(it.id.toString(), it.name, it.amountText) } },
+            restore = { flat ->
+                flat.chunked(3).mapNotNull { chunk ->
+                    if (chunk.size < 3) null
+                    else EditableLineItem(
+                        id = chunk[0].toLongOrNull() ?: System.nanoTime(),
+                        name = chunk[1],
+                        amountText = chunk[2]
+                    )
+                }
+            }
+        )
+    ) {
         mutableStateOf(
             request.editTransactionItems.map {
                 EditableLineItem(name = it.name, amountText = MoneyUtils.formatRupeesPlain(it.amountPaise))
@@ -232,17 +257,17 @@ fun AddSheet(
         )
     }
 
-    var amountError by remember { mutableStateOf<String?>(null) }
-    var titleError by remember { mutableStateOf<String?>(null) }
-    var accountError by remember { mutableStateOf<String?>(null) }
-    var personError by remember { mutableStateOf<String?>(null) }
+    var amountError by rememberSaveable { mutableStateOf<String?>(null) }
+    var titleError by rememberSaveable { mutableStateOf<String?>(null) }
+    var accountError by rememberSaveable { mutableStateOf<String?>(null) }
+    var personError by rememberSaveable { mutableStateOf<String?>(null) }
 
-    var showAccountPicker by remember { mutableStateOf(false) }
-    var showToAccountPicker by remember { mutableStateOf(false) }
-    var showCategoryPicker by remember { mutableStateOf(false) }
-    var showPersonPicker by remember { mutableStateOf(false) }
-    var showDatePicker by remember { mutableStateOf(false) }
-    var showTimePicker by remember { mutableStateOf(false) }
+    var showAccountPicker by rememberSaveable { mutableStateOf(false) }
+    var showToAccountPicker by rememberSaveable { mutableStateOf(false) }
+    var showCategoryPicker by rememberSaveable { mutableStateOf(false) }
+    var showPersonPicker by rememberSaveable { mutableStateOf(false) }
+    var showDatePicker by rememberSaveable { mutableStateOf(false) }
+    var showTimePicker by rememberSaveable { mutableStateOf(false) }
 
     val desiredCategoryKind = if (selectedTab == 1) CategoryKind.INCOME else CategoryKind.EXPENSE
     val currentCategory = state.categories.firstOrNull { it.id == categoryId && it.kind == desiredCategoryKind }
@@ -250,6 +275,10 @@ fun AddSheet(
     val currentAccount = state.activeAccounts.firstOrNull { it.id == accountId } ?: state.activeAccounts.firstOrNull()
     val currentToAccount = state.activeAccounts.firstOrNull { it.id == toAccountId }
     val currentPerson = state.people.firstOrNull { it.id == personId }
+    val isSameTransferAccount = selectedTab == 2 &&
+        currentAccount != null &&
+        currentToAccount != null &&
+        currentAccount.id == currentToAccount.id
 
     fun handleSave() {
         amountError = null; titleError = null; accountError = null; personError = null
@@ -346,6 +375,13 @@ fun AddSheet(
 
             4 -> {
                 if (noteOrTitle.isBlank()) { titleError = "Enter what to buy"; return }
+                val estPaise = MoneyUtils.parseHinglishAmountToPaise(buyEstimatedPriceText)?.takeIf { it > 0L }
+                val waitUntil = if (buyCoolingOff) {
+                    request.editBuyItem?.impulseWaitUntilMillis?.takeIf { it > System.currentTimeMillis() }
+                        ?: (System.currentTimeMillis() + 72L * 3600_000L)
+                } else {
+                    null
+                }
                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                 onSaveBuy(
                     BuyItemEntity(
@@ -355,7 +391,10 @@ fun AddSheet(
                         dueEpochDay = if (buyDueType == BuyDueType.DATE) dateEpochDay else null,
                         done = request.editBuyItem?.done ?: false,
                         createdAt = request.editBuyItem?.createdAt ?: System.currentTimeMillis(),
-                        sourceInboxId = request.sourceInboxId
+                        sourceInboxId = request.sourceInboxId,
+                        estimatedPricePaise = estPaise,
+                        impulseWaitUntilMillis = waitUntil,
+                        linkedOfferId = request.editBuyItem?.linkedOfferId
                     ),
                     request.sourceInboxId
                 )
@@ -440,7 +479,7 @@ fun AddSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = 420.dp)
+                .weight(1f, fill = false)
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
@@ -613,8 +652,16 @@ fun AddSheet(
                             label = "To account",
                             valueText = currentToAccount?.name.orEmpty(),
                             placeholder = "To",
+                            errorText = if (isSameTransferAccount) "Must differ from source" else null,
                             onClick = { showToAccountPicker = true },
                             modifier = Modifier.weight(1f)
+                        )
+                    }
+                    if (isSameTransferAccount) {
+                        Text(
+                            text = "Choose two different accounts for a transfer.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.destructive
                         )
                     }
                     XSelectTrigger(
@@ -713,6 +760,34 @@ fun AddSheet(
                             onClick = { showDatePicker = true }
                         )
                     }
+                    val parsedBuyPrice = remember(buyEstimatedPriceText) {
+                        MoneyUtils.parseHinglishAmountToPaise(buyEstimatedPriceText)?.takeIf { it > 0L }
+                    }
+                    XInput(
+                        value = buyEstimatedPriceText,
+                        onValueChange = { buyEstimatedPriceText = it },
+                        label = "Estimated price (₹, optional)",
+                        placeholder = "e.g. 2500 or 12k",
+                        helperText = parsedBuyPrice?.let { "= ${MoneyUtils.formatInr(it)} · matches card perks & cooling-off" },
+                        leadingContent = { Text("₹", style = MaterialTheme.typography.titleMedium, color = colors.mutedForeground) },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text, imeAction = ImeAction.Done),
+                        modifier = Modifier.testTag("add_buy_price_input")
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                            Text("Wait 72h Cooling-Off", style = MaterialTheme.typography.bodyMedium, color = colors.foreground)
+                            Text("Hold impulse buys for 3 days before committing", style = MaterialTheme.typography.bodySmall, color = colors.mutedForeground)
+                        }
+                        XSwitch(
+                            checked = buyCoolingOff,
+                            onCheckedChange = { buyCoolingOff = it },
+                            modifier = Modifier.testTag("add_buy_cooling_off_switch")
+                        )
+                    }
                 }
 
                 5 -> {
@@ -783,6 +858,42 @@ fun AddSheet(
                             modifier = Modifier.weight(0.95f)
                         )
                     }
+                    val normalizedRemTime = DateUtils.normalizeTimeTo24h(reminderTime) ?: state.prefs.defaultReminderTime
+                    val isPastReminder = remember(dateEpochDay, normalizedRemTime) {
+                        DateUtils.toLocalTriggerMillis(dateEpochDay, normalizedRemTime) < System.currentTimeMillis()
+                    }
+                    if (isPastReminder && request.editReminder?.done != true) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(colors.warningMuted)
+                                .border(1.dp, colors.warning.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+                                .padding(horizontal = 10.dp, vertical = 8.dp)
+                                .testTag("add_reminder_past_warning"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.WarningAmber,
+                                contentDescription = null,
+                                tint = colors.warning,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = "Selected time is in the past.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.foreground,
+                                modifier = Modifier.weight(1f)
+                            )
+                            XButton(
+                                onClick = { dateEpochDay = state.todayEpochDay + 1L },
+                                variant = XButtonVariant.Outline,
+                                size = XButtonSize.Sm,
+                                modifier = Modifier.testTag("add_reminder_shift_tomorrow")
+                            ) { Text("Tomorrow") }
+                        }
+                    }
                     Text("Recurrence", style = MaterialTheme.typography.labelMedium, color = colors.foreground)
                     val repeats = listOf(
                         ReminderRepeat.NONE to "Once",
@@ -851,6 +962,7 @@ fun AddSheet(
             ) { Text("Cancel") }
             XButton(
                 onClick = { handleSave() },
+                enabled = !isSameTransferAccount,
                 modifier = Modifier.weight(1.4f).testTag("add_save_button")
             ) { Text("Save") }
         }

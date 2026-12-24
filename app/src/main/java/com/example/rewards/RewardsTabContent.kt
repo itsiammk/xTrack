@@ -41,6 +41,7 @@ import com.example.domain.util.MoneyUtils
 import com.example.ui.components.XCard
 import com.example.ui.components.XChip
 import com.example.ui.components.XEmptyState
+import com.example.ui.components.privacyMaskedMoney
 import com.example.ui.theme.XTheme
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
@@ -239,6 +240,7 @@ fun LazyListScope.rewardsTabItems(
         } else {
             items(visibleUnusedCodes, key = { "reward_unused_${it.redemption.id}" }) { codeUi ->
                 UnusedCodeCard(
+                    modifier = Modifier.animateItem(),
                     item = codeUi,
                     onDecryptCode = onDecryptCode,
                     onToggleCodeUsed = onToggleCodeUsed,
@@ -367,6 +369,7 @@ fun LazyListScope.rewardsTabItems(
                                 } else {
                                     items(cardUi.offers, key = { "reward_offer_${it.offer.id}" }) { offerUi ->
                                         RewardOfferRow(
+                                            modifier = Modifier.animateItem(),
                                             offerUi = offerUi,
                                             onCheckboxClick = {
                                                 if (offerUi.status == RewardOfferStatus.REDEEMED) {
@@ -420,6 +423,7 @@ fun LazyListScope.rewardsTabItems(
         if (historyExpanded) {
             items(state.completedHistory, key = { "reward_hist_${it.redemption.id}" }) { item ->
                 RewardHistoryRow(
+                    modifier = Modifier.animateItem(),
                     item = item,
                     onClick = {
                         state.allOffersUi.firstOrNull { it.offer.id == item.offer.id }?.let(onOpenOfferDetail)
@@ -545,7 +549,7 @@ private fun RewardsSummaryCard(
         if (state.hasAnyValueEntered) {
             Spacer(Modifier.height(10.dp))
             Text(
-                text = "Redeemed this year ₹${MoneyUtils.groupIndian(state.redeemedThisYearInr)} · Missed ₹${MoneyUtils.groupIndian(state.missedThisYearInr)}",
+                text = "Redeemed this year ${privacyMaskedMoney("₹${MoneyUtils.groupIndian(state.redeemedThisYearInr)}")} · Missed ${privacyMaskedMoney("₹${MoneyUtils.groupIndian(state.missedThisYearInr)}")}",
                 style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
                 color = colors.mutedForeground
             )

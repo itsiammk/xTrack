@@ -33,12 +33,15 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.example.data.local.AccountEntity
 import com.example.data.local.AccountType
@@ -73,7 +76,13 @@ internal fun SettingsSheetsHost(
     confirmReplaceAll: Boolean,
     onConfirmReplaceAllChange: (Boolean) -> Unit,
     onDismissPendingImport: () -> Unit,
-    onImportJson: (String, Boolean) -> Unit,
+    onImportJson: (String, Boolean, String?) -> Unit,
+    showExportPassphraseSheet: Boolean = false,
+    onDismissExportPassphraseSheet: () -> Unit = {},
+    onConfirmPassphraseExport: (String) -> Unit = {},
+    showMonthlyIncomeSheet: Boolean = false,
+    onDismissMonthlyIncomeSheet: () -> Unit = {},
+    onSaveMonthlyIncomeHintPaise: (Long) -> Unit = {},
     showAccountsSheet: Boolean,
     onDismissAccountsSheet: () -> Unit,
     onSaveAccount: (AccountEntity) -> Unit,
@@ -100,9 +109,13 @@ internal fun SettingsSheetsHost(
     onSetReminderTime: (String) -> Unit
 ) {
     val colors = XTheme.colors
+    var importPassphrase by rememberSaveable(pendingImportJson.hashCode()) { mutableStateOf("") }
+    var showImportPass by rememberSaveable { mutableStateOf(false) }
 
     pendingImportJson?.let { raw ->
         val preview = pendingImportPreview
+        val needsPassphrase = preview?.hasEncryptedRewardCodes == true
+        val canSubmitImport = !needsPassphrase || importPassphrase.isNotEmpty()
         val summaryParts = remember(preview) {
             if (preview == null) emptyList()
             else buildList {
@@ -130,7 +143,8 @@ internal fun SettingsSheetsHost(
         XSheet(
             onDismiss = onDismissPendingImport,
             title = "Import JSON backup",
-            subtitle = exportedSubtitle
+            subtitle = exportedSubtitle,
+            scrollable = true
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (summaryParts.isNotEmpty()) {
@@ -155,17 +169,44 @@ internal fun SettingsSheetsHost(
                         )
                     }
                 }
+                if (needsPassphrase) {
+                    XInput(
+                        value = importPassphrase,
+                        onValueChange = { importPassphrase = it },
+                        label = "Reward codes passphrase",
+                        placeholder = "Enter backup passphrase",
+                        helperText = "Required to decrypt ${preview?.rewardCodesCount ?: 0} reward voucher codes",
+                        visualTransformation = if (showImportPass) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingContent = {
+                            IconButton(
+                                onClick = { showImportPass = !showImportPass },
+                                modifier = Modifier.size(48.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (showImportPass) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                                    contentDescription = if (showImportPass) "Hide passphrase" else "Show passphrase",
+                                    tint = colors.mutedForeground,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        },
+                        modifier = Modifier.testTag("import_backup_passphrase_input")
+                    )
+                }
                 XButton(
                     onClick = { onConfirmReplaceAllChange(true) },
+                    enabled = canSubmitImport,
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("import_replace_all_button")
                 ) { Text("Restore exact backup (Replace all)") }
                 XButton(
                     onClick = {
-                        onImportJson(raw, false)
+                        val pass = importPassphrase.takeIf { it.isNotEmpty() }
+                        onImportJson(raw, false, pass)
                         onDismissPendingImport()
                     },
+                    enabled = canSubmitImport,
                     variant = XButtonVariant.Outline,
                     modifier = Modifier
                         .fillMaxWidth()
@@ -177,6 +218,7 @@ internal fun SettingsSheetsHost(
 
     if (confirmReplaceAll && pendingImportJson != null) {
         val raw = pendingImportJson
+        val pass = importPassphrase.takeIf { it.isNotEmpty() }
         XDialog(
             title = "Restore exact backup?",
             description = "Every local transaction, ledger entry, person, account, reminder, reward, and plan item will be replaced so the app matches this backup exactly.",
@@ -185,20 +227,113 @@ internal fun SettingsSheetsHost(
             onConfirm = {
                 onConfirmReplaceAllChange(false)
                 onDismissPendingImport()
-                onImportJson(raw, true)
+                onImportJson(raw, true, pass)
             },
             onDismiss = { onConfirmReplaceAllChange(false) }
         )
     }
 
+    if (showExportPassphraseSheet) {
+        var pass by rememberSaveable { mutableStateOf("") }
+        var confirmPass by rememberSaveable { mutableStateOf("") }
+        var showPass by rememberSaveable { mutableStateOf(false) }
+        val mismatch = confirmPass.isNotEmpty() && pass != confirmPass
+        val tooShort = pass.isNotEmpty() && pass.length < 4
+        XSheet(
+            onDismiss = onDismissExportPassphraseSheet,
+            title = "Encrypt reward codes",
+            subtitle = "Set a passphrase to AES-256-GCM encrypt reward voucher codes inside your JSON backup.",
+            scrollable = true
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                XInput(
+                    value = pass,
+                    onValueChange = { pass = it },
+                    label = "Backup passphrase",
+                    placeholder = "At least 4 characters",
+                    errorText = if (tooShort) "Use at least 4 characters" else null,
+                    visualTransformation = if (showPass) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingContent = {
+                        IconButton(
+                            onClick = { showPass = !showPass },
+                            modifier = Modifier.size(48.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (showPass) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                                contentDescription = if (showPass) "Hide passphrase" else "Show passphrase",
+                                tint = colors.mutedForeground,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    },
+                    modifier = Modifier.testTag("export_passphrase_input")
+                )
+                XInput(
+                    value = confirmPass,
+                    onValueChange = { confirmPass = it },
+                    label = "Confirm passphrase",
+                    placeholder = "Re-enter passphrase",
+                    errorText = if (mismatch) "Passphrases do not match" else null,
+                    visualTransformation = if (showPass) VisualTransformation.None else PasswordVisualTransformation(),
+                    modifier = Modifier.testTag("export_passphrase_confirm_input")
+                )
+                XButton(
+                    onClick = { onConfirmPassphraseExport(pass) },
+                    enabled = pass.length >= 4 && pass == confirmPass,
+                    modifier = Modifier.fillMaxWidth().testTag("export_passphrase_submit")
+                ) { Text("Encrypt & share JSON") }
+            }
+        }
+    }
+
+    if (showMonthlyIncomeSheet) {
+        var incomeDraft by rememberSaveable(state.prefs.monthlyIncomeHintPaise) {
+            mutableStateOf(
+                state.prefs.monthlyIncomeHintPaise.takeIf { it > 0L }?.let { MoneyUtils.formatRupeesPlain(it) }.orEmpty()
+            )
+        }
+        val parsed = MoneyUtils.parseHinglishAmountToPaise(incomeDraft)
+        XSheet(
+            onDismiss = onDismissMonthlyIncomeSheet,
+            title = "Monthly income hint",
+            subtitle = "Used offline to estimate work-hours for Cooling-Off purchase pauses.",
+            scrollable = true
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                XInput(
+                    value = incomeDraft,
+                    onValueChange = { incomeDraft = it },
+                    label = "Monthly take-home (₹)",
+                    placeholder = "e.g. 85000 or 1.2 lakh",
+                    helperText = parsed?.let { "= ${MoneyUtils.formatInr(it)} / month" },
+                    modifier = Modifier.testTag("settings_monthly_income_input")
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    if (state.prefs.monthlyIncomeHintPaise > 0L) {
+                        XButton(
+                            onClick = { onSaveMonthlyIncomeHintPaise(0L) },
+                            variant = XButtonVariant.Outline,
+                            modifier = Modifier.weight(1f)
+                        ) { Text("Clear") }
+                    }
+                    XButton(
+                        onClick = { onSaveMonthlyIncomeHintPaise(parsed ?: 0L) },
+                        enabled = incomeDraft.isBlank() || (parsed != null && parsed > 0L),
+                        modifier = Modifier.weight(1.4f).testTag("settings_monthly_income_save")
+                    ) { Text("Save") }
+                }
+            }
+        }
+    }
+
     if (showAccountsSheet) {
-        var accSheetTab by remember { mutableIntStateOf(if (state.accounts.isEmpty()) 1 else 0) }
-        var newAccName by remember { mutableStateOf("") }
-        var newAccType by remember { mutableIntStateOf(0) }
-        var newAccLast4 by remember { mutableStateOf("") }
-        var newCcLimit by remember { mutableStateOf("") }
-        var newCcStmt by remember { mutableStateOf("") }
-        var newCcDue by remember { mutableStateOf("") }
+        var accSheetTab by rememberSaveable { mutableIntStateOf(if (state.accounts.isEmpty()) 1 else 0) }
+        var newAccName by rememberSaveable { mutableStateOf("") }
+        var newAccType by rememberSaveable { mutableIntStateOf(0) }
+        var newAccLast4 by rememberSaveable { mutableStateOf("") }
+        var newCcLimit by rememberSaveable { mutableStateOf("") }
+        var newCcStmt by rememberSaveable { mutableStateOf("") }
+        var newCcDue by rememberSaveable { mutableStateOf("") }
         val isNewCard = AccountType.all[newAccType] == AccountType.CREDIT_CARD
         XSheet(
             onDismiss = onDismissAccountsSheet,
@@ -322,8 +457,8 @@ internal fun SettingsSheetsHost(
     }
 
     if (showCategoriesSheet) {
-        var newCatName by remember { mutableStateOf("") }
-        var newCatKindIdx by remember { mutableIntStateOf(0) }
+        var newCatName by rememberSaveable { mutableStateOf("") }
+        var newCatKindIdx by rememberSaveable { mutableIntStateOf(0) }
         XSheet(onDismiss = onDismissCategoriesSheet, title = "Manage categories") {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 XInput(value = newCatName, onValueChange = { newCatName = it }, label = "Add category", placeholder = "e.g. Construction, Pets")
@@ -402,8 +537,8 @@ internal fun SettingsSheetsHost(
     if (showApiKeySheet) {
         val hasSavedKey = state.prefs.hasCustomGeminiApiKey
         val savedMask = state.prefs.customGeminiApiKeyMask
-        var keyDraft by remember(showApiKeySheet) { mutableStateOf("") }
-        var showKeyPlain by remember { mutableStateOf(false) }
+        var keyDraft by rememberSaveable(showApiKeySheet) { mutableStateOf("") }
+        var showKeyPlain by rememberSaveable { mutableStateOf(false) }
 
         XSheet(
             onDismiss = {
@@ -564,7 +699,7 @@ internal fun SettingsSheetsHost(
     }
 
     if (showAiModelSheet) {
-        var customDraft by remember(showAiModelSheet, state.prefs.customAiModelId) {
+        var customDraft by rememberSaveable(showAiModelSheet, state.prefs.customAiModelId) {
             mutableStateOf(state.prefs.customAiModelId)
         }
         XSheet(
@@ -668,11 +803,11 @@ fun ExportExcelSheet(
     onExport: (Long?, Long?) -> Unit,
     onDismiss: () -> Unit
 ) {
-    var presetIdx by remember { mutableIntStateOf(0) } // 0=This month, 1=Last month, 2=This year, 3=All, 4=Custom
-    var customStart by remember(todayEpochDay) { mutableLongStateOf(DateUtils.startOfMonth(todayEpochDay)) }
-    var customEnd by remember(todayEpochDay) { mutableLongStateOf(todayEpochDay) }
-    var pickStart by remember { mutableStateOf(false) }
-    var pickEnd by remember { mutableStateOf(false) }
+    var presetIdx by rememberSaveable { mutableIntStateOf(0) } // 0=This month, 1=Last month, 2=This year, 3=All, 4=Custom
+    var customStart by rememberSaveable(todayEpochDay) { mutableLongStateOf(DateUtils.startOfMonth(todayEpochDay)) }
+    var customEnd by rememberSaveable(todayEpochDay) { mutableLongStateOf(todayEpochDay) }
+    var pickStart by rememberSaveable { mutableStateOf(false) }
+    var pickEnd by rememberSaveable { mutableStateOf(false) }
 
     val presets = listOf("This month", "Last month", "This year", "All time", "Custom")
 

@@ -79,7 +79,18 @@ class AiKeyVault(context: Context) {
             System.arraycopy(encrypted, 0, combined, 1 + iv.size, encrypted.size)
 
             vaultFile.parentFile?.let { if (!it.exists()) it.mkdirs() }
-            vaultFile.writeText(Base64.encodeToString(combined, Base64.NO_WRAP), StandardCharsets.UTF_8)
+            val encoded = Base64.encodeToString(combined, Base64.NO_WRAP)
+            val tmpFile = File(vaultFile.parentFile, "${vaultFile.name}.tmp")
+            java.io.FileOutputStream(tmpFile).use { fos ->
+                fos.write(encoded.toByteArray(StandardCharsets.UTF_8))
+                fos.flush()
+                runCatching { fos.fd.sync() }
+            }
+            if (vaultFile.exists()) vaultFile.delete()
+            if (!tmpFile.renameTo(vaultFile)) {
+                vaultFile.writeText(encoded, StandardCharsets.UTF_8)
+                tmpFile.delete()
+            }
             combined.fill(0)
             cachedHasKey = true
             cachedPlainKey = clean

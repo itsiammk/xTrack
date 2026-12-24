@@ -17,9 +17,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
+import androidx.compose.material.icons.outlined.Autorenew
 import androidx.compose.material.icons.outlined.ChevronLeft
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.TrendingUp
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -51,13 +55,17 @@ import com.example.domain.util.MoneyUtils
 import com.example.ui.AddSheetRequest
 import com.example.ui.XTrackUiState
 import com.example.ui.components.AmountDirection
+import com.example.ui.components.AnimatedRupeeText
 import com.example.ui.components.CategoryDonutChart
+import com.example.ui.components.privacyMaskedMoney
 import com.example.ui.components.CategorySlice
 import com.example.ui.components.DailyBarsChart
 import com.example.ui.components.DayBarPoint
 import com.example.ui.components.MonthlyCashflowPoint
 import com.example.ui.components.SixMonthCashflowChart
 import com.example.ui.components.TrendSparkline
+import com.example.ui.components.XBadge
+import com.example.ui.components.XBadgeVariant
 import com.example.ui.components.XButton
 import com.example.ui.components.XButtonSize
 import com.example.ui.components.XButtonVariant
@@ -76,6 +84,8 @@ enum class MoneyRange(val label: String) {
 fun MoneyScreen(
     state: XTrackUiState,
     onOpenExport: () -> Unit,
+    onOpenSettings: () -> Unit = {},
+    onOpenSubscriptionRadar: () -> Unit = {},
     onRefreshMonthlyBrief: () -> Unit = {},
     onOpenAdd: (AddSheetRequest) -> Unit,
     onDeleteTransaction: (Long) -> Unit,
@@ -221,6 +231,13 @@ fun MoneyScreen(
     }
     val spentTotal = periodSummary.spentPaise
     val receivedTotal = periodSummary.receivedPaise
+    val refundedTotal = remember(periodTx) {
+        periodTx.filter { it.type == TransactionType.EXPENSE }.sumOf { it.refundedPaise }
+    }
+    val voucherSavedTotal = remember(periodTx) {
+        periodTx.filter { it.type == TransactionType.EXPENSE }.sumOf { it.voucherSavedPaise }
+    }
+    val effectiveSpentTotal = (spentTotal - refundedTotal - voucherSavedTotal).coerceAtLeast(0L)
     val lentTotal = remember(periodLedger) { periodLedger.filter { it.kind == LedgerKind.LEND }.sumOf { it.amountPaise } }
     val borrowedTotal = remember(periodLedger) { periodLedger.filter { it.kind == LedgerKind.BORROW }.sumOf { it.amountPaise } }
     val netTotal = receivedTotal - spentTotal
@@ -331,14 +348,29 @@ fun MoneyScreen(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text("Money", style = MaterialTheme.typography.titleLarge, color = colors.foreground)
-                    XButton(
-                        onClick = onOpenExport,
-                        variant = XButtonVariant.Outline,
-                        size = XButtonSize.Sm,
-                        modifier = Modifier.testTag("money_export_button")
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Text("Export")
+                        XButton(
+                            onClick = onOpenExport,
+                            variant = XButtonVariant.Outline,
+                            size = XButtonSize.Sm,
+                            modifier = Modifier.testTag("money_export_button")
+                        ) {
+                            Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Text("Export")
+                        }
+                        IconButton(
+                            onClick = onOpenSettings,
+                            modifier = Modifier.size(48.dp).testTag("money_settings_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Settings,
+                                contentDescription = "Open Settings",
+                                tint = colors.foreground
+                            )
+                        }
                     }
                 }
             }
@@ -431,9 +463,10 @@ fun MoneyScreen(
                                 ) {
                                     Column {
                                         Text("Net (Received − Spent)", style = MaterialTheme.typography.bodySmall, color = colors.mutedForeground)
-                                        Text(
-                                            text = MoneyUtils.formatInr(netTotal, showPlus = netTotal > 0L),
-                                            style = MaterialTheme.typography.titleMedium.merge(TabularNumberStyle),
+                                        AnimatedRupeeText(
+                                            amountPaise = netTotal,
+                                            showPlus = netTotal > 0L,
+                                            style = MaterialTheme.typography.titleMedium,
                                             color = when {
                                                 netTotal > 0L -> colors.success
                                                 netTotal < 0L -> colors.destructive
@@ -505,9 +538,10 @@ fun MoneyScreen(
                             ) {
                                     Column {
                                         Text("Net (Received − Spent)", style = MaterialTheme.typography.bodySmall, color = colors.mutedForeground)
-                                        Text(
-                                            text = MoneyUtils.formatInr(netTotal, showPlus = netTotal > 0L),
-                                            style = MaterialTheme.typography.titleMedium.merge(TabularNumberStyle),
+                                        AnimatedRupeeText(
+                                            amountPaise = netTotal,
+                                            showPlus = netTotal > 0L,
+                                            style = MaterialTheme.typography.titleMedium,
                                             color = when {
                                                 netTotal > 0L -> colors.success
                                                 netTotal < 0L -> colors.destructive
@@ -534,6 +568,92 @@ fun MoneyScreen(
                         errorMessage = state.monthlyBriefError,
                         onRefresh = onRefreshMonthlyBrief
                     )
+                }
+            }
+
+            if (refundedTotal > 0L || voucherSavedTotal > 0L) {
+                item(key = "money_effective_cost") {
+                    XCard(contentPadding = 12.dp) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = "True Effective Spend",
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = colors.foreground
+                                )
+                                Text(
+                                    text = buildString {
+                                        append("After ")
+                                        val parts = mutableListOf<String>()
+                                        if (refundedTotal > 0L) parts.add("${privacyMaskedMoney(MoneyUtils.formatInr(refundedTotal))} refunds")
+                                        if (voucherSavedTotal > 0L) parts.add("${privacyMaskedMoney(MoneyUtils.formatInr(voucherSavedTotal))} perks")
+                                        append(parts.joinToString(" & "))
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.mutedForeground
+                                )
+                            }
+                            AnimatedRupeeText(
+                                amountPaise = effectiveSpentTotal,
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                color = colors.success
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (state.subscriptionRadar.isNotEmpty()) {
+                item(key = "money_subscription_radar") {
+                    val hikes = state.subscriptionRadar.count { it.isPriceHike }
+                    val topSub = state.subscriptionRadar.first()
+                    XCard(
+                        onClick = onOpenSubscriptionRadar,
+                        contentPadding = 12.dp,
+                        modifier = Modifier.testTag("money_subscription_radar_card")
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (hikes > 0) Icons.Outlined.TrendingUp else Icons.Outlined.Autorenew,
+                                contentDescription = null,
+                                tint = if (hikes > 0) colors.warning else colors.primary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = "Subscription Radar · ${state.subscriptionRadar.size} detected",
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = colors.foreground
+                                )
+                                Text(
+                                    text = if (hikes > 0) {
+                                        "$hikes price hike${if (hikes == 1) "" else "s"} spotted (e.g. ${topSub.displayName} +${topSub.deltaPercent}%)"
+                                    } else {
+                                        "Top: ${topSub.displayName} · ${privacyMaskedMoney(MoneyUtils.formatInr(topSub.latestAmountPaise))}/mo"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.mutedForeground
+                                )
+                            }
+                            if (hikes > 0) {
+                                XBadge(text = "$hikes hike${if (hikes == 1) "" else "s"}", variant = XBadgeVariant.Warning)
+                            }
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                                contentDescription = "Open Subscription Radar",
+                                tint = colors.mutedForeground,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
                 }
             }
 

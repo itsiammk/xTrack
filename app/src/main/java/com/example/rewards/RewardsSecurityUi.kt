@@ -6,6 +6,8 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.ContextWrapper
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.PersistableBundle
 import android.view.WindowManager
 import androidx.biometric.BiometricManager
@@ -17,7 +19,6 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
-import com.example.BuildConfig
 
 /**
  * Applies [WindowManager.LayoutParams.FLAG_SECURE] to both the hosting [Activity] window
@@ -30,11 +31,6 @@ fun SecureCodeScreenEffect() {
     val view = LocalView.current
 
     DisposableEffect(view) {
-        if (BuildConfig.DEBUG) {
-            // Avoid setting FLAG_SECURE in debug builds so streaming preview / virtual displays render normally.
-            return@DisposableEffect onDispose {}
-        }
-
         val activityWindow = context.findActivity()?.window
         val dialogWindow = (view.parent as? DialogWindowProvider)?.window
 
@@ -165,9 +161,13 @@ private fun authenticateSensitiveAction(
         .onFailure { onError("Authentication prompt unavailable.") }
 }
 
-/** Copies sensitive reward code text and marks the clipboard entry as sensitive on Android 13+. */
-fun copySensitiveCodeText(context: Context, text: String) {
-    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+private val clipboardHandler by lazy { Handler(Looper.getMainLooper()) }
+private var pendingClipboardClear: Runnable? = null
+
+/** Copies sensitive reward code text, marks EXTRA_IS_SENSITIVE on Android 13+, and clears after 45s. */
+fun copySensitiveCodeText(context: Context, text: String, autoClearMs: Long = 45_000L) {
+    val appCtx = context.applicationContext
+    val cm = appCtx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
     val clip = ClipData.newPlainText("Reward code", text)
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
         clip.description.extras = PersistableBundle().apply {
@@ -175,6 +175,21 @@ fun copySensitiveCodeText(context: Context, text: String) {
         }
     }
     cm.setPrimaryClip(clip)
+    pendingClipboardClear?.let { clipboardHandler.removeCallbacks(it) }
+    val clearTask = Runnable {
+        runCatching {
+            val current = cm.primaryClip?.getItemAt(0)?.text?.toString()
+            if (current == text) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    cm.clearPrimaryClip()
+                } else {
+                    cm.setPrimaryClip(ClipData.newPlainText("", ""))
+                }
+            }
+        }
+    }
+    pendingClipboardClear = clearTask
+    clipboardHandler.postDelayed(clearTask, autoClearMs)
 }
 
 private tailrec fun Context.findActivity(): Activity? = when (this) {

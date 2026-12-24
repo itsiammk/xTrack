@@ -42,6 +42,8 @@ class XTrackNotificationListener : NotificationListenerService() {
             val container = (applicationContext as? XTrackApp)?.container ?: return@launch
             val prefs = container.prefs.getCurrent()
             if (!prefs.smsNotificationCaptureEnabled) return@launch
+            val allowedPackages = allowedPackagesFromCsv(prefs.notificationAllowlistPackages)
+            if (pkg !in allowedPackages) return@launch
             container.smsProcessorPipeline.processIncomingSms(
                 sender = label,
                 body = body,
@@ -56,6 +58,8 @@ class XTrackNotificationListener : NotificationListenerService() {
     }
 
     companion object {
+        const val ALLOWLIST_NONE = "NONE"
+
         val SUPPORTED_PACKAGES = mapOf(
             "com.google.android.apps.nbu.paisa.user" to "GPAY",
             "com.phonepe.app" to "PHONEPE",
@@ -74,6 +78,40 @@ class XTrackNotificationListener : NotificationListenerService() {
             "com.onecard.app" to "ONECARD",
             "com.google.android.apps.messaging" to "RCS"
         )
+
+        val ALLOWLIST_APP_LABELS: List<Pair<String, String>> = listOf(
+            "com.google.android.apps.nbu.paisa.user" to "Google Pay",
+            "com.phonepe.app" to "PhonePe",
+            "net.one97.paytm" to "Paytm",
+            "com.dreamplug.androidapp" to "CRED",
+            "com.snapwork.hdfc" to "HDFC MobileBanking",
+            "com.hdfcbank.payzapp" to "HDFC PayZapp",
+            "com.csam.icici.bank.imobile" to "ICICI iMobile",
+            "com.sbi.lotusintouch" to "SBI YONO",
+            "com.sbi.upi" to "BHIM SBI Pay",
+            "com.axis.mobile" to "Axis Mobile",
+            "com.msf.kbank.mobile" to "Kotak Bank",
+            "com.epifi.paisa" to "Fi Money",
+            "money.jupiter" to "Jupiter",
+            "in.amazon.mShop.android.shopping" to "Amazon Pay",
+            "com.onecard.app" to "OneCard",
+            "com.google.android.apps.messaging" to "Google Messages (RCS)"
+        )
+
+        fun allowedPackagesFromCsv(csv: String): Set<String> {
+            val clean = csv.trim()
+            if (clean.equals(ALLOWLIST_NONE, ignoreCase = true)) return emptySet()
+            if (clean.isEmpty()) return SUPPORTED_PACKAGES.keys
+            return clean.split(',')
+                .map { it.trim() }
+                .filter { it in SUPPORTED_PACKAGES }
+                .toSet()
+        }
+
+        fun encodeAllowlistCsv(packages: Set<String>): String {
+            val valid = packages.filter { it in SUPPORTED_PACKAGES }.sorted()
+            return if (valid.isEmpty()) ALLOWLIST_NONE else valid.joinToString(",")
+        }
 
         fun isEnabled(context: Context): Boolean {
             return NotificationManagerCompat.getEnabledListenerPackages(context)

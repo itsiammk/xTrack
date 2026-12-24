@@ -356,7 +356,8 @@ object SmsMessageFilter {
     fun evaluate(
         sender: String,
         body: String,
-        trackedRules: List<TrackedSenderRule> = emptyList()
+        trackedRules: List<TrackedSenderRule> = emptyList(),
+        receivedAtMillis: Long = System.currentTimeMillis()
     ): SmsFilterDecision {
         val trimmedSender = sender.trim().uppercase()
         val trimmedBody = body.trim()
@@ -371,8 +372,9 @@ object SmsMessageFilter {
         val isCompletedRefund = COMPLETED_REFUND_REGEX.containsMatchIn(lower)
 
         // 1. Strict OTP check — ALWAYS block true OTP payloads,
-        //    but DO NOT drop real debit/credit alerts that merely carry a footer like "Do not share OTP/PIN"
+        //    but DO NOT drop real debit/credit alerts that merely carry a footer like "Not you? Do not share OTP/PIN"
         val bodyWithoutFooter = OTP_FOOTER_STRIP_REGEX.replace(trimmedBody, " ").trim()
+        val bodyWithoutFooterLower = bodyWithoutFooter.lowercase()
         if (TRUE_OTP_PAYLOAD_REGEX.containsMatchIn(trimmedBody)) {
             return SmsFilterDecision.Ignore("OTP or verification alert")
         }
@@ -394,13 +396,14 @@ object SmsMessageFilter {
             return SmsFilterDecision.Ignore("Login or security alert")
         }
 
-        // 4. Failed / declined / pending reversal alerts — BUT ALLOW completed refunds ("failed txn reversed and credited")
-        if (!isCompletedRefund && FAILED_PHRASES.any { it in lower }) {
+        // 4. Failed / declined / pending reversal alerts — strip security footers first ("to report declined/fraud call...")
+        //    and allow completed refunds ("failed txn reversed and credited")
+        if (!isCompletedRefund && FAILED_PHRASES.any { it in bodyWithoutFooterLower }) {
             return SmsFilterDecision.Ignore("Failed, declined, or pending alert")
         }
 
         // 5. Credit card statement / bill-due alerts are allowed through so pipeline can draft a Plan reminder
-        if (detectCreditCardBillDue(trimmedSender, trimmedBody, System.currentTimeMillis()) != null && !hasStrongTxn) {
+        if (detectCreditCardBillDue(trimmedSender, trimmedBody, receivedAtMillis) != null && !hasStrongTxn) {
             return SmsFilterDecision.Keep(
                 normalizedSender = trimmedSender,
                 senderCore = extractSenderCore(trimmedSender),
@@ -408,11 +411,11 @@ object SmsMessageFilter {
             )
         }
 
-        // 6. Promo / loan / marketing alerts (short URLs only reject when there's NO completed transaction verb + amount)
-        if (PROMO_PHRASES.any { it in lower }) {
+        // 6. Promo / loan / marketing alerts (strip footers and allow real txns carrying promo upsell footers like "Win cashback on...")
+        if (!(hasStrongTxn && hasCurrency) && PROMO_PHRASES.any { it in bodyWithoutFooterLower }) {
             return SmsFilterDecision.Ignore("Promotional or bill reminder SMS")
         }
-        if (PROMO_SHORT_URL_REGEX.containsMatchIn(lower) && !(hasStrongTxn && hasCurrency)) {
+        if (PROMO_SHORT_URL_REGEX.containsMatchIn(bodyWithoutFooterLower) && !(hasStrongTxn && hasCurrency)) {
             return SmsFilterDecision.Ignore("Promotional link SMS")
         }
 

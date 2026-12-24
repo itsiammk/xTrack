@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import android.Manifest
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -9,12 +10,14 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.AccountBalanceWallet
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.CloudDone
@@ -24,6 +27,7 @@ import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.Sms
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -50,6 +54,7 @@ import com.example.data.prefs.LockTimeout
 import com.example.domain.export.BackupPreview
 import com.example.domain.export.JsonBackupManager
 import com.example.domain.util.DateUtils
+import com.example.domain.util.MoneyUtils
 import com.example.ui.XTrackUiState
 import com.example.ui.components.XBadgeVariant
 import com.example.ui.components.XButton
@@ -69,6 +74,7 @@ fun SettingsScreen(
     state: XTrackUiState,
     hasNotificationPermission: Boolean,
     canScheduleExactAlarms: Boolean,
+    onBack: (() -> Unit)? = null,
     onSetThemeMode: (ThemeMode) -> Unit,
     onSetAppColorTheme: (AppColorTheme) -> Unit = {},
     onSetColorThemeMode: (ColorThemeMode) -> Unit = {},
@@ -84,14 +90,16 @@ fun SettingsScreen(
     onSetCustomGeminiApiKey: (String) -> Unit,
     onSetAiQuickSave: (Boolean) -> Unit = {},
     onSetAiHybridLocal: (Boolean) -> Unit = {},
+    onSetOfflineOnlyMode: (Boolean) -> Unit = {},
+    onSetMonthlyIncomeHintPaise: (Long) -> Unit = {},
     onSetAiModelTier: (AiModelTier) -> Unit = {},
     onSetCustomAiModelId: (String) -> Unit = {},
     onTestGeminiApiKey: (String) -> Unit = {},
     onClearApiKeyTestResult: () -> Unit = {},
     onRetryWaiting: () -> Unit,
     onOpenExportExcel: () -> Unit,
-    onExportJson: (Boolean) -> Unit,
-    onImportJson: (String, Boolean) -> Unit,
+    onExportJson: (Boolean, String?) -> Unit,
+    onImportJson: (String, Boolean, String?) -> Unit,
     onSaveAccount: (AccountEntity) -> Unit,
     onArchiveOrDeleteAccount: (AccountEntity) -> Unit,
     onSaveCategory: (CategoryEntity) -> Unit,
@@ -103,21 +111,26 @@ fun SettingsScreen(
 ) {
     val colors = XTheme.colors
     val context = LocalContext.current
+    if (onBack != null) {
+        BackHandler(onBack = onBack)
+    }
 
-    var showAccountsSheet by remember { mutableStateOf(false) }
-    var showCategoriesSheet by remember { mutableStateOf(false) }
-    var showRecurringSheet by remember { mutableStateOf(false) }
-    var showApiKeySheet by remember { mutableStateOf(false) }
-    var showAiModelSheet by remember { mutableStateOf(false) }
-    var showDefaultTimePicker by remember { mutableStateOf(false) }
+    var showAccountsSheet by rememberSaveable { mutableStateOf(false) }
+    var showCategoriesSheet by rememberSaveable { mutableStateOf(false) }
+    var showRecurringSheet by rememberSaveable { mutableStateOf(false) }
+    var showApiKeySheet by rememberSaveable { mutableStateOf(false) }
+    var showAiModelSheet by rememberSaveable { mutableStateOf(false) }
+    var showDefaultTimePicker by rememberSaveable { mutableStateOf(false) }
+    var showExportPassphraseSheet by rememberSaveable { mutableStateOf(false) }
+    var showMonthlyIncomeSheet by rememberSaveable { mutableStateOf(false) }
     var pendingImportJson by remember { mutableStateOf<String?>(null) }
     var pendingImportPreview by remember { mutableStateOf<BackupPreview?>(null) }
-    var confirmReplaceAll by remember { mutableStateOf(false) }
+    var confirmReplaceAll by rememberSaveable { mutableStateOf(false) }
     var includeRewardCodesInBackup by rememberSaveable { mutableStateOf(true) }
 
     val (permStatus, refreshPermissions) = rememberLivePermissionStatus()
-    var askedNotifOnce by remember { mutableStateOf(false) }
-    var askedMicOnce by remember { mutableStateOf(false) }
+    var askedNotifOnce by rememberSaveable { mutableStateOf(false) }
+    var askedMicOnce by rememberSaveable { mutableStateOf(false) }
 
     val notifPermLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -196,9 +209,26 @@ fun SettingsScreen(
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text("Settings", style = MaterialTheme.typography.titleLarge, color = colors.foreground)
+                    if (onBack != null) {
+                        IconButton(
+                            onClick = onBack,
+                            modifier = Modifier.size(48.dp).testTag("settings_back_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
+                                contentDescription = "Back",
+                                tint = colors.foreground
+                            )
+                        }
+                    }
+                    Text(
+                        text = "Settings",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = colors.foreground,
+                        modifier = Modifier.weight(1f)
+                    )
                     XButton(
                         onClick = {
                             expandedSections = if (allExpanded) emptyList() else allSectionKeys
@@ -326,6 +356,7 @@ fun SettingsScreen(
                 val hasCustomKey = state.prefs.hasCustomGeminiApiKey
                 val maskedKey = state.prefs.customGeminiApiKeyMask.ifBlank { "Built-in AI" }
                 val aiStatusText = when {
+                    state.prefs.offlineOnlyMode -> "Offline-Only Mode · strictly local rules (cloud AI disabled)"
                     !state.isOnline -> "Offline · entries stay safe in Inbox"
                     state.hasQuotaWait -> "Waiting: quota reached, will retry"
                     state.waitingInboxCount > 0 -> "Waiting to parse ${state.waitingInboxCount} entries"
@@ -333,6 +364,7 @@ fun SettingsScreen(
                     else -> "Ready (Built-in Firebase AI Logic)"
                 }
                 val aiVariant = when {
+                    state.prefs.offlineOnlyMode -> XBadgeVariant.Secondary
                     !state.isOnline || state.hasQuotaWait -> XBadgeVariant.Warning
                     else -> XBadgeVariant.Success
                 }
@@ -341,14 +373,22 @@ fun SettingsScreen(
                 } else {
                     state.prefs.aiModelTier.label
                 }
-                val aiSummary = "${if (hasCustomKey) "Custom key" else "Built-in AI"} · $activeModelLabel"
+                val aiSummary = if (state.prefs.offlineOnlyMode) {
+                    "Offline-only · local rules only"
+                } else {
+                    "${if (hasCustomKey) "Custom key" else "Built-in AI"} · $activeModelLabel"
+                }
                 CollapsibleSettingsSection(
                     icon = Icons.Outlined.AutoAwesome,
                     title = "AI & smart parsing",
                     summary = aiSummary,
                     expanded = "ai" in expandedSections,
                     onToggle = { toggleSection("ai") },
-                    badge = (if (state.isOnline && !state.hasQuotaWait) "Ready" else "Waiting") to aiVariant,
+                    badge = (when {
+                        state.prefs.offlineOnlyMode -> "Local"
+                        state.isOnline && !state.hasQuotaWait -> "Ready"
+                        else -> "Waiting"
+                    }) to aiVariant,
                     testTag = "settings_section_ai"
                 ) {
                     SettingsAiContent(
@@ -359,6 +399,7 @@ fun SettingsScreen(
                         onRetryWaiting = onRetryWaiting,
                         onSetAiHybridLocal = onSetAiHybridLocal,
                         onSetAiQuickSave = onSetAiQuickSave,
+                        onSetOfflineOnlyMode = onSetOfflineOnlyMode,
                         onOpenAiModelSheet = { showAiModelSheet = true },
                         onOpenApiKeySheet = {
                             onClearApiKeyTestResult()
@@ -384,6 +425,15 @@ fun SettingsScreen(
                     SettingsLinkRow("Categories", "${state.categories.size} total") { showCategoriesSheet = true }
                     XSeparator()
                     SettingsLinkRow("Recurring rules", "${state.recurringRules.count { it.active }} active") { showRecurringSheet = true }
+                    XSeparator()
+                    SettingsLinkRow(
+                        title = "Monthly income hint",
+                        trailing = if (state.prefs.monthlyIncomeHintPaise > 0L) {
+                            MoneyUtils.formatInr(state.prefs.monthlyIncomeHintPaise)
+                        } else {
+                            "Optional"
+                        }
+                    ) { showMonthlyIncomeSheet = true }
                 }
             }
 
@@ -429,7 +479,8 @@ fun SettingsScreen(
                         onToggleIncludeRewardCodes = { includeRewardCodesInBackup = it },
                         context = context,
                         onOpenExportExcel = onOpenExportExcel,
-                        onExportJson = onExportJson,
+                        onExportJson = { includeCodes, pass -> onExportJson(includeCodes, pass) },
+                        onRequestPassphraseExport = { showExportPassphraseSheet = true },
                         onTriggerImportPicker = {
                             runCatching {
                                 jsonPickerLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
@@ -468,6 +519,18 @@ fun SettingsScreen(
             pendingImportPreview = null
         },
         onImportJson = onImportJson,
+        showExportPassphraseSheet = showExportPassphraseSheet,
+        onDismissExportPassphraseSheet = { showExportPassphraseSheet = false },
+        onConfirmPassphraseExport = { passphrase ->
+            showExportPassphraseSheet = false
+            onExportJson(true, passphrase)
+        },
+        showMonthlyIncomeSheet = showMonthlyIncomeSheet,
+        onDismissMonthlyIncomeSheet = { showMonthlyIncomeSheet = false },
+        onSaveMonthlyIncomeHintPaise = { paise ->
+            showMonthlyIncomeSheet = false
+            onSetMonthlyIncomeHintPaise(paise)
+        },
         showAccountsSheet = showAccountsSheet,
         onDismissAccountsSheet = { showAccountsSheet = false },
         onSaveAccount = onSaveAccount,

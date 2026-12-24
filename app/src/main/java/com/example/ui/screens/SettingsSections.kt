@@ -41,6 +41,7 @@ import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.Upload
 import androidx.compose.material3.Icon
@@ -595,10 +596,35 @@ internal fun SettingsAiContent(
     onRetryWaiting: () -> Unit,
     onSetAiHybridLocal: (Boolean) -> Unit,
     onSetAiQuickSave: (Boolean) -> Unit,
+    onSetOfflineOnlyMode: (Boolean) -> Unit = {},
     onOpenAiModelSheet: () -> Unit,
     onOpenApiKeySheet: () -> Unit
 ) {
     val colors = XTheme.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(colors.successMuted)
+            .border(1.dp, colors.success.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
+            .padding(horizontal = 10.dp, vertical = 8.dp)
+            .testTag("settings_ai_privacy_badge"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Icon(
+            imageVector = Icons.Outlined.Shield,
+            contentDescription = null,
+            tint = colors.success,
+            modifier = Modifier.size(16.dp)
+        )
+        Text(
+            text = "PII scrubbed locally · Financial data never trains models · Toggle Offline-Only anytime",
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.foreground
+        )
+    }
+    Spacer(Modifier.height(10.dp))
     Text(aiStatusText, style = MaterialTheme.typography.bodySmall, color = colors.mutedForeground)
     Spacer(Modifier.height(10.dp))
     Row(
@@ -615,7 +641,7 @@ internal fun SettingsAiContent(
             onClick = onRetryWaiting,
             variant = XButtonVariant.Outline,
             size = XButtonSize.Sm,
-            enabled = state.waitingInboxCount > 0
+            enabled = state.waitingInboxCount > 0 && !state.prefs.offlineOnlyMode
         ) {
             Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
             Text("Retry now")
@@ -623,6 +649,30 @@ internal fun SettingsAiContent(
     }
     Spacer(Modifier.height(10.dp))
     XSeparator()
+    Spacer(Modifier.height(10.dp))
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+            Text(
+                text = "Offline-Only AI Mode",
+                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                color = colors.foreground
+            )
+            Text(
+                text = "Never send text, SMS, or queries to cloud AI; parse strictly on-device",
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.mutedForeground
+            )
+        }
+        XSwitch(
+            checked = state.prefs.offlineOnlyMode,
+            onCheckedChange = onSetOfflineOnlyMode,
+            modifier = Modifier.testTag("settings_ai_offline_only_switch")
+        )
+    }
     Spacer(Modifier.height(10.dp))
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -660,7 +710,7 @@ internal fun SettingsAiContent(
                 color = colors.foreground
             )
             Text(
-                text = "Auto-save single 95%+ matches with 6s Undo toast",
+                text = "Auto-saves single text/voice commands >= 95% confidence. Bank/UPI SMS always go to Inbox.",
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.mutedForeground
             )
@@ -853,7 +903,8 @@ internal fun SettingsBackupContent(
     onToggleIncludeRewardCodes: (Boolean) -> Unit,
     context: Context,
     onOpenExportExcel: () -> Unit,
-    onExportJson: (Boolean) -> Unit,
+    onExportJson: (Boolean, String?) -> Unit,
+    onRequestPassphraseExport: () -> Unit = {},
     onTriggerImportPicker: () -> Unit,
     onToast: (String) -> Unit
 ) {
@@ -872,11 +923,11 @@ internal fun SettingsBackupContent(
                     if (includeRewardCodesInBackup) {
                         authenticateToExportCodes(
                             context = context,
-                            onAuthenticated = { onExportJson(true) },
+                            onAuthenticated = onRequestPassphraseExport,
                             onError = onToast
                         )
                     } else {
-                        onExportJson(false)
+                        onExportJson(false, null)
                     }
                 },
                 variant = XButtonVariant.Outline,
@@ -910,12 +961,12 @@ internal fun SettingsBackupContent(
                 )
                 Text(
                     text = if (includeRewardCodesInBackup) {
-                        "Enabled by default for complete device migration. Voucher codes are decrypted after fingerprint/PIN check and re-encrypted on import."
+                        "AES-256-GCM passphrase encrypted in backup after fingerprint/PIN verification."
                     } else {
                         "Excluded. Rewards accounts, cards, offers & redemption statuses still export, without secret coupon codes."
                     },
                     style = MaterialTheme.typography.bodySmall,
-                    color = if (includeRewardCodesInBackup) colors.warning else colors.mutedForeground
+                    color = if (includeRewardCodesInBackup) colors.primary else colors.mutedForeground
                 )
             }
             XSwitch(

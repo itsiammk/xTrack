@@ -38,18 +38,25 @@ object NotificationConstants {
     const val ACTION_REMINDER_DONE = "com.example.ACTION_REMINDER_DONE"
     const val ACTION_REMINDER_SNOOZE = "com.example.ACTION_REMINDER_SNOOZE"
     const val ACTION_CLEAR_TODAY_TASKS = "com.example.ACTION_CLEAR_TODAY_TASKS"
+    const val ACTION_UNDO_CLEAR_TODAY_TASKS = "com.example.ACTION_UNDO_CLEAR_TODAY_TASKS"
     const val ACTION_REFRESH_TODAY_TASKS = "com.example.ACTION_REFRESH_TODAY_TASKS"
     const val ACTION_RENOTIFY_TODAY_TASKS = "com.example.ACTION_RENOTIFY_TODAY_TASKS"
     const val ACTION_TODAY_TASKS_DISMISSED = "com.example.ACTION_TODAY_TASKS_DISMISSED"
     const val ACTION_SMS_UNDO_TX = "com.example.ACTION_SMS_UNDO_TX"
 
+    const val SNOOZE_1H = "1H"
+    const val SNOOZE_TONIGHT_8PM = "TONIGHT_8PM"
+    const val SNOOZE_TOMORROW_9AM = "TOMORROW_9AM"
+
     const val EXTRA_REMINDER_ID = "extra_reminder_id"
     const val EXTRA_REMINDER_TITLE = "extra_reminder_title"
     const val EXTRA_REMINDER_NOTE = "extra_reminder_note"
     const val EXTRA_IS_DAY_BEFORE = "extra_is_day_before"
+    const val EXTRA_SNOOZE_MODE = "extra_snooze_mode"
     const val EXTRA_TX_ID = "extra_tx_id"
 
     const val ID_TODAY_TASKS = 50_001
+    const val ID_CLEAR_TODAY_UNDO = 50_002
     const val ID_SMS_SUMMARY = 70_001
 }
 
@@ -322,22 +329,30 @@ class NotificationHelper(private val context: Context) {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val snoozeIntent = Intent(context, ReminderActionReceiver::class.java).apply {
-            action = NotificationConstants.ACTION_REMINDER_SNOOZE
-            putExtra(NotificationConstants.EXTRA_REMINDER_ID, reminderId)
+        fun snoozePi(reqOffset: Int, mode: String): PendingIntent {
+            val intent = Intent(context, ReminderActionReceiver::class.java).apply {
+                action = NotificationConstants.ACTION_REMINDER_SNOOZE
+                putExtra(NotificationConstants.EXTRA_REMINDER_ID, reminderId)
+                putExtra(NotificationConstants.EXTRA_SNOOZE_MODE, mode)
+            }
+            return PendingIntent.getBroadcast(
+                context,
+                (reminderId * 10 + reqOffset).toInt(),
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
         }
-        val snoozePi = PendingIntent.getBroadcast(
-            context,
-            (reminderId * 10 + 3).toInt(),
-            snoozeIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
+
+        val snooze1hPi = snoozePi(3, NotificationConstants.SNOOZE_1H)
+        val snoozeTonightPi = snoozePi(4, NotificationConstants.SNOOZE_TONIGHT_8PM)
+        val snoozeTomorrowPi = snoozePi(5, NotificationConstants.SNOOZE_TOMORROW_9AM)
 
         val displayTitle = if (isDayBefore) "Tomorrow: $title" else title
         val displayBody = note?.takeIf { it.isNotBlank() }
             ?: if (isDayBefore) "Scheduled for tomorrow in xTrack" else "Reminder from xTrack"
 
-        val notif = NotificationCompat.Builder(context, NotificationConstants.CHANNEL_REMINDERS)
+        val currentHour = DateUtils.hourOfDayMillis(System.currentTimeMillis())
+        val builder = NotificationCompat.Builder(context, NotificationConstants.CHANNEL_REMINDERS)
             .setSmallIcon(R.drawable.ic_notification_bell)
             .setContentTitle(displayTitle)
             .setContentText(displayBody)
@@ -348,13 +363,41 @@ class NotificationHelper(private val context: Context) {
             .setAutoCancel(true)
             .setContentIntent(openPi)
             .addAction(0, "Done", donePi)
-            .addAction(0, "Snooze 1 day", snoozePi)
-            .build()
+            .addAction(0, "Snooze 1h", snooze1hPi)
+        if (currentHour < 19) {
+            builder.addAction(0, "Tonight 8 PM", snoozeTonightPi)
+        } else {
+            builder.addAction(0, "Tomorrow 9 AM", snoozeTomorrowPi)
+        }
 
         postNotificationSafely(
             id = (20_000 + reminderId.toInt() * 2 + if (isDayBefore) 1 else 0),
-            notification = notif
+            notification = builder.build()
         )
+    }
+
+    fun showClearTodayUndoNotification(clearedCount: Int) {
+        if (clearedCount <= 0 || !hasNotificationPermission()) return
+        createChannels()
+        val undoIntent = Intent(context, ReminderActionReceiver::class.java).apply {
+            action = NotificationConstants.ACTION_UNDO_CLEAR_TODAY_TASKS
+        }
+        val undoPi = PendingIntent.getBroadcast(
+            context,
+            NotificationConstants.ID_CLEAR_TODAY_UNDO + 1,
+            undoIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val notif = NotificationCompat.Builder(context, NotificationConstants.CHANNEL_TODAY_TASKS)
+            .setSmallIcon(R.drawable.ic_notification_bell)
+            .setContentTitle("Cleared $clearedCount today task${if (clearedCount == 1) "" else "s"}")
+            .setContentText("Tap Undo to restore all items cleared just now.")
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setAutoCancel(true)
+            .setTimeoutAfter(45_000L)
+            .addAction(0, "Undo", undoPi)
+            .build()
+        postNotificationSafely(NotificationConstants.ID_CLEAR_TODAY_UNDO, notif)
     }
 
     fun showBudgetNotification(

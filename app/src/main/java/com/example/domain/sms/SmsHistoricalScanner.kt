@@ -107,7 +107,7 @@ class SmsHistoricalScanner(
                 val cleanBody = msg.body.trim()
                 if (cleanSender.isEmpty() || cleanBody.isEmpty()) continue
 
-                val filter = SmsMessageFilter.evaluate(cleanSender, cleanBody, trackedRules)
+                val filter = SmsMessageFilter.evaluate(cleanSender, cleanBody, trackedRules, msg.receivedAtMillis)
                 if (filter is SmsFilterDecision.Ignore) continue
 
                 bankUpiMatched++

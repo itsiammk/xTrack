@@ -1,9 +1,13 @@
 package com.example.ui.components
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -85,6 +89,7 @@ fun CategoryDonutChart(
     modifier: Modifier = Modifier
 ) {
     val colors = XTheme.colors
+    val haptics = rememberXHaptics()
     val total = slices.sumOf { it.amountPaise }
     if (slices.isEmpty() || total <= 0L) {
         Text(
@@ -135,6 +140,7 @@ fun CategoryDonutChart(
     }
 
     fun toggleSlice(slice: CategorySlice) {
+        haptics.tick()
         if (slice.categoryId == OTHER_ROLLUP_CATEGORY_ID) {
             localOtherSelected = !localOtherSelected
             onSelectCategory(null)
@@ -143,6 +149,34 @@ fun CategoryDonutChart(
             val currentlySelected = selectedCategoryId == slice.categoryId
             onSelectCategory(if (currentlySelected) null else slice.categoryId)
         }
+    }
+
+    val hasAnySelection = localOtherSelected || selectedCategoryId != null
+    val sliceAlphas = displaySlices.map { slice ->
+        val isSliceSelected = when {
+            localOtherSelected -> slice.categoryId == OTHER_ROLLUP_CATEGORY_ID
+            selectedCategoryId != null -> slice.categoryId == selectedCategoryId
+            else -> false
+        }
+        val a by animateFloatAsState(
+            targetValue = if (!hasAnySelection || isSliceSelected) 1f else 0.25f,
+            animationSpec = tween(240),
+            label = "donut_alpha_${slice.categoryId}"
+        )
+        a
+    }
+    val sliceStrokes = displaySlices.map { slice ->
+        val isSliceSelected = when {
+            localOtherSelected -> slice.categoryId == OTHER_ROLLUP_CATEGORY_ID
+            selectedCategoryId != null -> slice.categoryId == selectedCategoryId
+            else -> false
+        }
+        val s by animateFloatAsState(
+            targetValue = if (isSliceSelected) 22f else 18f,
+            animationSpec = tween(240),
+            label = "donut_stroke_${slice.categoryId}"
+        )
+        s
     }
 
     Row(
@@ -189,17 +223,11 @@ fun CategoryDonutChart(
                 val topLeft = Offset(baseStroke / 2f, baseStroke / 2f)
                 var startAngle = -90f
                 val progress = sweepProgress.value
-                displaySlices.forEach { slice ->
+                displaySlices.forEachIndexed { idx, slice ->
                     val rawSweep = (slice.amountPaise.toFloat() / total.toFloat()) * 360f
                     val sweep = rawSweep * progress
-                    val isSliceSelected = when {
-                        localOtherSelected -> slice.categoryId == OTHER_ROLLUP_CATEGORY_ID
-                        selectedCategoryId != null -> slice.categoryId == selectedCategoryId
-                        else -> false
-                    }
-                    val hasAnySelection = localOtherSelected || selectedCategoryId != null
-                    val alpha = if (!hasAnySelection || isSliceSelected) 1f else 0.25f
-                    val strokeW = if (isSliceSelected) 22.dp.toPx() else baseStroke
+                    val alpha = sliceAlphas.getOrElse(idx) { 1f }
+                    val strokeW = sliceStrokes.getOrElse(idx) { 18f }.dp.toPx()
                     if (sweep > 0.5f) {
                         drawArc(
                             color = slice.color.copy(alpha = alpha),
@@ -214,39 +242,45 @@ fun CategoryDonutChart(
                     startAngle += rawSweep
                 }
             }
-            Column(
-                modifier = Modifier.padding(horizontal = 18.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                if (selectedSlice != null) {
-                    val pct = ((selectedSlice.amountPaise * 100L) / total).toInt()
-                    Text(
-                        text = selectedSlice.name,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = colors.mutedForeground,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        textAlign = TextAlign.Center
-                    )
-                    Text(
-                        text = MoneyUtils.formatInr(selectedSlice.amountPaise),
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold).merge(TabularNumberStyle),
-                        color = colors.foreground,
-                        maxLines = 1
-                    )
-                    Text(
-                        text = "$pct%",
-                        style = MaterialTheme.typography.labelSmall.merge(TabularNumberStyle),
-                        color = colors.primary
-                    )
-                } else {
-                    Text("Total", style = MaterialTheme.typography.labelSmall, color = colors.mutedForeground)
-                    Text(
-                        text = MoneyUtils.formatInr(total),
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold).merge(TabularNumberStyle),
-                        color = colors.foreground,
-                        maxLines = 1
-                    )
+            AnimatedContent(
+                targetState = selectedSlice,
+                transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(140)) },
+                label = "donut_center"
+            ) { activeSlice ->
+                Column(
+                    modifier = Modifier.padding(horizontal = 18.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    if (activeSlice != null) {
+                        val pct = ((activeSlice.amountPaise * 100L) / total).toInt()
+                        Text(
+                            text = activeSlice.name,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.mutedForeground,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.Center
+                        )
+                        Text(
+                            text = privacyMaskedMoney(MoneyUtils.formatInr(activeSlice.amountPaise)),
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold).merge(TabularNumberStyle),
+                            color = colors.foreground,
+                            maxLines = 1
+                        )
+                        Text(
+                            text = "$pct%",
+                            style = MaterialTheme.typography.labelSmall.merge(TabularNumberStyle),
+                            color = colors.primary
+                        )
+                    } else {
+                        Text("Total", style = MaterialTheme.typography.labelSmall, color = colors.mutedForeground)
+                        Text(
+                            text = privacyMaskedMoney(MoneyUtils.formatInr(total)),
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold).merge(TabularNumberStyle),
+                            color = colors.foreground,
+                            maxLines = 1
+                        )
+                    }
                 }
             }
         }
@@ -343,7 +377,7 @@ fun DailyBarsChart(
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Text(
-                text = "Daily avg ${MoneyUtils.formatInr(avgPaise)}",
+                text = "Daily avg ${privacyMaskedMoney(MoneyUtils.formatInr(avgPaise))}",
                 style = MaterialTheme.typography.labelSmall.merge(TabularNumberStyle),
                 color = colors.mutedForeground
             )
@@ -369,7 +403,7 @@ fun DailyBarsChart(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text(
-                        text = "${DateUtils.formatShortDate(pt.epochDay)} · ${MoneyUtils.formatInr(pt.amountPaise)}",
+                        text = "${DateUtils.formatShortDate(pt.epochDay)} · ${privacyMaskedMoney(MoneyUtils.formatInr(pt.amountPaise))}",
                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold).merge(TabularNumberStyle),
                         color = colors.foreground
                     )

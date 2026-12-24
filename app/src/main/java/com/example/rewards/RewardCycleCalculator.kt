@@ -27,9 +27,12 @@ object RewardCycleCalculator {
     const val EXPIRING_SOON_THRESHOLD_DAYS = 7
     val KOLKATA_TIME_ZONE: TimeZone = TimeZone.getTimeZone("Asia/Kolkata")
 
-    /** Returns today's civil epochDay in Asia/Kolkata (IST). */
-    fun todayEpochDay(nowMillis: Long = System.currentTimeMillis()): Long {
-        val cal = Calendar.getInstance(KOLKATA_TIME_ZONE).apply {
+    /** Returns today's civil epochDay in [timeZone] (defaults to Asia/Kolkata). */
+    fun todayEpochDay(
+        nowMillis: Long = System.currentTimeMillis(),
+        timeZone: TimeZone = KOLKATA_TIME_ZONE
+    ): Long {
+        val cal = Calendar.getInstance(timeZone).apply {
             timeInMillis = nowMillis
         }
         return ymdToEpochDay(
@@ -39,10 +42,15 @@ object RewardCycleCalculator {
         )
     }
 
-    /** Computes exact trigger epoch millis at [hour]:[minute] in Asia/Kolkata for [epochDay]. */
-    fun triggerMillisInKolkata(epochDay: Long, hour: Int = 9, minute: Int = 0): Long {
+    /** Computes exact trigger epoch millis at [hour]:[minute] in [timeZone] (defaults to Asia/Kolkata) for [epochDay]. */
+    fun triggerMillisInKolkata(
+        epochDay: Long,
+        hour: Int = 9,
+        minute: Int = 0,
+        timeZone: TimeZone = KOLKATA_TIME_ZONE
+    ): Long {
         val (y, m, d) = epochDayToYmd(epochDay)
-        val cal = Calendar.getInstance(KOLKATA_TIME_ZONE).apply {
+        val cal = Calendar.getInstance(timeZone).apply {
             set(Calendar.YEAR, y)
             set(Calendar.MONTH, m - 1)
             set(Calendar.DAY_OF_MONTH, d)
@@ -227,14 +235,14 @@ object RewardCycleCalculator {
         if (!offer.isActive) return false
         val prev = previousCycle(offer, todayEpochDay)
         if (prev.cycleEnd >= todayEpochDay) return false
-        val anchor = offer.anchorDate
-        if (anchor != null && prev.cycleEnd < anchor) return false
+        val eligibleFrom = offer.anchorDate ?: offer.createdAtEpochDay
+        if (eligibleFrom != null && prev.cycleEnd < eligibleFrom) return false
         return prev.cycleKey !in redeemedCycleKeys
     }
 
     /**
      * Lists all ended cycles of [offer] within the calendar year of [todayEpochDay]
-     * that were eligible (respecting [anchorDate]) and not redeemed, for yearly missed-value summary.
+     * that were eligible (respecting [anchorDate] / [createdAtEpochDay]) and not redeemed.
      */
     fun missedCyclesInYear(
         offer: RewardOfferEntity,
@@ -244,14 +252,16 @@ object RewardCycleCalculator {
         if (!offer.isActive) return emptyList()
         val (year, _, _) = epochDayToYmd(todayEpochDay)
         val yearStart = ymdToEpochDay(year, 1, 1)
-        val anchor = offer.anchorDate
+        val yearEnd = ymdToEpochDay(year, 12, 31)
+        val eligibleFrom = offer.anchorDate ?: offer.createdAtEpochDay
         val missed = mutableListOf<RewardCycle>()
 
         var cursor = previousCycle(offer, todayEpochDay)
+        val maxIterations = (yearEnd - yearStart + 2L).toInt().coerceAtLeast(400)
         var guard = 0
-        while (cursor.cycleEnd >= yearStart && guard < 40) {
+        while (cursor.cycleEnd >= yearStart && guard < maxIterations) {
             if (cursor.cycleEnd < todayEpochDay &&
-                (anchor == null || cursor.cycleEnd >= anchor) &&
+                (eligibleFrom == null || cursor.cycleEnd >= eligibleFrom) &&
                 cursor.cycleKey !in redeemedCycleKeys
             ) {
                 missed.add(cursor)

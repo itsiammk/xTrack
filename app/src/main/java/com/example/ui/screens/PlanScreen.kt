@@ -1,9 +1,16 @@
 package com.example.ui.screens
 
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -21,20 +28,25 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.AddShoppingCart
+import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.CheckBox
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material.icons.outlined.HourglassBottom
+import androidx.compose.material.icons.outlined.LocalOffer
 import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.Repeat
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -50,15 +62,15 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -72,7 +84,9 @@ import com.example.data.local.BuyItemEntity
 import com.example.data.local.ReminderEntity
 import com.example.data.local.ReminderRepeat
 import com.example.data.local.TodoEntity
+import com.example.domain.SmartInsightsEngine
 import com.example.domain.util.DateUtils
+import com.example.domain.util.MoneyUtils
 import com.example.ui.AddSheetRequest
 import com.example.ui.XTrackUiState
 import com.example.ui.components.XBadge
@@ -84,17 +98,18 @@ import com.example.ui.components.XCheckbox
 import com.example.ui.components.XEmptyState
 import com.example.ui.components.XInput
 import com.example.ui.components.XSegmentedControl
-import com.example.rewards.RewardFilter
-import com.example.rewards.RewardRedemptionEntity
-import com.example.rewards.RewardsOverlayController
-import com.example.rewards.RewardsUiState
-import com.example.rewards.rewardsTabItems
+import com.example.ui.components.privacyMaskedMoney
+import com.example.ui.components.rememberXHaptics
 import com.example.ui.theme.XTheme
 
 @Composable
 fun PlanScreen(
     state: XTrackUiState,
     initialTab: Int = 0,
+    canScheduleExactAlarms: Boolean = true,
+    onOpenSettings: () -> Unit = {},
+    onOpenPerks: () -> Unit = {},
+    onOpenCooldownDialog: (BuyItemEntity) -> Unit = {},
     onOpenAdd: (AddSheetRequest) -> Unit,
     onToggleBuy: (BuyItemEntity) -> Unit,
     onDeleteBuy: (BuyItemEntity) -> Unit,
@@ -104,21 +119,15 @@ fun PlanScreen(
     onQuickAddTodo: (String, Long?) -> Unit = { _, _ -> },
     onToggleReminder: (ReminderEntity) -> Unit,
     onDeleteReminder: (ReminderEntity) -> Unit,
-    rewardsState: RewardsUiState = RewardsUiState(),
-    rewardsOverlay: RewardsOverlayController? = null,
-    onSelectRewardFilter: (RewardFilter) -> Unit = {},
-    onMoveRewardAccount: (Long, Int) -> Unit = { _, _ -> },
-    onDecryptRewardCode: suspend (RewardRedemptionEntity) -> String? = { null },
-    onToggleRewardCodeUsed: (RewardRedemptionEntity, Boolean) -> Unit = { _, _ -> },
-    onRewardToast: (String) -> Unit = {},
     onTabChanged: (Int) -> Unit = {}
 ) {
+    val context = LocalContext.current
     val colors = XTheme.colors
     val today = state.todayEpochDay
     val endWeek = remember(today) { DateUtils.endOfWeek(today) }
     val endMonth = remember(today) { DateUtils.endOfMonth(today) }
 
-    var selectedTab by rememberSaveable(initialTab) { mutableIntStateOf(initialTab) }
+    var selectedTab by rememberSaveable(initialTab) { mutableIntStateOf(initialTab.coerceIn(0, 2)) }
     var doneExpanded by remember { mutableStateOf(false) }
     var searchOpen by rememberSaveable { mutableStateOf(false) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
@@ -128,21 +137,12 @@ fun PlanScreen(
     var quickTodoToday by rememberSaveable { mutableStateOf(true) }
 
     val listState = rememberLazyListState()
-    val scope = rememberCoroutineScope()
-    val longSetSaver = remember {
-        listSaver<Set<Long>, Long>(
-            save = { it.toList() },
-            restore = { it.toSet() }
-        )
-    }
-    var collapsedAccounts by rememberSaveable(stateSaver = longSetSaver) { mutableStateOf(emptySet()) }
-    var collapsedCards by rememberSaveable(stateSaver = longSetSaver) { mutableStateOf(emptySet()) }
 
     val effectiveQuery = if (searchOpen) searchQuery.trim() else ""
     val queryLower = effectiveQuery.lowercase()
 
     LaunchedEffect(selectedTab) {
-        onTabChanged(selectedTab)
+        onTabChanged(selectedTab.coerceIn(0, 2))
     }
 
     val dimens = XTheme.dimens
@@ -167,18 +167,30 @@ fun PlanScreen(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Text("Plan", style = MaterialTheme.typography.titleLarge, color = colors.foreground)
-                IconButton(
-                    onClick = {
-                        searchOpen = !searchOpen
-                        if (!searchOpen) searchQuery = ""
-                    },
-                    modifier = Modifier.testTag("plan_search_toggle")
-                ) {
-                    Icon(
-                        imageVector = if (searchOpen) Icons.Outlined.Close else Icons.Outlined.Search,
-                        contentDescription = if (searchOpen) "Close search" else "Search Plan",
-                        tint = if (searchOpen) colors.primary else colors.foreground
-                    )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(
+                        onClick = {
+                            searchOpen = !searchOpen
+                            if (!searchOpen) searchQuery = ""
+                        },
+                        modifier = Modifier.size(48.dp).testTag("plan_search_toggle")
+                    ) {
+                        Icon(
+                            imageVector = if (searchOpen) Icons.Outlined.Close else Icons.Outlined.Search,
+                            contentDescription = if (searchOpen) "Close search" else "Search Plan",
+                            tint = if (searchOpen) colors.primary else colors.foreground
+                        )
+                    }
+                    IconButton(
+                        onClick = onOpenSettings,
+                        modifier = Modifier.size(48.dp).testTag("plan_settings_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Settings,
+                            contentDescription = "Open Settings",
+                            tint = colors.foreground
+                        )
+                    }
                 }
             }
         }
@@ -188,8 +200,7 @@ fun PlanScreen(
                 val searchPlaceholder = when (selectedTab) {
                     0 -> "Search buy items…"
                     1 -> "Search to-dos…"
-                    2 -> "Search reminders & notes…"
-                    else -> "Search cards, accounts, offers…"
+                    else -> "Search reminders & notes…"
                 }
                 XInput(
                     value = searchQuery,
@@ -231,16 +242,15 @@ fun PlanScreen(
                 options = listOf(
                     if (buyPending > 0) "Buy ($buyPending)" else "Buy",
                     if (todoPending > 0) "To-do ($todoPending)" else "To-do",
-                    if (remPending > 0) "Reminders ($remPending)" else "Reminders",
-                    "Rewards"
+                    if (remPending > 0) "Reminders ($remPending)" else "Reminders"
                 ),
-                selectedIndex = selectedTab,
+                selectedIndex = selectedTab.coerceIn(0, 2),
                 onSelect = { selectedTab = it; doneExpanded = false },
                 modifier = Modifier.fillMaxWidth().testTag("plan_tabs_bar")
             )
         }
 
-        when (selectedTab) {
+        when (selectedTab.coerceIn(0, 2)) {
             0 -> { // Buy
                 item(key = "plan_buy_quick_add") {
                     val windowTypes = listOf(BuyDueType.TODAY, BuyDueType.WEEK, BuyDueType.NONE)
@@ -337,10 +347,65 @@ fun PlanScreen(
                                 BuyDueType.DATE -> (buy.dueEpochDay?.let { DateUtils.formatRelativeDay(it, today) } ?: "") to XBadgeVariant.Outline
                                 else -> null
                             }
+                            val voucher = state.buyVoucherMatches[buy.id]
+                            val hint = state.beforeYouPayHints[buy.id]
+                            val cooldown = remember(buy, state.prefs.monthlyIncomeHintPaise) {
+                                SmartInsightsEngine.evaluateCooldown(buy, state.prefs.monthlyIncomeHintPaise)
+                            }
+                            val subline = when {
+                                hint != null -> "${hint.headline}${if (hint.detail.isNotBlank()) " · ${hint.detail}" else ""}"
+                                buy.estimatedPricePaise != null && buy.estimatedPricePaise > 0L ->
+                                    "Est. ${privacyMaskedMoney(MoneyUtils.formatInr(buy.estimatedPricePaise))}"
+                                else -> null
+                            }
                             PlanSwipeRow(
+                                modifier = Modifier.animateItem(),
                                 title = buy.name,
+                                subtitle = subline,
                                 checked = buy.done,
                                 badge = badge,
+                                extraBadges = {
+                                    if (voucher != null || cooldown.isCoolingOff || cooldown.isCompleted || cooldown.workEffortLabel != null) {
+                                        Row(
+                                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            if (voucher != null) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .minimumInteractiveComponentSize()
+                                                        .clip(RoundedCornerShape(999.dp))
+                                                        .clickable(onClick = onOpenPerks),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    XBadge(
+                                                        text = voucher.valueInr?.let { "₹$it perk ready" } ?: "Perk match",
+                                                        variant = XBadgeVariant.Success,
+                                                        leadingIcon = Icons.Outlined.LocalOffer
+                                                    )
+                                                }
+                                            }
+                                            if (cooldown.isCoolingOff || cooldown.isCompleted) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .minimumInteractiveComponentSize()
+                                                        .clip(RoundedCornerShape(999.dp))
+                                                        .clickable { onOpenCooldownDialog(buy) },
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    XBadge(
+                                                        text = cooldown.label,
+                                                        variant = if (cooldown.isCompleted) XBadgeVariant.Success else XBadgeVariant.Warning,
+                                                        leadingIcon = Icons.Outlined.HourglassBottom
+                                                    )
+                                                }
+                                            }
+                                            cooldown.workEffortLabel?.let { effort ->
+                                                XBadge(text = effort, variant = XBadgeVariant.Outline)
+                                            }
+                                        }
+                                    }
+                                },
                                 onToggle = { onToggleBuy(buy) },
                                 onClick = { onOpenAdd(AddSheetRequest(RuleParser.ManualTab.BUY, editBuyItem = buy)) },
                                 onDelete = { onDeleteBuy(buy) }
@@ -353,6 +418,7 @@ fun PlanScreen(
                         if (doneExpanded) {
                             items(done, key = { "buy_done_${it.id}" }) { buy ->
                                 PlanSwipeRow(
+                                    modifier = Modifier.animateItem(),
                                     title = buy.name,
                                     checked = true,
                                     badge = null,
@@ -465,6 +531,7 @@ fun PlanScreen(
                                 }
                             }
                             PlanSwipeRow(
+                                modifier = Modifier.animateItem(),
                                 title = todo.title,
                                 checked = todo.done,
                                 badge = badge,
@@ -480,6 +547,7 @@ fun PlanScreen(
                         if (doneExpanded) {
                             items(done, key = { "todo_done_${it.id}" }) { todo ->
                                 PlanSwipeRow(
+                                    modifier = Modifier.animateItem(),
                                     title = todo.title,
                                     checked = true,
                                     badge = null,
@@ -493,7 +561,23 @@ fun PlanScreen(
                 }
             }
 
-            2 -> { // Reminders
+            else -> { // Reminders
+                if (!canScheduleExactAlarms && state.reminders.any { !it.done }) {
+                    item(key = "plan_exact_alarm_banner") {
+                        HomeExactAlarmBanner(
+                            onEnableClick = {
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                    val i = Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM).apply {
+                                        data = Uri.parse("package:${context.packageName}")
+                                    }
+                                    runCatching { context.startActivity(i) }
+                                } else {
+                                    onOpenSettings()
+                                }
+                            }
+                        )
+                    }
+                }
                 val filteredReminders = if (queryLower.isNotEmpty()) {
                     state.reminders.filter {
                         queryLower in it.title.lowercase() ||
@@ -542,6 +626,7 @@ fun PlanScreen(
                                 else -> null
                             }
                             PlanSwipeRow(
+                                modifier = Modifier.animateItem(),
                                 title = rem.title,
                                 subtitle = rem.note,
                                 checked = rem.done,
@@ -581,6 +666,7 @@ fun PlanScreen(
                                     doneTimeLabel
                                 }
                                 PlanSwipeRow(
+                                    modifier = Modifier.animateItem(),
                                     title = rem.title,
                                     subtitle = historySubtitle,
                                     checked = true,
@@ -594,48 +680,6 @@ fun PlanScreen(
                         }
                     }
                 }
-            }
-
-            3 -> { // Rewards
-                rewardsTabItems(
-                    headerItemCount = if (searchOpen) 3 else 2,
-                    state = rewardsState,
-                    listState = listState,
-                    coroutineScope = scope,
-                    collapsedAccounts = collapsedAccounts,
-                    collapsedCards = collapsedCards,
-                    historyExpanded = doneExpanded,
-                    onToggleAccountCollapsed = { id ->
-                        collapsedAccounts = if (id in collapsedAccounts) collapsedAccounts - id else collapsedAccounts + id
-                    },
-                    onEnsureAccountExpanded = { id ->
-                        if (id in collapsedAccounts) collapsedAccounts = collapsedAccounts - id
-                    },
-                    onToggleCardCollapsed = { id ->
-                        collapsedCards = if (id in collapsedCards) collapsedCards - id else collapsedCards + id
-                    },
-                    onToggleHistoryExpanded = { doneExpanded = !doneExpanded },
-                    onSelectFilter = onSelectRewardFilter,
-                    onAddAccount = { rewardsOverlay?.openAddAccount() },
-                    onAddCardForAccount = { accId -> rewardsOverlay?.openAddCard(accId) },
-                    onAddOfferForCard = { cardId -> rewardsOverlay?.openAddOffer(cardId) },
-                    onEditAccount = { rewardsOverlay?.openEditAccount(it) },
-                    onDuplicateAccountBlueprint = { rewardsOverlay?.duplicatingAccount = it },
-                    onMoveAccount = onMoveRewardAccount,
-                    onDeleteAccount = { rewardsOverlay?.confirmDeleteAccount = it },
-                    onEditCard = { rewardsOverlay?.openEditCard(it) },
-                    onDeleteCard = { rewardsOverlay?.confirmDeleteCard = it },
-                    onEditOffer = { rewardsOverlay?.openEditOffer(it) },
-                    onDuplicateOfferToCard = { rewardsOverlay?.duplicatingOffer = it },
-                    onDeleteOffer = { rewardsOverlay?.confirmDeleteOffer = it },
-                    onRedeemOffer = { rewardsOverlay?.redeemingOffer = it },
-                    onOpenOfferDetail = { rewardsOverlay?.detailOfferId = it.offer.id },
-                    onDecryptCode = onDecryptRewardCode,
-                    onToggleCodeUsed = onToggleRewardCodeUsed,
-                    onToast = onRewardToast,
-                    searchQuery = effectiveQuery,
-                    onOpenBlueprint = { acc, tab -> rewardsOverlay?.openBlueprintSheet(acc, tab) }
-                )
             }
         }
     }
@@ -688,41 +732,83 @@ private fun PlanSwipeRow(
     onClick: () -> Unit,
     onDelete: () -> Unit,
     subtitle: String? = null,
-    repeatBadge: String? = null
+    repeatBadge: String? = null,
+    modifier: Modifier = Modifier,
+    extraBadges: (@Composable () -> Unit)? = null
 ) {
     val colors = XTheme.colors
-    val haptics = LocalHapticFeedback.current
+    val xHaptics = rememberXHaptics()
     val dismissState = rememberSwipeToDismissBoxState(
-        confirmValueChange = {
-            if (it == SwipeToDismissBoxValue.EndToStart) {
-                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                onDelete()
-                true
-            } else false
+        confirmValueChange = { target ->
+            when (target) {
+                SwipeToDismissBoxValue.EndToStart -> {
+                    xHaptics.destructive()
+                    onDelete()
+                    true
+                }
+                SwipeToDismissBoxValue.StartToEnd -> {
+                    xHaptics.confirm()
+                    onToggle()
+                    false
+                }
+                else -> false
+            }
         },
-        positionalThreshold = { totalDistance -> totalDistance * 0.45f }
+        positionalThreshold = { totalDistance -> totalDistance * 0.40f }
+    )
+    val crossedThreshold = dismissState.targetValue != SwipeToDismissBoxValue.Settled
+    LaunchedEffect(crossedThreshold) {
+        if (crossedThreshold) xHaptics.tick()
+    }
+    val iconScale by animateFloatAsState(
+        targetValue = if (crossedThreshold) 1.22f else 0.88f,
+        animationSpec = spring(dampingRatio = 0.6f, stiffness = 460f),
+        label = "plan_swipe_icon_scale"
     )
 
     SwipeToDismissBox(
         state = dismissState,
-        enableDismissFromStartToEnd = false,
+        enableDismissFromStartToEnd = true,
+        enableDismissFromEndToStart = true,
+        modifier = modifier,
         backgroundContent = {
             val swipingToDelete = dismissState.dismissDirection == SwipeToDismissBoxValue.EndToStart ||
                 dismissState.targetValue == SwipeToDismissBoxValue.EndToStart
+            val swipingToComplete = dismissState.dismissDirection == SwipeToDismissBoxValue.StartToEnd ||
+                dismissState.targetValue == SwipeToDismissBoxValue.StartToEnd
             val shape = RoundedCornerShape(if (colors.isGlass) 20.dp else 12.dp)
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .clip(shape)
-                    .background(if (swipingToDelete) colors.destructiveMuted else Color.Transparent)
+                    .background(
+                        when {
+                            swipingToDelete -> colors.destructiveMuted
+                            swipingToComplete -> colors.successMuted
+                            else -> Color.Transparent
+                        }
+                    )
                     .padding(horizontal = 20.dp),
-                contentAlignment = Alignment.CenterEnd
+                contentAlignment = if (swipingToComplete) Alignment.CenterStart else Alignment.CenterEnd
             ) {
-                if (swipingToDelete) {
-                    Icon(
+                when {
+                    swipingToComplete -> Icon(
+                        Icons.Outlined.Check,
+                        contentDescription = if (checked) "Reopen" else "Complete",
+                        tint = colors.success,
+                        modifier = Modifier.graphicsLayer {
+                            scaleX = iconScale
+                            scaleY = iconScale
+                        }
+                    )
+                    swipingToDelete -> Icon(
                         Icons.Outlined.DeleteOutline,
                         contentDescription = "Delete",
-                        tint = colors.destructive
+                        tint = colors.destructive,
+                        modifier = Modifier.graphicsLayer {
+                            scaleX = iconScale
+                            scaleY = iconScale
+                        }
                     )
                 }
             }
@@ -736,7 +822,7 @@ private fun PlanSwipeRow(
                 XCheckbox(
                     checked = checked,
                     onCheckedChange = {
-                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        xHaptics.confirm()
                         onToggle()
                     },
                     contentDescription = "Toggle $title"
@@ -763,6 +849,10 @@ private fun PlanSwipeRow(
                     if (repeatBadge != null) {
                         Spacer(Modifier.size(4.dp))
                         XBadge(text = repeatBadge, variant = XBadgeVariant.Outline, leadingIcon = Icons.Outlined.Repeat)
+                    }
+                    if (extraBadges != null) {
+                        Spacer(Modifier.size(4.dp))
+                        extraBadges()
                     }
                 }
                 if (badge != null && badge.first.isNotBlank()) {

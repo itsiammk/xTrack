@@ -48,7 +48,21 @@ import com.example.data.prefs.AiModelTier
 import com.example.data.prefs.AppTimeZoneMode
 import com.example.data.prefs.LockTimeout
 import com.example.data.prefs.UserPrefs
+import com.example.domain.BeforeYouPayHint
+import com.example.domain.BuyVoucherMatch
+import com.example.domain.CardMilestoneHint
+import com.example.domain.CommandExecutor
 import com.example.domain.ExecutionUndoBatch
+import com.example.domain.ExpiryRescueItem
+import com.example.domain.GhostMoneyItem
+import com.example.domain.SafeToSpendSummary
+import com.example.domain.SalaryResetCandidate
+import com.example.domain.SmartInsightsEngine
+import com.example.domain.SmartNudge
+import com.example.domain.SubscriptionRadarItem
+import com.example.domain.WeeklyResetSummary
+import com.example.domain.export.BackupPreview
+import com.example.domain.export.JsonBackupManager
 import com.example.domain.sms.HistoricalSmsPreview
 import com.example.domain.sms.HistoricalSmsProgress
 import com.example.domain.sms.MerchantNormalizer
@@ -60,7 +74,13 @@ import com.example.domain.sms.SmsTrackedSenderCodec
 import com.example.domain.sms.TesterPreviewResult
 import com.example.domain.sms.TrackedSenderRule
 import com.example.domain.util.DateUtils
+import com.example.domain.util.MoneyUtils
 import com.example.platform.SmsCatchUpWorker
+import com.example.platform.XTrackNotificationListener
+import com.example.rewards.RewardAccountEntity
+import com.example.rewards.RewardCardEntity
+import com.example.rewards.RewardOfferEntity
+import com.example.rewards.RewardRedemptionEntity
 import com.example.ui.theme.AppColorTheme
 import com.example.ui.theme.ColorThemeMode
 import com.example.ui.theme.ThemeMode
@@ -78,6 +98,8 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 
@@ -173,7 +195,22 @@ data class XTrackUiState(
     val isScanningHistoricalPreview: Boolean = false,
     val historicalScanPreview: HistoricalSmsPreview? = null,
     val historicalScanProgress: HistoricalSmsProgress? = null,
-    val historicalScanError: String? = null
+    val historicalScanError: String? = null,
+    val isConfirmingReview: Boolean = false,
+    val safeToSpendSummary: SafeToSpendSummary? = null,
+    val smartNudges: List<SmartNudge> = emptyList(),
+    val buyVoucherMatches: Map<Long, BuyVoucherMatch> = emptyMap(),
+    val beforeYouPayHints: Map<Long, BeforeYouPayHint> = emptyMap(),
+    val subscriptionRadar: List<SubscriptionRadarItem> = emptyList(),
+    val ghostMoneyItems: List<GhostMoneyItem> = emptyList(),
+    val expiryRescueItems: List<ExpiryRescueItem> = emptyList(),
+    val cardMilestoneHints: List<CardMilestoneHint> = emptyList(),
+    val salaryResetCandidate: SalaryResetCandidate? = null,
+    val weeklyResetSummary: WeeklyResetSummary? = null,
+    val showSalaryResetModal: Boolean = false,
+    val showWeeklyResetSheet: Boolean = false,
+    val showSubscriptionRadarSheet: Boolean = false,
+    val activeCooldownItem: BuyItemEntity? = null
 ) {
     val activeAccounts: List<AccountEntity> get() = accounts.filter { !it.archived }
     val pendingInboxCount: Int
@@ -207,6 +244,7 @@ class XTrackViewModel(application: Application) : AndroidViewModel(application) 
     private var askDataJob: Job? = null
     private var historicalScanJob: Job? = null
     private var lastTodayNotifSignature: String? = null
+    private val confirmMutex = Mutex()
 
     init {
         viewModelScope.launch(Dispatchers.IO) {
@@ -289,8 +327,17 @@ class XTrackViewModel(application: Application) : AndroidViewModel(application) 
             }
         }
 
-        // Combine Room streams in two groups and run balance + signature math on Dispatchers.Default
+        // Combine Room streams + Rewards + Prefs and run balance + smart-insights math on Dispatchers.Default
         viewModelScope.launch {
+            val rewardRepo = container.rewardRepository
+            val rewardsCombined = combine(
+                rewardRepo.accountsFlow,
+                rewardRepo.cardsFlow,
+                rewardRepo.offersFlow,
+                rewardRepo.redemptionsFlow
+            ) { rAcc, rCards, rOffers, rRed ->
+                RewardSnapshotData(rAcc, rCards, rOffers, rRed)
+            }
             combine(
                 repo.accounts,
                 repo.categories,
@@ -313,7 +360,15 @@ class XTrackViewModel(application: Application) : AndroidViewModel(application) 
                 .combine(combine(repo.budgets, repo.inboxItems) { bud, inb -> bud to inb }) { (a, b), (bud, inb) ->
                     Triple(a, b, bud to inb)
                 }
-                .map { (a, b, c) ->
+                .combine(rewardsCombined) { core, rew -> core to rew }
+                .combine(prefsRepo.prefsFlow) { (core, rew), curPrefs ->
+                    Triple(core, rew, curPrefs)
+                }
+                .map { (core, rew, curPrefs) ->
+                    val (a, b, c) = core
+                    val budgets = c.first
+                    val inboxItems = c.second
+                    val activeAccounts = a.accounts.filter { !it.archived }
                     val accBalances = repo.computeAccountBalances(a.accounts, a.transactions, b.ledgerEntries)
                     val pplBalances = repo.computePersonBalances(a.people, b.ledgerEntries)
                     val today = DateUtils.todayEpochDay()
@@ -326,15 +381,106 @@ class XTrackViewModel(application: Application) : AndroidViewModel(application) 
                         b.buyItems.filter { !it.done && (it.dueType == BuyDueType.TODAY || (it.dueEpochDay != null && it.dueEpochDay <= today)) }
                             .forEach { append("b:${it.id}:${it.name}|") }
                     }
+                    val safeSummary = SmartInsightsEngine.computeSafeToSpend(
+                        accounts = activeAccounts,
+                        accountBalances = accBalances,
+                        transactions = a.transactions,
+                        recurringRules = b.recurringRules,
+                        todayEpochDay = today
+                    )
+                    val voucherMatches = SmartInsightsEngine.matchBuyItemsToVouchers(
+                        buyItems = b.buyItems,
+                        cards = rew.cards,
+                        offers = rew.offers,
+                        redemptions = rew.redemptions,
+                        todayEpochDay = today
+                    )
+                    val beforeYouPay = SmartInsightsEngine.buildBeforeYouPayHints(
+                        buyItems = b.buyItems,
+                        voucherMatches = voucherMatches,
+                        cards = rew.cards,
+                        offers = rew.offers,
+                        safeToSpendPaise = safeSummary.safeToSpendPaise
+                    )
+                    val subRadar = SmartInsightsEngine.detectSubscriptionRadar(
+                        transactions = a.transactions,
+                        todayEpochDay = today
+                    )
+                    val ghostMoney = SmartInsightsEngine.computeGhostMoney(
+                        people = a.people,
+                        ledgerEntries = b.ledgerEntries,
+                        todayEpochDay = today
+                    )
+                    val expiryRescues = SmartInsightsEngine.computeExpiryRescueItems(
+                        offers = rew.offers,
+                        cards = rew.cards,
+                        redemptions = rew.redemptions,
+                        voucherMatches = voucherMatches,
+                        buyItems = b.buyItems,
+                        todayEpochDay = today
+                    )
+                    val milestones = SmartInsightsEngine.computeCardMilestoneHints(
+                        cards = rew.cards,
+                        offers = rew.offers,
+                        redemptions = rew.redemptions,
+                        buyItems = b.buyItems,
+                        todayEpochDay = today
+                    )
+                    val salaryCandidate = SmartInsightsEngine.findSalaryResetCandidate(
+                        transactions = a.transactions,
+                        accounts = activeAccounts,
+                        accountBalances = accBalances,
+                        activeBudgetCount = budgets.size,
+                        lastSalaryPromptEpochDay = curPrefs.lastSalaryPromptEpochDay,
+                        todayEpochDay = today
+                    )
+                    val pendingCount = inboxItems.count {
+                        it.status == InboxStatus.UNPARSED ||
+                            it.status == InboxStatus.PARSING ||
+                            it.status == InboxStatus.READY_TO_REVIEW ||
+                            it.status == InboxStatus.FAILED
+                    }
+                    val weeklySummary = SmartInsightsEngine.buildWeeklyResetSummary(
+                        pendingInboxCount = pendingCount,
+                        people = a.people,
+                        ledgerEntries = b.ledgerEntries,
+                        offers = rew.offers,
+                        redemptions = rew.redemptions,
+                        todos = b.todos,
+                        reminders = b.reminders,
+                        transactions = a.transactions,
+                        todayEpochDay = today
+                    )
+                    val nudges = SmartInsightsEngine.computeSmartNudges(
+                        pendingInboxCount = pendingCount,
+                        expiryRescues = expiryRescues,
+                        ghostMoney = ghostMoney,
+                        subscriptionRadar = subRadar,
+                        salaryReset = salaryCandidate,
+                        buyItems = b.buyItems,
+                        lastWeeklyResetEpochDay = curPrefs.lastWeeklyResetEpochDay,
+                        dismissedNudgesJson = curPrefs.dismissedNudgesJson,
+                        todayEpochDay = today
+                    )
                     CombinedSnapshot(
                         a = a,
                         b = b,
-                        budgets = c.first,
-                        inboxItems = c.second,
+                        budgets = budgets,
+                        inboxItems = inboxItems,
                         accountBalances = accBalances,
                         personBalances = pplBalances,
                         today = today,
-                        notifSignature = sig
+                        notifSignature = sig,
+                        safeSummary = safeSummary,
+                        nudges = nudges,
+                        voucherMatches = voucherMatches,
+                        beforeYouPay = beforeYouPay,
+                        subscriptionRadar = subRadar,
+                        ghostMoney = ghostMoney,
+                        expiryRescues = expiryRescues,
+                        milestones = milestones,
+                        salaryCandidate = salaryCandidate,
+                        weeklySummary = weeklySummary
                     )
                 }
                 .flowOn(Dispatchers.Default)
@@ -356,7 +502,17 @@ class XTrackViewModel(application: Application) : AndroidViewModel(application) 
                             budgets = snap.budgets,
                             inboxItems = snap.inboxItems,
                             accountBalances = snap.accountBalances,
-                            personBalances = snap.personBalances
+                            personBalances = snap.personBalances,
+                            safeToSpendSummary = snap.safeSummary,
+                            smartNudges = snap.nudges,
+                            buyVoucherMatches = snap.voucherMatches,
+                            beforeYouPayHints = snap.beforeYouPay,
+                            subscriptionRadar = snap.subscriptionRadar,
+                            ghostMoneyItems = snap.ghostMoney,
+                            expiryRescueItems = snap.expiryRescues,
+                            cardMilestoneHints = snap.milestones,
+                            salaryResetCandidate = snap.salaryCandidate,
+                            weeklyResetSummary = snap.weeklySummary
                         )
                     }
                     if (snap.notifSignature != lastTodayNotifSignature) {
@@ -375,6 +531,13 @@ class XTrackViewModel(application: Application) : AndroidViewModel(application) 
                 }
         }
     }
+
+    private data class RewardSnapshotData(
+        val accounts: List<RewardAccountEntity>,
+        val cards: List<RewardCardEntity>,
+        val offers: List<RewardOfferEntity>,
+        val redemptions: List<RewardRedemptionEntity>
+    )
 
     private data class CoreDataA(
         val accounts: List<AccountEntity>,
@@ -400,7 +563,17 @@ class XTrackViewModel(application: Application) : AndroidViewModel(application) 
         val accountBalances: Map<Long, Long>,
         val personBalances: Map<Long, Long>,
         val today: Long,
-        val notifSignature: String
+        val notifSignature: String,
+        val safeSummary: SafeToSpendSummary,
+        val nudges: List<SmartNudge>,
+        val voucherMatches: Map<Long, BuyVoucherMatch>,
+        val beforeYouPay: Map<Long, BeforeYouPayHint>,
+        val subscriptionRadar: List<SubscriptionRadarItem>,
+        val ghostMoney: List<GhostMoneyItem>,
+        val expiryRescues: List<ExpiryRescueItem>,
+        val milestones: List<CardMilestoneHint>,
+        val salaryCandidate: SalaryResetCandidate?,
+        val weeklySummary: WeeklyResetSummary
     )
 
     fun emitToast(
@@ -479,6 +652,11 @@ class XTrackViewModel(application: Application) : AndroidViewModel(application) 
                 }
             }
 
+            if (currentPrefs.offlineOnlyMode) {
+                emitToast("Saved locally in Inbox (Offline-only AI mode). Tap Inbox to file or review.")
+                return@launch
+            }
+
             if (!container.connectivity.checkOnlineNow()) {
                 emitToast("Saved offline. I'll understand it when internet is back.")
                 return@launch
@@ -510,8 +688,21 @@ class XTrackViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun submitSharedTextOrLink(rawText: String) {
+        val clean = rawText.trim()
+        if (clean.isEmpty()) return
+        val extracted = if (clean.contains("http://", ignoreCase = true) || clean.contains("https://", ignoreCase = true)) {
+            SmartInsightsEngine.extractProductHintFromShareText(clean)
+        } else clean
+        submitComposer(extracted, isVoice = false, allowQuestionAutoRoute = false)
+    }
+
     fun submitReceiptImage(uri: Uri, hintText: String = "") {
         viewModelScope.launch {
+            if (_uiState.value.prefs.offlineOnlyMode) {
+                emitToast("Offline-only AI mode is enabled. Turn it off in Settings to scan receipt images.")
+                return@launch
+            }
             if (!container.connectivity.checkOnlineNow()) {
                 emitToast("Connect to the internet to scan receipts or screenshots.")
                 return@launch
@@ -647,15 +838,26 @@ class XTrackViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun confirmReview(ruleScope: RuleSaveScope = RuleSaveScope.ALWAYS_APPLY) {
+        if (_uiState.value.isConfirmingReview) return
         val session = _uiState.value.activeReview ?: return
         viewModelScope.launch {
-            executeAndFinalizeBatch(
-                inboxItem = session.inboxItem,
-                originalCommands = session.originalCommands,
-                confirmedCommands = session.commands,
-                quickSave = false,
-                ruleScope = ruleScope
-            )
+            confirmMutex.withLock {
+                if (_uiState.value.isConfirmingReview) return@withLock
+                val currentSession = _uiState.value.activeReview
+                if (currentSession == null || currentSession.inboxItem.id != session.inboxItem.id) return@withLock
+                _uiState.update { it.copy(isConfirmingReview = true) }
+                try {
+                    executeAndFinalizeBatch(
+                        inboxItem = currentSession.inboxItem,
+                        originalCommands = currentSession.originalCommands,
+                        confirmedCommands = currentSession.commands,
+                        quickSave = false,
+                        ruleScope = ruleScope
+                    )
+                } finally {
+                    _uiState.update { it.copy(isConfirmingReview = false) }
+                }
+            }
         }
     }
 
@@ -729,7 +931,7 @@ class XTrackViewModel(application: Application) : AndroidViewModel(application) 
             lastUndoBatch = batch
             batch.createdReminders.forEach { scheduler.schedule(it) }
             if (batch.touchedExpenseCategoryIds.isNotEmpty()) {
-                pipeline.evaluateBudgets(batch.touchedExpenseCategoryIds)
+                pipeline.evaluateBudgets(batch.touchedExpenseCategoryIds, batch.touchedExpenseEpochDays)
             }
             _uiState.update { it.copy(activeReview = null) }
             val ruleSuffix = when {
@@ -777,14 +979,23 @@ class XTrackViewModel(application: Application) : AndroidViewModel(application) 
         val batch = lastUndoBatch ?: return
         lastUndoBatch = null
         viewModelScope.launch {
-            executor.undoBatch(batch)
-            batch.createdReminderIds.forEach { scheduler.cancel(it) }
-            emitToast("Reverted ${batch.count} entries")
+            try {
+                executor.undoBatch(batch)
+                batch.createdReminderIds.forEach { scheduler.cancel(it) }
+                emitToast("Reverted ${batch.count} entries")
+            } catch (e: Exception) {
+                Log.e(TAG, "Undo batch failed", e)
+                emitToast("Couldn't undo: ${e.localizedMessage ?: "error"}")
+            }
         }
     }
 
     fun retryInboxItem(itemId: Long, editedRawText: String? = null) {
         viewModelScope.launch {
+            if (_uiState.value.prefs.offlineOnlyMode) {
+                emitToast("Offline-only AI mode is enabled. File manually or turn off Offline-only AI in Settings.")
+                return@launch
+            }
             if (!container.connectivity.checkOnlineNow()) {
                 emitToast("Still offline. Will retry when internet returns.")
                 return@launch
@@ -812,6 +1023,10 @@ class XTrackViewModel(application: Application) : AndroidViewModel(application) 
 
     fun retryAllWaiting(silent: Boolean = false) {
         viewModelScope.launch {
+            if (_uiState.value.prefs.offlineOnlyMode) {
+                if (!silent) emitToast("Offline-only AI mode is enabled in Settings.")
+                return@launch
+            }
             if (!container.connectivity.checkOnlineNow()) {
                 if (!silent) emitToast("You're offline. Will retry automatically once connected.")
                 return@launch
@@ -948,7 +1163,7 @@ class XTrackViewModel(application: Application) : AndroidViewModel(application) 
                 }
             }
             if (finalTx.type == TransactionType.EXPENSE && finalTx.categoryId != null) {
-                pipeline.evaluateBudgets(setOf(finalTx.categoryId))
+                pipeline.evaluateBudgets(setOf(finalTx.categoryId), setOf(finalTx.dateEpochDay))
             }
 
             val accName = _uiState.value.accounts.firstOrNull { it.id == finalTx.accountId }?.name
@@ -1566,6 +1781,15 @@ class XTrackViewModel(application: Application) : AndroidViewModel(application) 
         askDataJob?.cancel()
         askDataJob = viewModelScope.launch {
             try {
+                if (_uiState.value.prefs.offlineOnlyMode) {
+                    _uiState.update {
+                        it.copy(
+                            askDataLoading = false,
+                            askDataError = "Offline-only AI mode is enabled in Settings. Turn it off to ask cloud Gemini about your data."
+                        )
+                    }
+                    return@launch
+                }
                 if (!container.connectivity.checkOnlineNow()) {
                     _uiState.update {
                         it.copy(
@@ -1618,6 +1842,15 @@ class XTrackViewModel(application: Application) : AndroidViewModel(application) 
     fun refreshMonthlyBrief() {
         viewModelScope.launch {
             try {
+                if (_uiState.value.prefs.offlineOnlyMode) {
+                    _uiState.update {
+                        it.copy(
+                            isGeneratingBrief = false,
+                            monthlyBriefError = "Offline-only AI mode is enabled in Settings."
+                        )
+                    }
+                    return@launch
+                }
                 if (!container.connectivity.checkOnlineNow()) {
                     _uiState.update {
                         it.copy(
@@ -1713,17 +1946,26 @@ class XTrackViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun exportJsonBackup(includeRewardCodes: Boolean = true) {
+    fun inspectBackupJson(rawJson: String): BackupPreview = JsonBackupManager.inspectBackup(rawJson)
+
+    fun exportJsonBackup(includeRewardCodes: Boolean = true, codesPassphrase: String? = null) {
         viewModelScope.launch {
             _uiState.update { it.copy(isExporting = true) }
             try {
+                val cleanPass = codesPassphrase?.takeIf { it.isNotEmpty() }
                 val file = withContext(Dispatchers.IO) {
-                    container.jsonBackupManager.exportToFile(includeRewardCodes = includeRewardCodes)
+                    container.jsonBackupManager.exportToFile(
+                        includeRewardCodes = includeRewardCodes,
+                        codesPassphrase = cleanPass
+                    )
                 }
                 shareFile(file = file, mimeType = "application/json", title = "Share xTrack JSON backup")
                 emitToast(
-                    if (includeRewardCodes) "Backup ready to share (includes reward codes)"
-                    else "Backup ready to share"
+                    when {
+                        includeRewardCodes && cleanPass != null -> "Backup ready (reward codes AES-encrypted)"
+                        includeRewardCodes -> "Backup ready to share (includes reward codes)"
+                        else -> "Backup ready to share"
+                    }
                 )
             } catch (e: Exception) {
                 Log.e(TAG, "JSON export failed", e)
@@ -1734,11 +1976,15 @@ class XTrackViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun importJsonBackup(rawJson: String, replaceAll: Boolean) {
+    fun importJsonBackup(rawJson: String, replaceAll: Boolean, codesPassphrase: String? = null) {
         viewModelScope.launch {
             try {
                 val result = withContext(Dispatchers.IO) {
-                    container.jsonBackupManager.importFromJson(rawJson, replaceAll)
+                    container.jsonBackupManager.importFromJson(
+                        rawJson = rawJson,
+                        replaceAll = replaceAll,
+                        codesPassphrase = codesPassphrase
+                    )
                 }
                 repo.ensureDefaultsSeeded()
                 val restoredPrefs = prefsRepo.getCurrent()
@@ -1764,7 +2010,7 @@ class XTrackViewModel(application: Application) : AndroidViewModel(application) 
                 emitToast(msg)
             } catch (e: Exception) {
                 Log.e(TAG, "JSON import failed", e)
-                emitToast("Invalid backup file: ${e.localizedMessage ?: "could not parse JSON"}")
+                emitToast("Import failed: ${e.localizedMessage ?: "could not parse JSON"}")
             }
         }
     }
@@ -2283,4 +2529,147 @@ class XTrackViewModel(application: Application) : AndroidViewModel(application) 
             emitToast(if (enabled) "UPI/Bank notification capture enabled" else "Notification capture paused")
         }
     }
+
+    // ---- Smart Insights, Offline Mode & Interactive Nudges ----
+
+    fun setOfflineOnlyMode(enabled: Boolean) = viewModelScope.launch {
+        prefsRepo.setOfflineOnlyMode(enabled)
+        emitToast(
+            if (enabled) "Offline-only AI enabled — zero network calls"
+            else "Cloud Gemini parsing re-enabled"
+        )
+    }
+
+    fun setVoiceLanguageTag(tag: String) = viewModelScope.launch {
+        prefsRepo.setVoiceLanguageTag(tag)
+    }
+
+    fun setMonthlyIncomeHintPaise(paise: Long) = viewModelScope.launch {
+        prefsRepo.setMonthlyIncomeHintPaise(paise)
+        emitToast(
+            if (paise > 0L) "Saved monthly income hint for work-hours view"
+            else "Cleared monthly income hint"
+        )
+    }
+
+    fun toggleNotificationAllowlistPackage(pkg: String) = viewModelScope.launch {
+        val current = XTrackNotificationListener.allowedPackagesFromCsv(
+            _uiState.value.prefs.notificationAllowlistPackages
+        ).toMutableSet()
+        if (pkg in current) current.remove(pkg) else current.add(pkg)
+        prefsRepo.setNotificationAllowlistPackages(XTrackNotificationListener.encodeAllowlistCsv(current))
+    }
+
+    fun dismissSmartNudge(nudgeId: String) {
+        viewModelScope.launch {
+            val today = _uiState.value.todayEpochDay
+            val updated = SmartInsightsEngine.recordDismissedNudgeJson(
+                existingJson = _uiState.value.prefs.dismissedNudgesJson,
+                nudgeId = nudgeId,
+                todayEpochDay = today
+            )
+            prefsRepo.setDismissedNudgesJson(updated)
+        }
+    }
+
+    fun openSalaryResetModal() {
+        _uiState.update { it.copy(showSalaryResetModal = true) }
+    }
+
+    fun dismissSalaryResetModal() {
+        _uiState.update { it.copy(showSalaryResetModal = false) }
+    }
+
+    fun completeSalaryReset(
+        settleCardAmountPaise: Long?,
+        fromAccountId: Long?,
+        toCardAccountId: Long?
+    ) {
+        viewModelScope.launch {
+            val today = _uiState.value.todayEpochDay
+            if (settleCardAmountPaise != null && settleCardAmountPaise > 0L &&
+                fromAccountId != null && toCardAccountId != null && fromAccountId != toCardAccountId
+            ) {
+                repo.saveTransaction(
+                    TransactionEntity(
+                        type = TransactionType.TRANSFER,
+                        amountPaise = settleCardAmountPaise,
+                        accountId = fromAccountId,
+                        toAccountId = toCardAccountId,
+                        payee = "Card bill settlement",
+                        note = "Salary-day reset",
+                        dateEpochDay = today
+                    ),
+                    emptyList()
+                )
+            }
+            prefsRepo.setLastSalaryPromptEpochDay(today)
+            _uiState.update { it.copy(showSalaryResetModal = false) }
+            emitToast("Salary-day reset complete")
+        }
+    }
+
+    fun openWeeklyResetSheet() {
+        _uiState.update { it.copy(showWeeklyResetSheet = true) }
+    }
+
+    fun dismissWeeklyResetSheet() {
+        _uiState.update { it.copy(showWeeklyResetSheet = false) }
+    }
+
+    fun completeWeeklyReset() {
+        viewModelScope.launch {
+            val today = _uiState.value.todayEpochDay
+            prefsRepo.setLastWeeklyResetEpochDay(today)
+            _uiState.update { it.copy(showWeeklyResetSheet = false) }
+            emitToast("Weekly reset complete — clean slate for next week")
+        }
+    }
+
+    fun openSubscriptionRadarSheet() {
+        _uiState.update { it.copy(showSubscriptionRadarSheet = true) }
+    }
+
+    fun dismissSubscriptionRadarSheet() {
+        _uiState.update { it.copy(showSubscriptionRadarSheet = false) }
+    }
+
+    fun openCooldownDialog(item: BuyItemEntity) {
+        _uiState.update { it.copy(activeCooldownItem = item) }
+    }
+
+    fun dismissCooldownDialog() {
+        _uiState.update { it.copy(activeCooldownItem = null) }
+    }
+
+    fun toggleBuyCoolingOff(item: BuyItemEntity, startCooldown: Boolean) {
+        viewModelScope.launch {
+            val waitUntil = if (startCooldown) {
+                System.currentTimeMillis() + 72L * 60L * 60L * 1000L
+            } else {
+                null
+            }
+            repo.saveBuyItem(item.copy(impulseWaitUntilMillis = waitUntil))
+            _uiState.update { it.copy(activeCooldownItem = null) }
+            emitToast(
+                if (startCooldown) "Started 72-hour cool-off for \"${item.name}\""
+                else "Removed cool-off timer for \"${item.name}\""
+            )
+        }
+    }
+
+    fun snoozeReminderQuick(reminder: ReminderEntity, targetEpochDay: Long, targetTime24h: String) {
+        viewModelScope.launch {
+            val updated = reminder.copy(
+                epochDay = targetEpochDay,
+                timeOfDay = targetTime24h,
+                done = false
+            )
+            repo.saveReminder(updated)
+            scheduler.schedule(updated)
+            container.notifications.cancelReminderNotifications(updated.id)
+            emitToast("Snoozed to ${DateUtils.formatRelativeDay(targetEpochDay, _uiState.value.todayEpochDay)} · ${DateUtils.formatTime12h(targetTime24h)}")
+        }
+    }
 }
+

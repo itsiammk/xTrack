@@ -5,6 +5,7 @@ import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontSynthesis
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import com.example.R
@@ -33,11 +34,13 @@ enum class AppFontSize(
     L("L", "Larger & easier to read", 1.12f, 1.14f)
 }
 
+/**
+ * Bundled TTF files are static single-weight fonts (no `fvar` axis table).
+ * Registering only FontWeight.Normal lets Compose/Android synthesize true
+ * Medium/SemiBold/Bold weights cleanly instead of suppressing faux bold.
+ */
 private fun singleFileFontFamily(resId: Int): FontFamily = FontFamily(
-    Font(resId, FontWeight.Normal),
-    Font(resId, FontWeight.Medium),
-    Font(resId, FontWeight.SemiBold),
-    Font(resId, FontWeight.Bold)
+    Font(resId, FontWeight.Normal)
 )
 
 val InterFontFamily = singleFileFontFamily(R.font.inter)
@@ -73,6 +76,7 @@ fun typographyFor(appFont: AppFont, fontSize: AppFontSize = AppFontSize.M): Typo
         displaySmall = TextStyle(
             fontFamily = family,
             fontWeight = FontWeight.Bold,
+            fontSynthesis = FontSynthesis.All,
             fontSize = (28f * scale).sp,
             lineHeight = (34f * sizeScale).sp,
             letterSpacing = if (isMono) (-0.3).sp else (-0.6).sp,
@@ -82,6 +86,7 @@ fun typographyFor(appFont: AppFont, fontSize: AppFontSize = AppFontSize.M): Typo
         headlineLarge = TextStyle(
             fontFamily = family,
             fontWeight = FontWeight.SemiBold,
+            fontSynthesis = FontSynthesis.All,
             fontSize = (24f * scale).sp,
             lineHeight = (32f * sizeScale).sp,
             letterSpacing = tightTracking,
@@ -91,6 +96,7 @@ fun typographyFor(appFont: AppFont, fontSize: AppFontSize = AppFontSize.M): Typo
         titleLarge = TextStyle(
             fontFamily = family,
             fontWeight = FontWeight.SemiBold,
+            fontSynthesis = FontSynthesis.All,
             fontSize = (20f * scale).sp,
             lineHeight = (28f * sizeScale).sp,
             letterSpacing = mediumTracking,
@@ -99,6 +105,7 @@ fun typographyFor(appFont: AppFont, fontSize: AppFontSize = AppFontSize.M): Typo
         titleMedium = TextStyle(
             fontFamily = family,
             fontWeight = FontWeight.SemiBold,
+            fontSynthesis = FontSynthesis.All,
             fontSize = (16f * scale).sp,
             lineHeight = (24f * sizeScale).sp,
             letterSpacing = (-0.15).sp,
@@ -107,6 +114,7 @@ fun typographyFor(appFont: AppFont, fontSize: AppFontSize = AppFontSize.M): Typo
         titleSmall = TextStyle(
             fontFamily = family,
             fontWeight = FontWeight.Medium,
+            fontSynthesis = FontSynthesis.All,
             fontSize = (14f * scale).sp,
             lineHeight = (20f * sizeScale).sp,
             platformStyle = CompactPlatformStyle
@@ -114,6 +122,7 @@ fun typographyFor(appFont: AppFont, fontSize: AppFontSize = AppFontSize.M): Typo
         bodyLarge = TextStyle(
             fontFamily = family,
             fontWeight = FontWeight.Normal,
+            fontSynthesis = FontSynthesis.All,
             fontSize = (14f * scale).sp,
             lineHeight = (20f * sizeScale).sp,
             platformStyle = CompactPlatformStyle
@@ -121,6 +130,7 @@ fun typographyFor(appFont: AppFont, fontSize: AppFontSize = AppFontSize.M): Typo
         bodyMedium = TextStyle(
             fontFamily = family,
             fontWeight = FontWeight.Normal,
+            fontSynthesis = FontSynthesis.All,
             fontSize = (14f * scale).sp,
             lineHeight = (20f * sizeScale).sp,
             platformStyle = CompactPlatformStyle
@@ -128,6 +138,7 @@ fun typographyFor(appFont: AppFont, fontSize: AppFontSize = AppFontSize.M): Typo
         bodySmall = TextStyle(
             fontFamily = family,
             fontWeight = FontWeight.Normal,
+            fontSynthesis = FontSynthesis.All,
             fontSize = (12f * scale).sp,
             lineHeight = (16f * sizeScale).sp,
             platformStyle = CompactPlatformStyle
@@ -135,6 +146,7 @@ fun typographyFor(appFont: AppFont, fontSize: AppFontSize = AppFontSize.M): Typo
         labelLarge = TextStyle(
             fontFamily = family,
             fontWeight = FontWeight.Medium,
+            fontSynthesis = FontSynthesis.All,
             fontSize = (14f * scale).sp,
             lineHeight = (20f * sizeScale).sp,
             platformStyle = CompactPlatformStyle
@@ -142,6 +154,7 @@ fun typographyFor(appFont: AppFont, fontSize: AppFontSize = AppFontSize.M): Typo
         labelMedium = TextStyle(
             fontFamily = family,
             fontWeight = FontWeight.Medium,
+            fontSynthesis = FontSynthesis.All,
             fontSize = (12f * scale).sp,
             lineHeight = (16f * sizeScale).sp,
             platformStyle = CompactPlatformStyle
@@ -149,6 +162,7 @@ fun typographyFor(appFont: AppFont, fontSize: AppFontSize = AppFontSize.M): Typo
         labelSmall = TextStyle(
             fontFamily = family,
             fontWeight = FontWeight.Medium,
+            fontSynthesis = FontSynthesis.All,
             fontSize = (11f * scale).sp,
             lineHeight = (14f * sizeScale).sp,
             platformStyle = CompactPlatformStyle

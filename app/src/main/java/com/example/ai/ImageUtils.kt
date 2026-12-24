@@ -14,7 +14,17 @@ import kotlin.math.roundToInt
  * Always downsamples images to at most [MAX_DIMENSION_PX] so payloads stay crisp and well under 20MB.
  */
 object ImageUtils {
-    private const val MAX_DIMENSION_PX = 1280
+    const val MAX_DIMENSION_PX = 1280
+
+    fun scaleBitmapIfNeeded(bitmap: Bitmap, maxDim: Int = MAX_DIMENSION_PX): Pair<Bitmap, Boolean> {
+        val maxSide = max(bitmap.width, bitmap.height)
+        if (maxSide <= maxDim || maxSide <= 0) return bitmap to false
+        val scale = maxDim.toFloat() / maxSide.toFloat()
+        val newW = (bitmap.width * scale).roundToInt().coerceAtLeast(1)
+        val newH = (bitmap.height * scale).roundToInt().coerceAtLeast(1)
+        val scaled = Bitmap.createScaledBitmap(bitmap, newW, newH, true)
+        return scaled to (scaled !== bitmap)
+    }
 
     suspend fun decodeScaledBitmap(context: Context, uri: Uri): Bitmap? = withContext(Dispatchers.IO) {
         runCatching {
@@ -39,17 +49,9 @@ object ImageUtils {
                 BitmapFactory.decodeStream(stream, null, opts)
             } ?: return@runCatching null
 
-            val maxSide = max(decoded.width, decoded.height)
-            if (maxSide <= MAX_DIMENSION_PX) {
-                decoded
-            } else {
-                val scale = MAX_DIMENSION_PX.toFloat() / maxSide.toFloat()
-                val newW = (decoded.width * scale).roundToInt().coerceAtLeast(1)
-                val newH = (decoded.height * scale).roundToInt().coerceAtLeast(1)
-                val scaled = Bitmap.createScaledBitmap(decoded, newW, newH, true)
-                if (scaled !== decoded) decoded.recycle()
-                scaled
-            }
+            val (scaled, createdNew) = scaleBitmapIfNeeded(decoded, MAX_DIMENSION_PX)
+            if (createdNew) decoded.recycle()
+            scaled
         }.getOrNull()
     }
 }

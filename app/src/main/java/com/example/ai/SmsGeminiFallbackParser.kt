@@ -161,7 +161,7 @@ ${PromptSanitizer.UNTRUSTED_DATA_RULE}
         categories: List<CategoryEntity>
     ): SmsAiFallbackResult? {
         // Hard safety guard: never let an OTP text hit Gemini even if caller forgot to filter
-        if (SmsMessageFilter.evaluate(sender, body) is SmsFilterDecision.Ignore) return null
+        if (SmsMessageFilter.evaluate(sender, body, emptyList(), receivedAtMillis) is SmsFilterDecision.Ignore) return null
 
         // Redact PII locally (balances, account digits, UTR/ref, phone numbers, VPAs) before calling Gemini
         val scrubbed = SmsPiiScrubber.redact(body)
@@ -274,6 +274,8 @@ Pick the single best category from Allowed categories.
         modelFactory: (ModelAttemptSpec) -> GenerativeModel
     ): String? {
         val currentPrefs = runCatching { prefs.getCurrent() }.getOrNull()
+        if (currentPrefs?.offlineOnlyMode == true) return null
+        if (currentPrefs?.offlineOnlyMode == true) return null
         val tier = currentPrefs?.aiModelTier ?: AiModelTier.AUTO_FAST
         val chain = AiModelRouter.buildAttemptChain(
             tier = tier,

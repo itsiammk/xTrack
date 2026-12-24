@@ -37,8 +37,10 @@ import androidx.compose.material.icons.outlined.CheckCircleOutline
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.PeopleOutline
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -69,6 +71,7 @@ import com.example.domain.util.DateUtils
 import com.example.domain.util.MoneyUtils
 import com.example.ui.AddSheetRequest
 import com.example.ui.XTrackUiState
+import com.example.ui.components.AnimatedRupeeText
 import com.example.ui.components.SelectOption
 import com.example.ui.components.XBadge
 import com.example.ui.components.XBadgeVariant
@@ -76,6 +79,7 @@ import com.example.ui.components.XButton
 import com.example.ui.components.XButtonSize
 import com.example.ui.components.XButtonVariant
 import com.example.ui.components.XCard
+import com.example.ui.components.XCelebrationSweep
 import com.example.ui.components.XDatePickerSheet
 import com.example.ui.components.XDialog
 import com.example.ui.components.XEmptyState
@@ -85,6 +89,7 @@ import com.example.ui.components.XSelectSheet
 import com.example.ui.components.XSelectTrigger
 import com.example.ui.components.XSeparator
 import com.example.ui.components.XSheet
+import com.example.ui.components.privacyMaskedMoney
 import com.example.ui.theme.TabularNumberStyle
 import com.example.ui.theme.XTheme
 import kotlin.math.abs
@@ -95,6 +100,7 @@ fun PeopleScreen(
     state: XTrackUiState,
     showAddPersonTrigger: Boolean,
     onDismissAddPerson: () -> Unit,
+    onOpenSettings: () -> Unit = {},
     onSelectPerson: (Long?) -> Unit,
     onCreatePerson: (String, String) -> Unit,
     onUpdatePerson: (PersonEntity, String, String) -> Unit = { _, _, _ -> },
@@ -116,7 +122,8 @@ fun PeopleScreen(
                         state = state,
                         selectedPersonId = selectedPerson?.id,
                         onSelectPerson = onSelectPerson,
-                        onOpenAddLedger = onOpenAddLedger
+                        onOpenAddLedger = onOpenAddLedger,
+                        onOpenSettings = onOpenSettings
                     )
                 }
                 Box(
@@ -205,7 +212,8 @@ fun PeopleScreen(
                         state = state,
                         selectedPersonId = null,
                         onSelectPerson = onSelectPerson,
-                        onOpenAddLedger = onOpenAddLedger
+                        onOpenAddLedger = onOpenAddLedger,
+                        onOpenSettings = onOpenSettings
                     )
                 }
             }
@@ -216,7 +224,7 @@ fun PeopleScreen(
         var name by remember { mutableStateOf("") }
         var aliases by remember { mutableStateOf("") }
         var err by remember { mutableStateOf<String?>(null) }
-        XSheet(onDismiss = onDismissAddPerson, title = "Add person") {
+        XSheet(onDismiss = onDismissAddPerson, title = "Add person", scrollable = true) {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 XInput(value = name, onValueChange = { name = it; err = null }, label = "Name", placeholder = "e.g. Kamlesh", errorText = err)
                 XInput(value = aliases, onValueChange = { aliases = it }, label = "Aliases (optional)", placeholder = "Comma-separated nicknames")
@@ -238,8 +246,10 @@ private fun PeopleListPane(
     state: XTrackUiState,
     selectedPersonId: Long?,
     onSelectPerson: (Long?) -> Unit,
-    onOpenAddLedger: (AddSheetRequest) -> Unit
+    onOpenAddLedger: (AddSheetRequest) -> Unit,
+    onOpenSettings: () -> Unit = {}
 ) {
+    val context = LocalContext.current
     val colors = XTheme.colors
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var filterMode by rememberSaveable { mutableIntStateOf(0) } // 0=All, 1=Owes you, 2=You owe
@@ -248,6 +258,11 @@ private fun PeopleListPane(
     }
     val totalIOwe = remember(state.personBalances) {
         state.personBalances.values.filter { it < 0L }.sumOf { -it }
+    }
+    val duplicateLowerNames = remember(state.people) {
+        state.people.groupBy { it.name.trim().lowercase() }
+            .filter { it.value.size > 1 }
+            .keys
     }
     val filteredPeople = remember(state.people, state.personBalances, searchQuery, filterMode) {
         val q = searchQuery.trim().lowercase()
@@ -276,7 +291,23 @@ private fun PeopleListPane(
         verticalArrangement = Arrangement.spacedBy(dimens.sectionSpacing)
     ) {
         item {
-            Text("People", style = MaterialTheme.typography.titleLarge, color = colors.foreground)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text("People", style = MaterialTheme.typography.titleLarge, color = colors.foreground)
+                IconButton(
+                    onClick = onOpenSettings,
+                    modifier = Modifier.size(48.dp).testTag("people_settings_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Settings,
+                        contentDescription = "Open Settings",
+                        tint = colors.foreground
+                    )
+                }
+            }
         }
 
         item {
@@ -288,20 +319,76 @@ private fun PeopleListPane(
                     Column(modifier = Modifier.weight(1f)) {
                         Text("You are owed", style = MaterialTheme.typography.bodySmall, color = colors.mutedForeground)
                         Spacer(Modifier.height(4.dp))
-                        Text(
-                            text = MoneyUtils.formatInr(totalOwedToMe),
-                            style = MaterialTheme.typography.titleLarge.merge(TabularNumberStyle),
+                        AnimatedRupeeText(
+                            amountPaise = totalOwedToMe,
+                            style = MaterialTheme.typography.titleLarge,
                             color = if (totalOwedToMe > 0L) colors.success else colors.foreground
                         )
                     }
                     Column(modifier = Modifier.weight(1f)) {
                         Text("You owe", style = MaterialTheme.typography.bodySmall, color = colors.mutedForeground)
                         Spacer(Modifier.height(4.dp))
-                        Text(
-                            text = MoneyUtils.formatInr(totalIOwe),
-                            style = MaterialTheme.typography.titleLarge.merge(TabularNumberStyle),
+                        AnimatedRupeeText(
+                            amountPaise = totalIOwe,
+                            style = MaterialTheme.typography.titleLarge,
                             color = if (totalIOwe > 0L) colors.destructive else colors.foreground
                         )
+                    }
+                }
+            }
+        }
+
+        // Feature #5: Ghost Money payday/overdue check-in card
+        state.ghostMoneyItems.firstOrNull()?.let { ghost ->
+            item(key = "people_ghost_money_card") {
+                XCard(
+                    onClick = { onSelectPerson(ghost.person.id) },
+                    contentPadding = 12.dp,
+                    modifier = Modifier.testTag("people_ghost_money_card")
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.NotificationsActive,
+                            contentDescription = null,
+                            tint = colors.warning,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = "${ghost.person.name} · ${privacyMaskedMoney(MoneyUtils.formatInr(ghost.netOwedToMePaise))}",
+                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = colors.foreground
+                            )
+                            Text(
+                                text = if (ghost.isPaydayPriority) {
+                                    "Payday window · ${ghost.daysOpen}d open"
+                                } else {
+                                    "Pending for ${ghost.daysOpen} days"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.mutedForeground
+                            )
+                        }
+                        XButton(
+                            onClick = {
+                                val share = Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(Intent.EXTRA_TEXT, ghost.gentleHinglishMessage)
+                                }
+                                runCatching {
+                                    context.startActivity(Intent.createChooser(share, "Send gentle check-in"))
+                                }
+                            },
+                            variant = XButtonVariant.Outline,
+                            size = XButtonSize.Sm,
+                            modifier = Modifier.testTag("people_ghost_ping_btn")
+                        ) {
+                            Text("Ping gently")
+                        }
                     }
                 }
             }
@@ -364,9 +451,13 @@ private fun PeopleListPane(
                 XCard(
                     onClick = { onSelectPerson(person.id) },
                     contentPadding = 12.dp,
-                    modifier = if (isSelected) {
-                        Modifier.border(1.5.dp, colors.primary, androidx.compose.foundation.shape.RoundedCornerShape(if (colors.isGlass || colors.isAurora) 18.dp else 12.dp))
-                    } else Modifier
+                    modifier = Modifier
+                        .animateItem()
+                        .then(
+                            if (isSelected) {
+                                Modifier.border(1.5.dp, colors.primary, androidx.compose.foundation.shape.RoundedCornerShape(if (colors.isGlass || colors.isAurora) 18.dp else 12.dp))
+                            } else Modifier
+                        )
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -388,11 +479,19 @@ private fun PeopleListPane(
                             )
                         }
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = person.name,
-                                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
-                                color = colors.foreground
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = person.name,
+                                    style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                                    color = colors.foreground
+                                )
+                                if (person.name.trim().lowercase() in duplicateLowerNames) {
+                                    XBadge(text = "Same name", variant = XBadgeVariant.Warning)
+                                }
+                            }
                             if (person.aliases.isNotBlank()) {
                                 Text(
                                     text = person.aliases,
@@ -403,11 +502,11 @@ private fun PeopleListPane(
                         }
                         when {
                             bal > 0L -> XBadge(
-                                text = "owes you ${MoneyUtils.formatInr(bal)}",
+                                text = "owes you ${privacyMaskedMoney(MoneyUtils.formatInr(bal))}",
                                 variant = XBadgeVariant.Success
                             )
                             bal < 0L -> XBadge(
-                                text = "you owe ${MoneyUtils.formatInr(-bal)}",
+                                text = "you owe ${privacyMaskedMoney(MoneyUtils.formatInr(-bal))}",
                                 variant = XBadgeVariant.Destructive
                             )
                             else -> XBadge(text = "settled", variant = XBadgeVariant.Secondary)
@@ -510,9 +609,9 @@ private fun PersonDetailView(
                         color = colors.mutedForeground
                     )
                     Spacer(Modifier.height(4.dp))
-                    Text(
-                        text = MoneyUtils.formatInr(abs(balance)),
-                        style = MaterialTheme.typography.headlineLarge.merge(TabularNumberStyle),
+                    AnimatedRupeeText(
+                        amountPaise = abs(balance),
+                        style = MaterialTheme.typography.headlineLarge,
                         color = when {
                             balance > 0L -> colors.success
                             balance < 0L -> colors.destructive
@@ -564,6 +663,16 @@ private fun PersonDetailView(
                 }
             }
 
+            if (balance == 0L && entries.isNotEmpty()) {
+                item(key = "person_settled_celebration") {
+                    XCelebrationSweep(
+                        title = "All settled",
+                        subtitle = "₹0 pending with ${person.name}",
+                        triggerKey = "settled_${person.id}_${entries.size}"
+                    )
+                }
+            }
+
             if (entries.isEmpty()) {
                 item {
                     XEmptyState(
@@ -587,7 +696,8 @@ private fun PersonDetailView(
                     }
                     XCard(
                         onClick = { onOpenAddLedger(le) },
-                        contentPadding = 12.dp
+                        contentPadding = 12.dp,
+                        modifier = Modifier.animateItem()
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -606,7 +716,7 @@ private fun PersonDetailView(
                                 )
                             }
                             Text(
-                                text = MoneyUtils.formatInr(le.amountPaise),
+                                text = privacyMaskedMoney(MoneyUtils.formatInr(le.amountPaise)),
                                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold).merge(TabularNumberStyle),
                                 color = amtColor
                             )
@@ -639,7 +749,8 @@ private fun PersonDetailView(
 
         XSheet(
             onDismiss = { showSettleSheet = false },
-            title = if (isReceiving) "Settle · ${person.name} pays you" else "Settle · You pay ${person.name}"
+            title = if (isReceiving) "Settle · ${person.name} pays you" else "Settle · You pay ${person.name}",
+            scrollable = true
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 XInput(
@@ -705,7 +816,7 @@ private fun PersonDetailView(
         var editName by remember(person.id, person.name) { mutableStateOf(person.name) }
         var editAliases by remember(person.id, person.aliases) { mutableStateOf(person.aliases) }
         var editErr by remember { mutableStateOf<String?>(null) }
-        XSheet(onDismiss = { showEditPersonSheet = false }, title = "Edit person") {
+        XSheet(onDismiss = { showEditPersonSheet = false }, title = "Edit person", scrollable = true) {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 XInput(
                     value = editName,

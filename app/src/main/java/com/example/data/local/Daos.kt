@@ -219,7 +219,20 @@ interface LedgerEntryDao {
 
     @Query("DELETE FROM ledger_entries")
     suspend fun deleteAll()
+
+    @Query(
+        "SELECT personId AS personId, " +
+            "COALESCE(SUM(CASE WHEN kind = 'LEND' OR kind = 'REPAY_PAID' THEN amountPaise " +
+            "WHEN kind = 'BORROW' OR kind = 'REPAY_RECEIVED' THEN -amountPaise ELSE 0 END), 0) AS netPaise " +
+            "FROM ledger_entries GROUP BY personId"
+    )
+    suspend fun getPersonNetBalances(): List<PersonNetBalanceRow>
 }
+
+data class PersonNetBalanceRow(
+    val personId: Long,
+    val netPaise: Long
+)
 
 @Dao
 interface RecurringRuleDao {

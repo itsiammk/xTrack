@@ -217,7 +217,14 @@ class XTrackRepository(val db: XTrackDatabase) {
                     completedAt = now
                 )
                 val historyId = db.reminderDao().insert(historyEntry)
-                val nextDay = DateUtils.nextReminderEpochDay(reminder.epochDay, reminder.repeat, anchor)
+                var nextDay = DateUtils.nextReminderEpochDay(reminder.epochDay, reminder.repeat, anchor)
+                var guard = 0
+                while (DateUtils.toLocalTriggerMillis(nextDay, reminder.timeOfDay) <= now && guard < 400) {
+                    val advanced = DateUtils.nextReminderEpochDay(nextDay, reminder.repeat, anchor)
+                    if (advanced == nextDay) break
+                    nextDay = advanced
+                    guard++
+                }
                 val nextActive = reminder.copy(
                     epochDay = nextDay,
                     done = false,

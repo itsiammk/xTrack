@@ -33,6 +33,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -151,7 +152,7 @@ fun AddEditRewardAccountSheet(
     onSaveAndAddCard: ((RewardAccountEntity) -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
-    var name by remember(editing) { mutableStateOf(editing?.name.orEmpty()) }
+    var name by rememberSaveable(editing?.id) { mutableStateOf(editing?.name.orEmpty()) }
 
     fun submit(addCardNext: Boolean) {
         val clean = name.trim()
@@ -167,7 +168,8 @@ fun AddEditRewardAccountSheet(
 
     XSheet(
         onDismiss = onDismiss,
-        title = if (editing == null) "Add account" else "Rename account"
+        title = if (editing == null) "Add account" else "Rename account",
+        scrollable = true
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             XInput(
@@ -213,10 +215,10 @@ fun DuplicateAccountBlueprintSheet(
     val cardWord = if (cardCount == 1) "card" else "cards"
     val offerWord = if (offerCount == 1) "offer" else "offers"
 
-    var newName by remember(sourceAccountUi.account.id) {
+    var newName by rememberSaveable(sourceAccountUi.account.id) {
         mutableStateOf("${sourceAccountUi.account.name} (Copy)")
     }
-    var keepLast4 by remember(sourceAccountUi.account.id) { mutableStateOf(false) }
+    var keepLast4 by rememberSaveable(sourceAccountUi.account.id) { mutableStateOf(false) }
 
     fun submit() {
         val clean = newName.trim()
@@ -228,7 +230,8 @@ fun DuplicateAccountBlueprintSheet(
     XSheet(
         onDismiss = onDismiss,
         title = "Copy account blueprint",
-        subtitle = "From ${sourceAccountUi.account.name} · $cardCount $cardWord, $offerCount $offerWord"
+        subtitle = "From ${sourceAccountUi.account.name} · $cardCount $cardWord, $offerCount $offerWord",
+        scrollable = true
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(
@@ -291,7 +294,7 @@ fun AddEditRewardCardSheet(
     onDismiss: () -> Unit
 ) {
     // Do NOT key on `accounts` so creating an account inline doesn't wipe out the selected accountId!
-    var accountId by remember(editing, preselectedAccountId) {
+    var accountId by rememberSaveable(editing?.id, preselectedAccountId) {
         mutableLongStateOf(
             editing?.accountId
                 ?: preselectedAccountId
@@ -305,10 +308,10 @@ fun AddEditRewardCardSheet(
         }
     }
 
-    var name by remember(editing) { mutableStateOf(editing?.name.orEmpty()) }
-    var cardType by remember(editing) { mutableStateOf(editing?.type ?: RewardCardType.CREDIT) }
-    var last4 by remember(editing) { mutableStateOf(editing?.last4.orEmpty()) }
-    var showAccountPicker by remember { mutableStateOf(false) }
+    var name by rememberSaveable(editing?.id) { mutableStateOf(editing?.name.orEmpty()) }
+    var cardType by rememberSaveable(editing?.id) { mutableStateOf(editing?.type ?: RewardCardType.CREDIT) }
+    var last4 by rememberSaveable(editing?.id) { mutableStateOf(editing?.last4.orEmpty()) }
+    var showAccountPicker by rememberSaveable { mutableStateOf(false) }
 
     val selectedAccName = accounts.firstOrNull { it.id == accountId }?.name.orEmpty()
 
@@ -428,7 +431,7 @@ fun AddEditRewardOfferSheet(
     val today = remember { RewardCycleCalculator.todayEpochDay() }
     val accountNameById = remember(accounts) { accounts.associate { it.id to it.name } }
 
-    var cardId by remember(editing, preselectedCardId) {
+    var cardId by rememberSaveable(editing?.id, preselectedCardId) {
         mutableLongStateOf(
             editing?.cardId
                 ?: preselectedCardId
@@ -442,23 +445,23 @@ fun AddEditRewardOfferSheet(
         }
     }
 
-    var title by remember(editing) { mutableStateOf(editing?.title.orEmpty()) }
-    var frequency by remember(editing) { mutableStateOf(editing?.frequency ?: RewardFrequency.MONTHLY) }
-    var customMonthsText by remember(editing) {
+    var title by rememberSaveable(editing?.id) { mutableStateOf(editing?.title.orEmpty()) }
+    var frequency by rememberSaveable(editing?.id) { mutableStateOf(editing?.frequency ?: RewardFrequency.MONTHLY) }
+    var customMonthsText by rememberSaveable(editing?.id) {
         mutableStateOf((editing?.customIntervalMonths ?: 2).toString())
     }
-    var cycleBasis by remember(editing) { mutableStateOf(editing?.cycleBasis ?: RewardCycleBasis.CALENDAR) }
-    var anchorDate by remember(editing) {
+    var cycleBasis by rememberSaveable(editing?.id) { mutableStateOf(editing?.cycleBasis ?: RewardCycleBasis.CALENDAR) }
+    var anchorDate by rememberSaveable(editing?.id) {
         mutableStateOf<Long?>(editing?.anchorDate ?: today)
     }
-    var valueText by remember(editing) {
+    var valueText by rememberSaveable(editing?.id) {
         mutableStateOf(editing?.valueInr?.toString().orEmpty())
     }
-    var notes by remember(editing) { mutableStateOf(editing?.notes.orEmpty()) }
-    var isActive by remember(editing) { mutableStateOf(editing?.isActive ?: true) }
+    var notes by rememberSaveable(editing?.id) { mutableStateOf(editing?.notes.orEmpty()) }
+    var isActive by rememberSaveable(editing?.id) { mutableStateOf(editing?.isActive ?: true) }
 
-    var showCardPicker by remember { mutableStateOf(false) }
-    var showDatePicker by remember { mutableStateOf(false) }
+    var showCardPicker by rememberSaveable { mutableStateOf(false) }
+    var showDatePicker by rememberSaveable { mutableStateOf(false) }
 
     val selectedCard = cards.firstOrNull { it.id == cardId }
     val selectedCardLabel = selectedCard?.let { c ->

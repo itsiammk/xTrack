@@ -106,7 +106,11 @@ data class ProposedCommand(
     val rewardExpiryEpochDay: Long? = null,
     val isLocalFastDraft: Boolean = false,
     val missingRequired: List<String> = emptyList(),
-    val possibleDuplicate: Boolean = false
+    val possibleDuplicate: Boolean = false,
+    val ambiguousPeopleNames: List<String> = emptyList(),
+    val linkedBuyId: Long? = null,
+    val voucherSavedPaise: Long = 0L,
+    val splitPeopleNames: List<String> = emptyList()
 ) {
     /**
      * Computes currently missing required fields strictly from the command's current state
@@ -276,6 +280,8 @@ object CommandJsonCodec {
             cmd.rewardCode?.let { o.put("reward_code", it) }
             cmd.rewardExpiryEpochDay?.let { o.put("reward_expiry", DateUtils.formatIsoDate(it)) }
             if (cmd.isLocalFastDraft) o.put("is_local_draft", true)
+            cmd.linkedBuyId?.let { o.put("linked_buy_id", it) }
+            if (cmd.voucherSavedPaise > 0L) o.put("voucher_saved_paise", cmd.voucherSavedPaise)
             if (cmd.missingRequired.isNotEmpty()) {
                 o.put("missing_required", JSONArray(cmd.missingRequired))
             }
@@ -490,7 +496,11 @@ object CommandJsonCodec {
                         rewardCode = optNullableString(o, "reward_code"),
                         rewardExpiryEpochDay = rewardExpiryEpoch,
                         isLocalFastDraft = o.optBoolean("is_local_draft", false),
-                        missingRequired = missingReq
+                        missingRequired = missingReq,
+                        linkedBuyId = if (o.has("linked_buy_id") && !o.isNull("linked_buy_id")) {
+                            o.optLong("linked_buy_id", -1L).takeIf { it > 0L }
+                        } else null,
+                        voucherSavedPaise = o.optLong("voucher_saved_paise", 0L).coerceAtLeast(0L)
                     )
                 )
             }

@@ -1,13 +1,25 @@
 package com.example.domain.util
 
+import java.math.BigDecimal
+import java.math.RoundingMode
 import kotlin.math.abs
-import kotlin.math.roundToLong
 
 object MoneyUtils {
+
+    private fun safeAbsParts(paise: Long): Triple<Boolean, Long, Long> {
+        if (paise == Long.MIN_VALUE) {
+            val max = Long.MAX_VALUE
+            return Triple(true, max / 100L, max % 100L)
+        }
+        val isNeg = paise < 0L
+        val absPaise = abs(paise)
+        return Triple(isNeg, absPaise / 100L, absPaise % 100L)
+    }
 
     /**
      * Formats integer paise in INR with Indian digit grouping (e.g. 1,00,000).
      * Automatically appends decimals only when paise % 100 != 0 or [forceDecimals] is true.
+     * Guards safely against [Long.MIN_VALUE].
      */
     fun formatInr(
         paise: Long,
@@ -15,10 +27,9 @@ object MoneyUtils {
         showPlus: Boolean = false,
         forceMinus: Boolean = false
     ): String {
-        val isNeg = paise < 0 || forceMinus
-        val absPaise = abs(paise)
-        val rupees = absPaise / 100L
-        val remPaise = absPaise % 100L
+        val (rawNeg, rupees, remPaise) = safeAbsParts(paise)
+        val isNeg = rawNeg || forceMinus
+        val nonZero = paise != 0L
         val grouped = groupIndian(rupees)
         val decPart = if (forceDecimals || remPaise != 0L) {
             ".${remPaise.toString().padStart(2, '0')}"
@@ -26,26 +37,24 @@ object MoneyUtils {
             ""
         }
         val sign = when {
-            isNeg && absPaise > 0L -> "-"
-            showPlus && absPaise > 0L -> "+"
+            isNeg && nonZero -> "-"
+            showPlus && nonZero -> "+"
             else -> ""
         }
         return "${sign}₹$grouped$decPart"
     }
 
-    fun formatExpense(paise: Long): String = formatInr(abs(paise))
+    fun formatExpense(paise: Long): String = formatInr(if (paise == Long.MIN_VALUE) Long.MAX_VALUE else abs(paise))
 
-    fun formatIncome(paise: Long): String = formatInr(abs(paise))
+    fun formatIncome(paise: Long): String = formatInr(if (paise == Long.MIN_VALUE) Long.MAX_VALUE else abs(paise))
 
     fun formatRupeesPlain(paise: Long): String {
-        val absPaise = abs(paise)
-        val rupees = absPaise / 100L
-        val rem = absPaise % 100L
+        val (_, rupees, rem) = safeAbsParts(paise)
         return if (rem == 0L) rupees.toString() else "$rupees.${rem.toString().padStart(2, '0')}"
     }
 
     fun groupIndian(number: Long): String {
-        val str = abs(number).toString()
+        val str = if (number == Long.MIN_VALUE) Long.MAX_VALUE.toString() else abs(number).toString()
         if (str.length <= 3) return str
         val lastThree = str.substring(str.length - 3)
         var rest = str.substring(0, str.length - 3)
@@ -59,95 +68,111 @@ object MoneyUtils {
     }
 
     private val numberWords = mapOf(
-        "ek" to 1.0, "one" to 1.0,
-        "do" to 2.0, "two" to 2.0,
-        "teen" to 3.0, "three" to 3.0,
-        "chaar" to 4.0, "char" to 4.0, "four" to 4.0,
-        "paanch" to 5.0, "panch" to 5.0, "five" to 5.0,
-        "chhe" to 6.0, "che" to 6.0, "six" to 6.0,
-        "saat" to 7.0, "sat" to 7.0, "seven" to 7.0,
-        "aath" to 8.0, "ath" to 8.0, "eight" to 8.0,
-        "nau" to 9.0, "nine" to 9.0,
-        "das" to 10.0, "ten" to 10.0,
-        "gyarah" to 11.0, "barah" to 12.0, "pandrah" to 15.0,
-        "bees" to 20.0, "pachis" to 25.0, "pachees" to 25.0,
-        "tees" to 30.0, "chalis" to 40.0, "pachas" to 50.0,
-        "saath" to 60.0, "sattar" to 70.0, "assi" to 80.0, "nabbe" to 90.0,
-        "dedh" to 1.5, "dhai" to 2.5, "sadhe" to 0.5
+        "ek" to BigDecimal("1"), "one" to BigDecimal("1"),
+        "do" to BigDecimal("2"), "two" to BigDecimal("2"),
+        "teen" to BigDecimal("3"), "three" to BigDecimal("3"),
+        "chaar" to BigDecimal("4"), "char" to BigDecimal("4"), "four" to BigDecimal("4"),
+        "paanch" to BigDecimal("5"), "panch" to BigDecimal("5"), "five" to BigDecimal("5"),
+        "chhe" to BigDecimal("6"), "che" to BigDecimal("6"), "six" to BigDecimal("6"),
+        "saat" to BigDecimal("7"), "sat" to BigDecimal("7"), "seven" to BigDecimal("7"),
+        "aath" to BigDecimal("8"), "ath" to BigDecimal("8"), "eight" to BigDecimal("8"),
+        "nau" to BigDecimal("9"), "nine" to BigDecimal("9"),
+        "das" to BigDecimal("10"), "ten" to BigDecimal("10"),
+        "gyarah" to BigDecimal("11"), "barah" to BigDecimal("12"), "pandrah" to BigDecimal("15"),
+        "bees" to BigDecimal("20"), "pachis" to BigDecimal("25"), "pachees" to BigDecimal("25"),
+        "tees" to BigDecimal("30"), "chalis" to BigDecimal("40"), "pachas" to BigDecimal("50"),
+        "saath" to BigDecimal("60"), "sattar" to BigDecimal("70"), "assi" to BigDecimal("80"), "nabbe" to BigDecimal("90"),
+        "dedh" to BigDecimal("1.5"), "dhai" to BigDecimal("2.5"), "sadhe" to BigDecimal("0.5")
     )
 
     private val multipliers = mapOf(
-        "sau" to 100.0, "hundred" to 100.0,
-        "hazaar" to 1_000.0, "hazar" to 1_000.0, "thousand" to 1_000.0, "k" to 1_000.0,
-        "lakh" to 100_000.0, "lakhs" to 100_000.0, "lac" to 100_000.0, "lacs" to 100_000.0, "l" to 100_000.0,
-        "crore" to 10_000_000.0, "crores" to 10_000_000.0, "cr" to 10_000_000.0
+        "sau" to BigDecimal("100"), "hundred" to BigDecimal("100"),
+        "hazaar" to BigDecimal("1000"), "hazar" to BigDecimal("1000"), "thousand" to BigDecimal("1000"), "k" to BigDecimal("1000"),
+        "lakh" to BigDecimal("100000"), "lakhs" to BigDecimal("100000"), "lac" to BigDecimal("100000"), "lacs" to BigDecimal("100000"), "l" to BigDecimal("100000"),
+        "crore" to BigDecimal("10000000"), "crores" to BigDecimal("10000000"), "cr" to BigDecimal("10000000")
+    )
+
+    private val CURRENCY_WORD_REGEX = Regex("""(?i)\b(?:rupees|rupee|rupaye|rs\.?|inr)\b""")
+    private val VALID_NUMBER_GROUP_REGEX = Regex("""^[+-]?(?:\d+(?:\.\d+)?|\d{1,3}(?:,\d{2})*,\d{3}(?:\.\d+)?|\d{1,3}(?:,\d{3})+(?:\.\d+)?)$""")
+    private val DIRECT_AMOUNT_REGEX = Regex(
+        """^([+-]?\d[\d,]*(?:\.\d+)?)\s*(k|lakh|lakhs|lac|lacs|cr|crore|crores|hazaar|hazar|thousand|sau|hundred|(?<=\d)l\b)?$""",
+        RegexOption.IGNORE_CASE
     )
 
     /**
-     * Parses INR amounts in English or Hinglish:
-     * "200", "5,500", "20k", "1.5 lakh", "2 lac", "paanch hazaar", "dedh lakh".
-     * Returns positive paise or null if invalid / <= 0.
+     * Parses INR amounts in English or Hinglish using BigDecimal exact arithmetic and strict word boundaries:
+     * "200", "5,500", "1,00,000", "20k", "1.5 lakh", "2 lac", "2L", "paanch hazaar", "dedh lakh".
+     * Rejects malformed comma groupings ("1,23", "1,,2") and words containing "rs"/"inr" substrings ("cars").
+     * Returns positive paise or null if invalid / <= 0 / overflow.
      */
     fun parseHinglishAmountToPaise(raw: String): Long? {
         val cleaned = raw.trim()
-            .replace("₹", "")
-            .replace("rupees", "", ignoreCase = true)
-            .replace("rupee", "", ignoreCase = true)
-            .replace("rupaye", "", ignoreCase = true)
-            .replace("rs.", "", ignoreCase = true)
-            .replace("rs", "", ignoreCase = true)
-            .replace("inr", "", ignoreCase = true)
+            .replace("₹", " ")
+            .replace(CURRENCY_WORD_REGEX, " ")
+            .replace(Regex("""\s+"""), " ")
             .trim()
         if (cleaned.isEmpty()) return null
 
-        // Direct numeric with optional unit suffix (e.g. "20k", "1.5 lakh", "5,500")
-        val regex = Regex("""^([+-]?\d[\d,]*(?:\.\d+)?)\s*(k|lakh|lakhs|lac|lacs|l|crore|crores|cr|hazaar|hazar|thousand|sau|hundred)?$""", RegexOption.IGNORE_CASE)
-        val match = regex.matchEntire(cleaned)
+        // Direct numeric with optional unit suffix (e.g. "20k", "1.5 lakh", "2L", "5,500")
+        val match = DIRECT_AMOUNT_REGEX.matchEntire(cleaned)
         if (match != null) {
-            val base = match.groupValues[1].replace(",", "").toDoubleOrNull() ?: return null
-            if (base <= 0.0) return null
+            val numToken = match.groupValues[1]
+            if (!VALID_NUMBER_GROUP_REGEX.matches(numToken)) return null
+            val base = numToken.replace(",", "").toBigDecimalOrNull() ?: return null
+            if (base <= BigDecimal.ZERO) return null
             val unit = match.groupValues[2].lowercase()
-            val mult = if (unit.isEmpty()) 1.0 else (multipliers[unit] ?: 1.0)
-            val paise = (base * mult * 100.0).roundToLong()
+            val mult = if (unit.isEmpty()) BigDecimal.ONE else (multipliers[unit] ?: BigDecimal.ONE)
+            val paiseBd = base.multiply(mult).multiply(BigDecimal(100)).setScale(0, RoundingMode.HALF_UP)
+            val paise = runCatching { paiseBd.longValueExact() }.getOrNull() ?: return null
             return if (paise > 0L) paise else null
         }
 
         // Word-based Hinglish amounts e.g. "paanch hazaar", "dedh lakh", "do hazaar paanch sau"
         val tokens = cleaned.lowercase().split(Regex("\\s+")).filter { it.isNotBlank() }
         if (tokens.isEmpty()) return null
-        var total = 0.0
-        var current = 0.0
+        var total = BigDecimal.ZERO
+        var current = BigDecimal.ZERO
         var matchedAny = false
         var i = 0
         while (i < tokens.size) {
             val t = tokens[i]
-            val num = t.replace(",", "").toDoubleOrNull() ?: numberWords[t]
+            val num = if (t.any { it.isDigit() }) {
+                if (VALID_NUMBER_GROUP_REGEX.matches(t)) t.replace(",", "").toBigDecimalOrNull() else null
+            } else {
+                numberWords[t]
+            }
             val mult = multipliers[t]
             when {
                 t == "sadhe" && i + 1 < tokens.size -> {
-                    val nextNum = numberWords[tokens[i + 1]] ?: tokens[i + 1].toDoubleOrNull()
+                    val nextTok = tokens[i + 1]
+                    val nextNum = numberWords[nextTok]
+                        ?: if (VALID_NUMBER_GROUP_REGEX.matches(nextTok)) nextTok.replace(",", "").toBigDecimalOrNull() else null
                     if (nextNum != null) {
-                        current += nextNum + 0.5
+                        current = current.add(nextNum).add(BigDecimal("0.5"))
                         matchedAny = true
                         i++
+                    } else {
+                        return null
                     }
                 }
                 num != null -> {
-                    current += num
+                    current = current.add(num)
                     matchedAny = true
                 }
                 mult != null -> {
-                    val base = if (current == 0.0) 1.0 else current
-                    total += base * mult
-                    current = 0.0
+                    val base = if (current.compareTo(BigDecimal.ZERO) == 0) BigDecimal.ONE else current
+                    total = total.add(base.multiply(mult))
+                    current = BigDecimal.ZERO
                     matchedAny = true
                 }
+                else -> return null
             }
             i++
         }
-        total += current
-        if (!matchedAny || total <= 0.0) return null
-        val paise = (total * 100.0).roundToLong()
+        total = total.add(current)
+        if (!matchedAny || total <= BigDecimal.ZERO) return null
+        val paiseBd = total.multiply(BigDecimal(100)).setScale(0, RoundingMode.HALF_UP)
+        val paise = runCatching { paiseBd.longValueExact() }.getOrNull() ?: return null
         return if (paise > 0L) paise else null
     }
 }

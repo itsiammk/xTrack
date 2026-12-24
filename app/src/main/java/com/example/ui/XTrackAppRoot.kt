@@ -1,6 +1,10 @@
 package com.example.ui
 
 import android.content.Intent
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -22,30 +26,34 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountBalanceWallet
-import androidx.compose.material.icons.filled.Checklist
+import androidx.compose.material.icons.filled.CardGiftcard
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.People
-import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.outlined.AccountBalanceWallet
 import androidx.compose.material.icons.outlined.Add
-import androidx.compose.material.icons.outlined.Checklist
+import androidx.compose.material.icons.outlined.CardGiftcard
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.PeopleOutline
-import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.Icon
@@ -72,6 +80,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -90,6 +99,8 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.example.R
 import com.example.ai.RuleParser
+import com.example.domain.SmartNudgeKind
+import com.example.domain.util.MoneyUtils
 import com.example.platform.SmsCatchUpWorker
 import com.example.platform.SmsPermissionHelper
 import com.example.rewards.RewardToastEvent
@@ -104,6 +115,7 @@ import com.example.ui.screens.AddSheet
 import com.example.ui.screens.AskYourDataSheet
 import com.example.ui.screens.AutoCaptureScreen
 import com.example.ui.screens.CompleteRecurringReminderSheet
+import com.example.ui.screens.CooldownActionDialog
 import com.example.ui.screens.ExportExcelSheet
 import com.example.ui.screens.HistoricalSmsImportSheet
 import com.example.ui.screens.HomeScreen
@@ -111,20 +123,37 @@ import com.example.ui.screens.InboxScreen
 import com.example.ui.screens.LockScreen
 import com.example.ui.screens.MoneyScreen
 import com.example.ui.screens.PeopleScreen
+import com.example.ui.screens.PerksScreen
 import com.example.ui.screens.PermissionsOnboardingSheet
 import com.example.ui.screens.PlanScreen
 import com.example.ui.screens.ReviewSheet
+import com.example.ui.screens.SalaryResetModal
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.SourceSmsViewerSheet
+import com.example.ui.screens.SubscriptionRadarSheet
+import com.example.ui.screens.WeeklyResetSheet
 import com.example.ui.screens.rememberLivePermissionStatus
+import androidx.compose.runtime.CompositionLocalProvider
+import com.example.ui.components.rememberXHaptics
+import com.example.ui.theme.LocalPrivacyMasked
+import com.example.ui.theme.LocalTogglePrivacyMasked
 import com.example.ui.theme.XTheme
 import com.example.ui.theme.XThemeBackdrop
 import com.example.ui.theme.XTrackTheme
+
+private fun tabIndexForRoute(route: String?): Int? = when (route) {
+    XRoutes.HOME -> 0
+    XRoutes.MONEY -> 1
+    XRoutes.PEOPLE -> 2
+    XRoutes.PERKS -> 3
+    else -> null
+}
 
 object XRoutes {
     const val HOME = "home"
     const val MONEY = "money"
     const val PEOPLE = "people"
+    const val PERKS = "perks"
     const val PLAN = "plan"
     const val SETTINGS = "settings"
     const val INBOX = "inbox"
@@ -139,11 +168,10 @@ private data class BottomTab(
 )
 
 private val bottomTabs = listOf(
-    BottomTab(XRoutes.HOME, "Home", Icons.Outlined.Home, Icons.Filled.Home),
+    BottomTab(XRoutes.HOME, "Today", Icons.Outlined.Home, Icons.Filled.Home),
     BottomTab(XRoutes.MONEY, "Money", Icons.Outlined.AccountBalanceWallet, Icons.Filled.AccountBalanceWallet),
     BottomTab(XRoutes.PEOPLE, "People", Icons.Outlined.PeopleOutline, Icons.Filled.People),
-    BottomTab(XRoutes.PLAN, "Plan", Icons.Outlined.Checklist, Icons.Filled.Checklist),
-    BottomTab(XRoutes.SETTINGS, "Settings", Icons.Outlined.Settings, Icons.Filled.Settings)
+    BottomTab(XRoutes.PERKS, "Perks", Icons.Outlined.CardGiftcard, Icons.Filled.CardGiftcard)
 )
 
 @Composable
@@ -158,6 +186,9 @@ fun XTrackAppRoot(
     pendingDeepLinkAutoCapture: Boolean = false,
     pendingDeepLinkReminderId: Long?,
     pendingSharedText: String? = null,
+    pendingSharedImageUri: Uri? = null,
+    pendingSharedImageHint: String? = null,
+    pendingTriggerVoiceBrainDump: Boolean = false,
     onDeepLinksConsumed: () -> Unit
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -171,8 +202,17 @@ fun XTrackAppRoot(
     var planActiveTab by remember { mutableIntStateOf(0) }
     var showAddPersonSheet by remember { mutableStateOf(false) }
     var showUniversalSearch by rememberSaveable { mutableStateOf(false) }
+    var triggerVoiceNonce by remember { mutableIntStateOf(0) }
     val (permStatus, _) = rememberLivePermissionStatus()
     var showPermissionsOnboarding by rememberSaveable { mutableStateOf(false) }
+
+    val receiptPickerLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.submitReceiptImage(uri)
+        }
+    }
 
     val lifecycleOwner = LocalLifecycleOwner.current
     val lastCatchUpAtRef = remember { mutableStateOf(0L) }
@@ -249,11 +289,23 @@ fun XTrackAppRoot(
         pendingDeepLinkAutoCapture,
         pendingDeepLinkReminderId,
         pendingSharedText,
+        pendingSharedImageUri,
+        pendingTriggerVoiceBrainDump,
         isLocked
     ) {
         if (!isLocked) {
-            if (!pendingSharedText.isNullOrBlank()) {
-                viewModel.submitComposer(pendingSharedText, isVoice = false)
+            if (pendingSharedImageUri != null) {
+                viewModel.submitReceiptImage(pendingSharedImageUri, pendingSharedImageHint.orEmpty())
+                onDeepLinksConsumed()
+            } else if (!pendingSharedText.isNullOrBlank()) {
+                viewModel.submitSharedTextOrLink(pendingSharedText)
+                onDeepLinksConsumed()
+            } else if (pendingTriggerVoiceBrainDump) {
+                navController.navigate(XRoutes.HOME) {
+                    popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                    launchSingleTop = true
+                }
+                triggerVoiceNonce++
                 onDeepLinksConsumed()
             } else if (pendingDeepLinkInbox) {
                 navController.navigate(XRoutes.INBOX) { launchSingleTop = true }
@@ -262,15 +314,14 @@ fun XTrackAppRoot(
                 navController.navigate(XRoutes.AUTO_CAPTURE) { launchSingleTop = true }
                 onDeepLinksConsumed()
             } else if (pendingDeepLinkRewards) {
-                planInitialTab = 3
-                planActiveTab = 3
-                navController.navigate(XRoutes.PLAN) {
+                navController.navigate(XRoutes.PERKS) {
                     popUpTo(navController.graph.findStartDestination().id) { saveState = true }
                     launchSingleTop = true
                 }
                 onDeepLinksConsumed()
             } else if (pendingDeepLinkPlan) {
                 planInitialTab = 2
+                planActiveTab = 2
                 navController.navigate(XRoutes.PLAN) {
                     popUpTo(navController.graph.findStartDestination().id) { saveState = true }
                     launchSingleTop = true
@@ -299,8 +350,8 @@ fun XTrackAppRoot(
         val dimens = XTheme.dimens
         val backStackEntry by navController.currentBackStackEntryAsState()
         val currentRoute = backStackEntry?.destination?.route ?: XRoutes.HOME
-        val showNavChrome = currentRoute != XRoutes.INBOX && currentRoute != XRoutes.AUTO_CAPTURE
-        val showFab = currentRoute in setOf(XRoutes.HOME, XRoutes.MONEY, XRoutes.PEOPLE, XRoutes.PLAN)
+        val showNavChrome = currentRoute !in setOf(XRoutes.INBOX, XRoutes.AUTO_CAPTURE, XRoutes.SETTINGS)
+        val showFab = currentRoute in setOf(XRoutes.HOME, XRoutes.MONEY, XRoutes.PEOPLE, XRoutes.PLAN, XRoutes.PERKS)
 
         fun navigateTopLevel(route: String) {
             if (route != currentRoute) {
@@ -313,9 +364,21 @@ fun XTrackAppRoot(
             }
         }
 
+        val openSettings: () -> Unit = {
+            navController.navigate(XRoutes.SETTINGS) { launchSingleTop = true }
+        }
+
+        var privacyMasked by rememberSaveable { mutableStateOf(false) }
+
+        CompositionLocalProvider(
+            LocalPrivacyMasked provides privacyMasked,
+            LocalTogglePrivacyMasked provides { privacyMasked = !privacyMasked }
+        ) {
         XThemeBackdrop {
             BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                 val isWideScreen = maxWidth >= 600.dp
+                val density = LocalDensity.current
+                val isImeVisible = WindowInsets.ime.getBottom(density) > 0
 
                 Row(modifier = Modifier.fillMaxSize()) {
                     if (isWideScreen && showNavChrome) {
@@ -330,7 +393,7 @@ fun XTrackAppRoot(
                         containerColor = Color.Transparent,
                         contentWindowInsets = WindowInsets(0, 0, 0, 0),
                         bottomBar = {
-                            if (!isWideScreen && showNavChrome) {
+                            if (!isWideScreen && showNavChrome && !isImeVisible) {
                                 XBottomNavBar(
                                     currentRoute = currentRoute,
                                     onSelect = ::navigateTopLevel
@@ -338,7 +401,7 @@ fun XTrackAppRoot(
                             }
                         },
                         floatingActionButton = {
-                            if (showFab) {
+                            if (showFab && !isImeVisible) {
                                 FloatingActionButton(
                                     onClick = {
                                         when (currentRoute) {
@@ -354,17 +417,16 @@ fun XTrackAppRoot(
                                                     showAddPersonSheet = true
                                                 }
                                             }
+                                            XRoutes.PERKS -> {
+                                                rewardsOverlay.showFabMenu = true
+                                            }
                                             XRoutes.PLAN -> {
-                                                if (planActiveTab == 3) {
-                                                    rewardsOverlay.showFabMenu = true
-                                                } else {
-                                                    val tab = when (planActiveTab) {
-                                                        1 -> RuleParser.ManualTab.TODO
-                                                        2 -> RuleParser.ManualTab.REMINDER
-                                                        else -> RuleParser.ManualTab.BUY
-                                                    }
-                                                    viewModel.openAddSheet(AddSheetRequest(initialTab = tab))
+                                                val tab = when (planActiveTab) {
+                                                    1 -> RuleParser.ManualTab.TODO
+                                                    2 -> RuleParser.ManualTab.REMINDER
+                                                    else -> RuleParser.ManualTab.BUY
                                                 }
+                                                viewModel.openAddSheet(AddSheetRequest(initialTab = tab))
                                             }
                                             else -> viewModel.openAddSheet(AddSheetRequest(RuleParser.ManualTab.EXPENSE))
                                         }
@@ -376,7 +438,9 @@ fun XTrackAppRoot(
                                         defaultElevation = 2.dp,
                                         pressedElevation = 4.dp
                                     ),
-                                    modifier = Modifier.size(dimens.fabSize).testTag("fab_add")
+                                    modifier = Modifier
+                                        .size(dimens.fabSize)
+                                        .testTag("fab_add")
                                 ) {
                                     Icon(
                                         imageVector = Icons.Outlined.Add,
@@ -391,33 +455,103 @@ fun XTrackAppRoot(
                             navController = navController,
                             startDestination = XRoutes.HOME,
                             enterTransition = {
-                                fadeIn(tween(180)) + scaleIn(initialScale = 0.985f, animationSpec = tween(180))
+                                val fromIdx = tabIndexForRoute(initialState.destination.route)
+                                val toIdx = tabIndexForRoute(targetState.destination.route)
+                                if (fromIdx != null && toIdx != null && fromIdx != toIdx) {
+                                    val dir = if (toIdx > fromIdx) 1 else -1
+                                    slideInHorizontally(tween(240)) { it / 14 * dir } + fadeIn(tween(220))
+                                } else {
+                                    fadeIn(tween(180)) + scaleIn(initialScale = 0.985f, animationSpec = tween(180))
+                                }
                             },
                             exitTransition = {
-                                fadeOut(tween(150))
+                                val fromIdx = tabIndexForRoute(initialState.destination.route)
+                                val toIdx = tabIndexForRoute(targetState.destination.route)
+                                if (fromIdx != null && toIdx != null && fromIdx != toIdx) {
+                                    val dir = if (toIdx > fromIdx) -1 else 1
+                                    slideOutHorizontally(tween(200)) { it / 18 * dir } + fadeOut(tween(160))
+                                } else {
+                                    fadeOut(tween(150))
+                                }
                             },
                             popEnterTransition = {
-                                fadeIn(tween(180)) + scaleIn(initialScale = 0.985f, animationSpec = tween(180))
+                                val fromIdx = tabIndexForRoute(initialState.destination.route)
+                                val toIdx = tabIndexForRoute(targetState.destination.route)
+                                if (fromIdx != null && toIdx != null && fromIdx != toIdx) {
+                                    val dir = if (toIdx > fromIdx) 1 else -1
+                                    slideInHorizontally(tween(240)) { it / 14 * dir } + fadeIn(tween(220))
+                                } else {
+                                    fadeIn(tween(180)) + scaleIn(initialScale = 0.985f, animationSpec = tween(180))
+                                }
                             },
                             popExitTransition = {
-                                fadeOut(tween(150))
+                                val fromIdx = tabIndexForRoute(initialState.destination.route)
+                                val toIdx = tabIndexForRoute(targetState.destination.route)
+                                if (fromIdx != null && toIdx != null && fromIdx != toIdx) {
+                                    val dir = if (toIdx > fromIdx) -1 else 1
+                                    slideOutHorizontally(tween(200)) { it / 18 * dir } + fadeOut(tween(160))
+                                } else {
+                                    fadeOut(tween(150))
+                                }
                             },
                             modifier = Modifier
                                 .fillMaxSize()
                                 .statusBarsPadding()
                                 .padding(innerPadding)
+                                .consumeWindowInsets(innerPadding)
+                                .imePadding()
                         ) {
                             composable(XRoutes.HOME) {
                                 HomeScreen(
                                     state = state,
                                     onOpenInbox = { navController.navigate(XRoutes.INBOX) { launchSingleTop = true } },
                                     onOpenSearch = { showUniversalSearch = true },
+                                    onOpenSettings = openSettings,
                                     onSubmitComposer = { txt, isVoice -> viewModel.submitComposer(txt, isVoice) },
+                                    onAskAiDirect = { q ->
+                                        viewModel.openAskDataSheet(initialQuery = q, fromComposer = true)
+                                        viewModel.askYourData(q)
+                                    },
+                                    onPickReceiptImage = {
+                                        receiptPickerLauncher.launch(
+                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                        )
+                                    },
+                                    onToggleVoiceLanguage = { viewModel.setVoiceLanguageTag(it) },
+                                    triggerVoiceNonce = triggerVoiceNonce,
                                     onOpenAskAi = { viewModel.openAskDataSheet() },
                                     onOpenAdd = { viewModel.openAddSheet(it) },
                                     onToggleReminder = { viewModel.toggleReminder(it) },
+                                    onSnoozeReminder = { rem, day, time24h ->
+                                        viewModel.snoozeReminderQuick(rem, day, time24h)
+                                    },
                                     onToggleTodo = { viewModel.toggleTodo(it) },
                                     onToggleBuy = { viewModel.toggleBuyItem(it) },
+                                    onOpenCooldownDialog = { viewModel.openCooldownDialog(it) },
+                                    onNudgeAction = { nudge ->
+                                        when (nudge.kind) {
+                                            SmartNudgeKind.SALARY_RESET -> viewModel.openSalaryResetModal()
+                                            SmartNudgeKind.WEEKLY_RESET -> viewModel.openWeeklyResetSheet()
+                                            SmartNudgeKind.SUBSCRIPTION_RADAR -> viewModel.openSubscriptionRadarSheet()
+                                            SmartNudgeKind.EXPIRY_RESCUE -> {
+                                                nudge.relatedId?.let { rewardsOverlay.detailOfferId = it }
+                                                navigateTopLevel(XRoutes.PERKS)
+                                            }
+                                            SmartNudgeKind.SMS_INBOX_READY -> {
+                                                navController.navigate(XRoutes.INBOX) { launchSingleTop = true }
+                                            }
+                                            SmartNudgeKind.GHOST_MONEY_PAYDAY -> {
+                                                viewModel.selectPerson(nudge.relatedId)
+                                                navigateTopLevel(XRoutes.PEOPLE)
+                                            }
+                                            SmartNudgeKind.COOLING_OFF_READY -> {
+                                                state.buyItems.firstOrNull { it.id == nudge.relatedId }
+                                                    ?.let { viewModel.openCooldownDialog(it) }
+                                            }
+                                        }
+                                    },
+                                    onDismissNudge = { viewModel.dismissSmartNudge(it) },
+                                    canScheduleExactAlarms = viewModel.canScheduleExactAlarms(),
                                     onViewAllBuy = {
                                         planInitialTab = 0
                                         planActiveTab = 0
@@ -434,33 +568,18 @@ fun XTrackAppRoot(
                                             launchSingleTop = true
                                         }
                                     },
-                                    onOpenMoney = {
-                                        navController.navigate(XRoutes.MONEY) {
-                                            popUpTo(navController.graph.findStartDestination().id) { saveState = true }
-                                            launchSingleTop = true
-                                        }
-                                    },
+                                    onOpenMoney = { navigateTopLevel(XRoutes.MONEY) },
                                     onOpenMoneyDrilldown = { subTab, dayFilter, typeFilter ->
                                         viewModel.requestMoneyView(
                                             subTab = subTab,
                                             dayFilter = dayFilter,
                                             typeFilter = typeFilter
                                         )
-                                        navController.navigate(XRoutes.MONEY) {
-                                            popUpTo(navController.graph.findStartDestination().id) { saveState = true }
-                                            launchSingleTop = true
-                                        }
+                                        navigateTopLevel(XRoutes.MONEY)
                                     },
                                     onToast = { viewModel.emitToast(it) },
                                     expiringRewards = rewardsState.homeExpiringSummaries,
-                                    onOpenRewards = {
-                                        planInitialTab = 3
-                                        planActiveTab = 3
-                                        navController.navigate(XRoutes.PLAN) {
-                                            popUpTo(navController.graph.findStartDestination().id) { saveState = true }
-                                            launchSingleTop = true
-                                        }
-                                    }
+                                    onOpenRewards = { navigateTopLevel(XRoutes.PERKS) }
                                 )
                             }
 
@@ -502,6 +621,8 @@ fun XTrackAppRoot(
                                 MoneyScreen(
                                     state = state,
                                     onOpenExport = { viewModel.openExportSheet(true) },
+                                    onOpenSettings = openSettings,
+                                    onOpenSubscriptionRadar = { viewModel.openSubscriptionRadarSheet() },
                                     onRefreshMonthlyBrief = { viewModel.refreshMonthlyBrief() },
                                     onOpenAdd = { viewModel.openAddSheet(it) },
                                     onDeleteTransaction = { viewModel.deleteTransaction(it) },
@@ -519,6 +640,7 @@ fun XTrackAppRoot(
                                     state = state,
                                     showAddPersonTrigger = showAddPersonSheet,
                                     onDismissAddPerson = { showAddPersonSheet = false },
+                                    onOpenSettings = openSettings,
                                     onSelectPerson = { viewModel.selectPerson(it) },
                                     onCreatePerson = { name, aliases -> viewModel.createPerson(name, aliases) },
                                     onUpdatePerson = { person, name, aliases -> viewModel.updatePerson(person, name, aliases) },
@@ -529,10 +651,28 @@ fun XTrackAppRoot(
                                 )
                             }
 
+                            composable(XRoutes.PERKS) {
+                                PerksScreen(
+                                    rewardsState = rewardsState,
+                                    rewardsOverlay = rewardsOverlay,
+                                    milestoneHints = state.cardMilestoneHints,
+                                    onSelectRewardFilter = { rewardsViewModel.setFilter(it) },
+                                    onMoveRewardAccount = { id, delta -> rewardsViewModel.moveAccount(id, delta) },
+                                    onDecryptRewardCode = { rewardsViewModel.decryptCode(it) },
+                                    onToggleRewardCodeUsed = { r, used -> rewardsViewModel.setCodeUsed(r, used) },
+                                    onRewardToast = { rewardsViewModel.emitToast(it) },
+                                    onOpenSettings = openSettings
+                                )
+                            }
+
                             composable(XRoutes.PLAN) {
                                 PlanScreen(
                                     state = state,
                                     initialTab = planInitialTab,
+                                    canScheduleExactAlarms = viewModel.canScheduleExactAlarms(),
+                                    onOpenSettings = openSettings,
+                                    onOpenPerks = { navigateTopLevel(XRoutes.PERKS) },
+                                    onOpenCooldownDialog = { viewModel.openCooldownDialog(it) },
                                     onOpenAdd = { viewModel.openAddSheet(it) },
                                     onToggleBuy = { viewModel.toggleBuyItem(it) },
                                     onDeleteBuy = { viewModel.deleteBuyItem(it) },
@@ -542,13 +682,6 @@ fun XTrackAppRoot(
                                     onQuickAddTodo = { title, dueDay -> viewModel.quickAddTodo(title, dueDay) },
                                     onToggleReminder = { viewModel.toggleReminder(it) },
                                     onDeleteReminder = { viewModel.deleteReminder(it) },
-                                    rewardsState = rewardsState,
-                                    rewardsOverlay = rewardsOverlay,
-                                    onSelectRewardFilter = { rewardsViewModel.setFilter(it) },
-                                    onMoveRewardAccount = { id, delta -> rewardsViewModel.moveAccount(id, delta) },
-                                    onDecryptRewardCode = { rewardsViewModel.decryptCode(it) },
-                                    onToggleRewardCodeUsed = { r, used -> rewardsViewModel.setCodeUsed(r, used) },
-                                    onRewardToast = { rewardsViewModel.emitToast(it) },
                                     onTabChanged = { planActiveTab = it }
                                 )
                             }
@@ -558,6 +691,7 @@ fun XTrackAppRoot(
                                     state = state,
                                     hasNotificationPermission = viewModel.hasNotificationPermission(),
                                     canScheduleExactAlarms = viewModel.canScheduleExactAlarms(),
+                                    onBack = { navController.popBackStack() },
                                     onSetThemeMode = { viewModel.setThemeMode(it) },
                                     onSetAppColorTheme = { viewModel.setAppColorTheme(it) },
                                     onSetColorThemeMode = { viewModel.setColorThemeMode(it) },
@@ -573,14 +707,16 @@ fun XTrackAppRoot(
                                     onSetCustomGeminiApiKey = { viewModel.setCustomGeminiApiKey(it) },
                                     onSetAiQuickSave = { viewModel.setAiQuickSaveEnabled(it) },
                                     onSetAiHybridLocal = { viewModel.setAiHybridLocalEnabled(it) },
+                                    onSetOfflineOnlyMode = { viewModel.setOfflineOnlyMode(it) },
+                                    onSetMonthlyIncomeHintPaise = { viewModel.setMonthlyIncomeHintPaise(it) },
                                     onSetAiModelTier = { viewModel.setAiModelTier(it) },
                                     onSetCustomAiModelId = { viewModel.setCustomAiModelId(it) },
                                     onTestGeminiApiKey = { viewModel.testGeminiApiKey(it) },
                                     onClearApiKeyTestResult = { viewModel.clearApiKeyTestResult() },
                                     onRetryWaiting = { viewModel.retryAllWaiting() },
                                     onOpenExportExcel = { viewModel.openExportSheet(true) },
-                                    onExportJson = { includeCodes -> viewModel.exportJsonBackup(includeCodes) },
-                                    onImportJson = { raw, replace -> viewModel.importJsonBackup(raw, replace) },
+                                    onExportJson = { includeCodes, passphrase -> viewModel.exportJsonBackup(includeCodes, passphrase) },
+                                    onImportJson = { raw, replace, passphrase -> viewModel.importJsonBackup(raw, replace, passphrase) },
                                     onSaveAccount = { viewModel.saveAccount(it) },
                                     onArchiveOrDeleteAccount = { viewModel.archiveOrDeleteAccount(it) },
                                     onSaveCategory = { viewModel.saveCategory(it) },
@@ -646,20 +782,27 @@ fun XTrackAppRoot(
                                     },
                                     onSetTemplateEnabled = { id, enabled -> viewModel.setTemplateEnabled(id, enabled) },
                                     onDeleteTemplate = { viewModel.deleteTemplate(it) },
-                                    onSetNotificationCaptureEnabled = { viewModel.setSmsNotificationCaptureEnabled(it) }
+                                    onSetNotificationCaptureEnabled = { viewModel.setSmsNotificationCaptureEnabled(it) },
+                                    onToggleNotificationAllowlistPackage = { viewModel.toggleNotificationAllowlistPackage(it) }
                                 )
                             }
                         }
                     }
                 }
 
-                // Floating Sonner-style Toast host above bottom bar (or bottom edge on tablet rail layout)
+                // Floating Sonner-style Toast host above bottom bar / keyboard
                 XToastHost(
                     toastState = toastState,
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
-                        .navigationBarsPadding()
-                        .padding(bottom = if (!isWideScreen && showNavChrome) 80.dp else 20.dp)
+                        .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
+                        .padding(
+                            bottom = when {
+                                isImeVisible -> 12.dp
+                                !isWideScreen && showNavChrome -> 82.dp
+                                else -> 20.dp
+                            }
+                        )
                 )
 
                 // Universal Search Sheet (P2-4)
@@ -706,13 +849,8 @@ fun XTrackAppRoot(
                         },
                         onOpenReward = { offerUi ->
                             showUniversalSearch = false
-                            planInitialTab = 3
-                            planActiveTab = 3
                             rewardsOverlay.detailOfferId = offerUi.offer.id
-                            navController.navigate(XRoutes.PLAN) {
-                                popUpTo(navController.graph.findStartDestination().id) { saveState = true }
-                                launchSingleTop = true
-                            }
+                            navigateTopLevel(XRoutes.PERKS)
                         },
                         onAskAi = { q ->
                             showUniversalSearch = false
@@ -755,21 +893,14 @@ fun XTrackAppRoot(
                             val target = when (route.lowercase()) {
                                 "money" -> XRoutes.MONEY
                                 "people" -> XRoutes.PEOPLE
-                                "rewards" -> {
-                                    planInitialTab = 3
-                                    planActiveTab = 3
-                                    XRoutes.PLAN
-                                }
+                                "rewards", "perks" -> XRoutes.PERKS
                                 "plan" -> {
                                     planInitialTab = 0
                                     XRoutes.PLAN
                                 }
                                 else -> XRoutes.HOME
                             }
-                            navController.navigate(target) {
-                                popUpTo(navController.graph.findStartDestination().id) { saveState = true }
-                                launchSingleTop = true
-                            }
+                            navigateTopLevel(target)
                         },
                         onLogAsEntry = { raw -> viewModel.submitQuestionAsEntry(raw) },
                         onDismiss = { viewModel.closeAskDataSheet() }
@@ -853,13 +984,96 @@ fun XTrackAppRoot(
                     )
                 }
 
+                // Smart Behavioral Modals & Dialogs
+                val salaryCandidate = state.salaryResetCandidate
+                if (state.showSalaryResetModal && salaryCandidate != null) {
+                    SalaryResetModal(
+                        candidate = salaryCandidate,
+                        activeAccounts = state.activeAccounts,
+                        accountBalances = state.accountBalances,
+                        budgets = state.budgets,
+                        categories = state.categories,
+                        onComplete = { settleAmt, fromId, cardId ->
+                            viewModel.completeSalaryReset(settleAmt, fromId, cardId)
+                        },
+                        onDismiss = { viewModel.dismissSalaryResetModal() }
+                    )
+                }
+
+                val weeklySummary = state.weeklyResetSummary
+                if (state.showWeeklyResetSheet && weeklySummary != null) {
+                    WeeklyResetSheet(
+                        summary = weeklySummary,
+                        onOpenInbox = { navController.navigate(XRoutes.INBOX) { launchSingleTop = true } },
+                        onOpenPeople = { navigateTopLevel(XRoutes.PEOPLE) },
+                        onOpenPerks = { navigateTopLevel(XRoutes.PERKS) },
+                        onOpenPlan = {
+                            planInitialTab = 1
+                            planActiveTab = 1
+                            navController.navigate(XRoutes.PLAN) {
+                                popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                                launchSingleTop = true
+                            }
+                        },
+                        onComplete = { viewModel.completeWeeklyReset() },
+                        onDismiss = { viewModel.dismissWeeklyResetSheet() }
+                    )
+                }
+
+                if (state.showSubscriptionRadarSheet) {
+                    SubscriptionRadarSheet(
+                        items = state.subscriptionRadar,
+                        onOpenTransactionSearch = { _ ->
+                            viewModel.requestMoneyView(subTab = 0)
+                            navigateTopLevel(XRoutes.MONEY)
+                        },
+                        onDismiss = { viewModel.dismissSubscriptionRadarSheet() }
+                    )
+                }
+
+                state.activeCooldownItem?.let { item ->
+                    CooldownActionDialog(
+                        item = item,
+                        monthlyIncomeHintPaise = state.prefs.monthlyIncomeHintPaise,
+                        onKeepWaiting = { viewModel.toggleBuyCoolingOff(item, true) },
+                        onBoughtNow = {
+                            viewModel.dismissCooldownDialog()
+                            viewModel.openAddSheet(
+                                AddSheetRequest(
+                                    initialTab = RuleParser.ManualTab.EXPENSE,
+                                    prefill = RuleParser.ManualPrefill(
+                                        tab = RuleParser.ManualTab.EXPENSE,
+                                        amountText = item.estimatedPricePaise?.takeIf { it > 0L }
+                                            ?.let { MoneyUtils.formatRupeesPlain(it) }
+                                            .orEmpty(),
+                                        titleOrNote = item.name
+                                    )
+                                )
+                            )
+                        },
+                        onSkipAndSave = {
+                            viewModel.dismissCooldownDialog()
+                            viewModel.deleteBuyItem(item)
+                            val savedStr = item.estimatedPricePaise?.takeIf { it > 0L }
+                                ?.let { " " + MoneyUtils.formatInr(it) }
+                                .orEmpty()
+                            viewModel.emitToast("Skipped! Kept$savedStr in your pocket.")
+                        },
+                        onDismiss = { viewModel.dismissCooldownDialog() }
+                    )
+                }
+
                 // First-launch Permissions Setup Sheet
                 if (showPermissionsOnboarding &&
                     state.activeReview == null &&
                     state.activeAddRequest == null &&
                     state.pendingCompleteReminder == null &&
                     !state.showExportSheet &&
-                    !state.showHistoricalScanSheet
+                    !state.showHistoricalScanSheet &&
+                    !state.showSalaryResetModal &&
+                    !state.showWeeklyResetSheet &&
+                    !state.showSubscriptionRadarSheet &&
+                    state.activeCooldownItem == null
                 ) {
                     PermissionsOnboardingSheet(
                         onDone = {
@@ -869,6 +1083,7 @@ fun XTrackAppRoot(
                     )
                 }
             }
+        }
         }
     }
 }
@@ -917,6 +1132,7 @@ private fun XNavigationRail(
                 maxLines = 1,
                 modifier = Modifier.padding(bottom = dimens.tightSpacing)
             )
+            val railHaptics = rememberXHaptics()
             bottomTabs.forEach { tab ->
                 val selected = currentRoute == tab.route
                 Column(
@@ -943,7 +1159,10 @@ private fun XNavigationRail(
                                 railItemShape
                             ) else Modifier
                         )
-                        .clickable { onSelect(tab.route) }
+                        .clickable {
+                            if (!selected) railHaptics.tick()
+                            onSelect(tab.route)
+                        }
                         .padding(vertical = dimens.itemSpacing, horizontal = dimens.tightSpacing)
                         .testTag("rail_${tab.route}"),
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -985,7 +1204,7 @@ private fun XBottomNavBar(
 ) {
     val colors = XTheme.colors
     val dimens = XTheme.dimens
-    val haptics = LocalHapticFeedback.current
+    val haptics = rememberXHaptics()
     if (colors.isGlass) {
         val pillShape = RoundedCornerShape(30.dp)
         val glassBarBrush = remember(colors) {
@@ -1047,7 +1266,7 @@ private fun XBottomNavBar(
                                 indication = ripple(bounded = false, radius = 34.dp),
                                 onClick = {
                                     if (!selected) {
-                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        haptics.tick()
                                     }
                                     onSelect(tab.route)
                                 }
@@ -1125,7 +1344,7 @@ private fun XBottomNavBar(
                             indication = ripple(bounded = false, radius = 34.dp),
                             onClick = {
                                 if (!selected) {
-                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    haptics.tick()
                                 }
                                 onSelect(tab.route)
                             }

@@ -1,6 +1,7 @@
 package com.example
 
 import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.compose.setContent
@@ -12,6 +13,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
+import androidx.core.content.IntentCompat
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.lifecycleScope
 import com.example.ai.configureAppCheck
@@ -34,6 +36,9 @@ class MainActivity : FragmentActivity() {
     private var pendingDeepLinkAutoCapture by mutableStateOf(false)
     private var pendingDeepLinkReminderId by mutableStateOf<Long?>(null)
     private var pendingSharedText by mutableStateOf<String?>(null)
+    private var pendingSharedImageUri by mutableStateOf<Uri?>(null)
+    private var pendingSharedImageHint by mutableStateOf<String?>(null)
+    private var pendingTriggerVoiceBrainDump by mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -77,6 +82,9 @@ class MainActivity : FragmentActivity() {
                 pendingDeepLinkAutoCapture = pendingDeepLinkAutoCapture,
                 pendingDeepLinkReminderId = pendingDeepLinkReminderId,
                 pendingSharedText = pendingSharedText,
+                pendingSharedImageUri = pendingSharedImageUri,
+                pendingSharedImageHint = pendingSharedImageHint,
+                pendingTriggerVoiceBrainDump = pendingTriggerVoiceBrainDump,
                 onDeepLinksConsumed = {
                     pendingDeepLinkInbox = false
                     pendingDeepLinkPlan = false
@@ -84,6 +92,9 @@ class MainActivity : FragmentActivity() {
                     pendingDeepLinkAutoCapture = false
                     pendingDeepLinkReminderId = null
                     pendingSharedText = null
+                    pendingSharedImageUri = null
+                    pendingSharedImageHint = null
+                    pendingTriggerVoiceBrainDump = false
                 }
             )
         }
@@ -113,9 +124,20 @@ class MainActivity : FragmentActivity() {
 
     private fun handleNotificationIntent(intent: Intent?) {
         if (intent == null) return
+        if (intent.action == "com.example.action.BRAIN_DUMP") {
+            pendingTriggerVoiceBrainDump = true
+            return
+        }
         if (intent.action == Intent.ACTION_SEND) {
             val mime = intent.type.orEmpty()
-            if (mime.startsWith("text/")) {
+            if (mime.startsWith("image/")) {
+                val streamUri = IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
+                val caption = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim()
+                if (streamUri != null) {
+                    pendingSharedImageUri = streamUri
+                    pendingSharedImageHint = caption
+                }
+            } else if (mime.startsWith("text/")) {
                 val shared = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim()
                 if (!shared.isNullOrEmpty()) {
                     pendingSharedText = shared

@@ -85,7 +85,8 @@ data class RewardOfferEntity(
     val anchorDate: Long? = null, // epochDay
     val valueInr: Long? = null, // whole rupees INR
     val notes: String = "",
-    val isActive: Boolean = true
+    val isActive: Boolean = true,
+    val createdAtEpochDay: Long? = null
 )
 
 @Entity(

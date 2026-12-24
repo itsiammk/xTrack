@@ -388,6 +388,9 @@ Output JSON matching the schema.
         restSchema: JSONObject
     ): Result<String> {
         val currentPrefs = runCatching { prefs.getCurrent() }.getOrNull()
+        if (currentPrefs?.offlineOnlyMode == true) {
+            return Result.failure(IllegalStateException("Offline-only AI mode is enabled in Settings."))
+        }
         val tier = currentPrefs?.aiModelTier ?: AiModelTier.AUTO_FAST
         val customModelId = currentPrefs?.customAiModelId.orEmpty()
         val attemptChain = AiModelRouter.buildAttemptChain(tier, customModelId, taskKind)
@@ -397,10 +400,16 @@ Output JSON matching the schema.
             return runCustomKeyRest(customKey, attemptChain, systemText, promptText, bitmap, restSchema)
         }
 
-        val inputContent = content {
-            if (bitmap != null) image(bitmap)
-            text(promptText)
+        val (uploadBitmap, scaledNewBitmap) = if (bitmap != null) {
+            ImageUtils.scaleBitmapIfNeeded(bitmap)
+        } else {
+            null to false
         }
+        try {
+            val inputContent = content {
+                if (uploadBitmap != null) image(uploadBitmap)
+                text(promptText)
+            }
 
         var lastError: Throwable? = null
         for ((idx, spec) in attemptChain.withIndex()) {
@@ -440,7 +449,12 @@ Output JSON matching the schema.
                 "Built-in AI is unavailable in this build. Add your own Gemini API key in Settings → AI."
             else -> t?.localizedMessage ?: "Couldn't reach AI right now."
         }
-        return Result.failure(Exception(friendly, t))
+            return Result.failure(Exception(friendly, t))
+        } finally {
+            if (scaledNewBitmap && uploadBitmap != null && !uploadBitmap.isRecycled) {
+                uploadBitmap.recycle()
+            }
+        }
     }
 
     private suspend fun streamText(model: GenerativeModel, input: Content): String {

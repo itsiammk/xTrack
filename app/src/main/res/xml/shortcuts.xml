@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="shortcut_brain_dump"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_brain_dump_short"
+        android:shortcutLongLabel="@string/shortcut_brain_dump_long">
+        <intent
+            android:action="com.example.action.BRAIN_DUMP"
+            android:targetPackage="com.aistudio.xtrack.k7m9px"
+            android:targetClass="com.example.MainActivity" />
+    </shortcut>
+</shortcuts>

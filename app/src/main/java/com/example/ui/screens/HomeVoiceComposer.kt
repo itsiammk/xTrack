@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import android.content.ClipboardManager
+import android.content.Context
 import android.Manifest
 import android.app.Activity
 import android.content.ActivityNotFoundException
@@ -20,9 +22,11 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -41,8 +45,12 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Send
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.CloudOff
+import androidx.compose.material.icons.outlined.ContentPaste
+import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.Mic
+import androidx.compose.material.icons.outlined.ReceiptLong
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -63,6 +71,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -74,20 +83,25 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.example.R
+import com.example.ai.HybridLocalParser
 import com.example.ui.components.XButton
 import com.example.ui.components.XButtonSize
 import com.example.ui.components.XButtonVariant
 import com.example.ui.components.XCard
 import com.example.ui.components.XSeparator
+import com.example.ui.components.XShimmerBar
 import com.example.ui.components.XTextarea
+import com.example.ui.components.rememberXHaptics
 import com.example.ui.theme.XTheme
 
 private val sampleComposerPrompts = listOf(
     "Tea 20 cash",
     "Paid 500 to Aman",
-    "Rent reminder 5th"
+    "Rent reminder 5th",
+    "How much spent on food?"
 )
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun HomeVoiceComposerCard(
     onSubmitComposer: (String, Boolean) -> Unit,
@@ -96,13 +110,21 @@ internal fun HomeVoiceComposerCard(
     waitingInboxCount: Int = 0,
     isOnline: Boolean = true,
     activeModelLabel: String = "Gemini 3.5 Flash Lite",
-    onOpenInbox: () -> Unit = {}
+    onOpenInbox: () -> Unit = {},
+    voiceLanguageTag: String = "en-IN",
+    onToggleVoiceLanguage: (String) -> Unit = {},
+    onPickReceiptImage: (() -> Unit)? = null,
+    onAskAiDirect: ((String) -> Unit)? = null,
+    onOpenAskAi: (() -> Unit)? = null,
+    triggerVoiceNonce: Int = 0,
+    compactDock: Boolean = false
 ) {
     val colors = XTheme.colors
     val context = LocalContext.current
-    val haptics = LocalHapticFeedback.current
+    val xHaptics = rememberXHaptics()
 
     var composerText by rememberSaveable { mutableStateOf("") }
+    var lastSubmittedText by rememberSaveable { mutableStateOf("") }
     var capturedViaVoice by rememberSaveable { mutableStateOf(false) }
     var isFocused by remember { mutableStateOf(false) }
     var isListeningInline by remember { mutableStateOf(false) }
@@ -114,12 +136,20 @@ internal fun HomeVoiceComposerCard(
         label = "mic_rms_pulse"
     )
     val activeRecognizer = remember { mutableStateOf<SpeechRecognizer?>(null) }
+    val isQuestionIntent = remember(composerText) {
+        HybridLocalParser.looksLikeDataQuestion(composerText)
+    }
 
     fun submitCurrent() {
         val txt = composerText.trim()
         if (txt.isNotEmpty()) {
-            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-            onSubmitComposer(txt, capturedViaVoice)
+            xHaptics.confirm()
+            lastSubmittedText = txt
+            if (isQuestionIntent && onAskAiDirect != null) {
+                onAskAiDirect(txt)
+            } else {
+                onSubmitComposer(txt, capturedViaVoice)
+            }
             composerText = ""
             capturedViaVoice = false
         }
@@ -264,7 +294,7 @@ internal fun HomeVoiceComposerCard(
 
         val listenIntent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-IN")
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, voiceLanguageTag.ifBlank { "en-IN" })
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
             putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, context.packageName)
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
@@ -285,8 +315,11 @@ internal fun HomeVoiceComposerCard(
     fun startVoiceCapture() {
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-IN")
-            putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak in Hinglish or English…")
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, voiceLanguageTag.ifBlank { "en-IN" })
+            putExtra(
+                RecognizerIntent.EXTRA_PROMPT,
+                if (voiceLanguageTag.startsWith("hi")) "Hinglish / Hindi mein boliye…" else "Speak in Hinglish or English…"
+            )
             putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, context.packageName)
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
         }
@@ -334,15 +367,116 @@ internal fun HomeVoiceComposerCard(
         startVoiceCapture()
     }
 
+    LaunchedEffect(triggerVoiceNonce) {
+        if (triggerVoiceNonce > 0) {
+            launchVoiceInput()
+        }
+    }
+
     val isExpanded = isFocused || composerText.isNotBlank() || isListeningInline
     val dimens = XTheme.dimens
 
     Column(verticalArrangement = Arrangement.spacedBy((6f * dimens.scale).dp)) {
+        // Live in-place choreography: keep user's text context + shimmering draft preview visible while parsing.
+        AnimatedVisibility(
+            visible = isParsingInForeground || waitingInboxCount > 0,
+            enter = fadeIn() + expandVertically(),
+            exit = fadeOut() + shrinkVertically()
+        ) {
+            val statusShape = RoundedCornerShape(dimens.cardRadius)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(statusShape)
+                    .background(if (!isOnline && waitingInboxCount > 0) colors.warningMuted else colors.card.copy(alpha = 0.94f))
+                    .border(
+                        0.75.dp,
+                        if (!isOnline && waitingInboxCount > 0) colors.warning.copy(alpha = 0.35f) else colors.border.copy(alpha = 0.72f),
+                        statusShape
+                    )
+                    .clickable(onClick = onOpenInbox)
+                    .padding(horizontal = dimens.cardPadding, vertical = 10.dp)
+                    .testTag("composer_status_strip"),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (isParsingInForeground) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(dimens.itemSpacing)
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(14.dp),
+                            strokeWidth = 2.dp,
+                            color = colors.primary
+                        )
+                        Text(
+                            text = if (lastSubmittedText.isNotBlank()) "Drafting “$lastSubmittedText”" else "Parsing with $activeModelLabel…",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                            color = colors.foreground,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            text = "Inbox",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.primary
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        XShimmerBar(widthFraction = 0.42f, height = 10.dp, modifier = Modifier.weight(1f))
+                        XShimmerBar(widthFraction = 0.28f, height = 10.dp)
+                        XShimmerBar(widthFraction = 0.20f, height = 10.dp)
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 28.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(dimens.itemSpacing)
+                    ) {
+                        if (!isOnline) {
+                            Icon(
+                                imageVector = Icons.Outlined.CloudOff,
+                                contentDescription = null,
+                                tint = colors.warning,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                        val waitingLabel = if (!isOnline) {
+                            "$waitingInboxCount saved offline in Inbox · auto-parses when online"
+                        } else {
+                            "$waitingInboxCount ${if (waitingInboxCount == 1) "entry" else "entries"} waiting in Inbox"
+                        }
+                        Text(
+                            text = waitingLabel,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = colors.foreground,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            text = "Inbox",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.primary
+                        )
+                    }
+                }
+            }
+        }
+
         XCard(contentPadding = 0.dp) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = dimens.itemSpacing, vertical = dimens.tightSpacing),
+                    .padding(horizontal = dimens.itemSpacing, vertical = if (compactDock) 6.dp else dimens.tightSpacing),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy((6f * dimens.scale).dp)
             ) {
@@ -365,15 +499,34 @@ internal fun HomeVoiceComposerCard(
                                 )
                         )
                     }
-                    XButton(
-                        onClick = { launchVoiceInput() },
-                        variant = if (isListeningInline) XButtonVariant.Destructive else XButtonVariant.Outline,
-                        size = XButtonSize.Icon,
-                        modifier = Modifier.testTag("mic_button")
+                    val micShape = RoundedCornerShape(dimens.controlRadius)
+                    Box(
+                        modifier = Modifier
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                            .clip(micShape)
+                            .background(if (isListeningInline) colors.destructive else colors.secondary.copy(alpha = 0.72f))
+                            .border(
+                                0.75.dp,
+                                if (isListeningInline) colors.destructive else colors.border.copy(alpha = 0.72f),
+                                micShape
+                            )
+                            .combinedClickable(
+                                onClick = {
+                                    xHaptics.tick()
+                                    launchVoiceInput()
+                                },
+                                onLongClick = {
+                                    xHaptics.confirm()
+                                    if (!isListeningInline) launchVoiceInput() else stopInlineRecognizer()
+                                }
+                            )
+                            .testTag("mic_button"),
+                        contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = if (isListeningInline) Icons.Outlined.Stop else Icons.Outlined.Mic,
-                            contentDescription = if (isListeningInline) "Stop listening" else "Start voice input",
+                            contentDescription = if (isListeningInline) "Stop listening" else "Tap or hold to speak",
+                            tint = if (isListeningInline) colors.destructiveForeground else colors.foreground,
                             modifier = Modifier.size(dimens.iconMd)
                         )
                     }
@@ -408,9 +561,89 @@ internal fun HomeVoiceComposerCard(
                     modifier = Modifier.testTag("send_button")
                 ) {
                     Icon(
-                        imageVector = Icons.AutoMirrored.Outlined.Send,
-                        contentDescription = "Send to Inbox",
+                        imageVector = if (isQuestionIntent) Icons.Outlined.AutoAwesome else Icons.AutoMirrored.Outlined.Send,
+                        contentDescription = if (isQuestionIntent) "Ask xTrack AI" else "Send to Inbox",
                         modifier = Modifier.size(dimens.iconSm)
+                    )
+                }
+            }
+
+            // Compact capture toolbar: visible on expand (or always when not compact dock)
+            AnimatedVisibility(
+                visible = !compactDock || isExpanded,
+                enter = fadeIn() + expandVertically(),
+                exit = fadeOut() + shrinkVertically()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = dimens.itemSpacing)
+                        .padding(bottom = (4f * dimens.scale).dp)
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy((6f * dimens.scale).dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (onOpenAskAi != null) {
+                        ComposerToolbarPill(
+                            icon = Icons.Outlined.AutoAwesome,
+                            label = "Ask AI",
+                            contentDescription = "Ask xTrack AI",
+                            highlighted = true,
+                            modifier = Modifier.testTag("quick_chip_ask_ai"),
+                            onClick = {
+                                xHaptics.tick()
+                                onOpenAskAi()
+                            }
+                        )
+                    }
+                    val isHindi = voiceLanguageTag.startsWith("hi", ignoreCase = true)
+                    ComposerToolbarPill(
+                        icon = Icons.Outlined.Language,
+                        label = if (isHindi) "HI-IN" else "EN-IN",
+                        contentDescription = "Toggle voice input language",
+                        modifier = Modifier.testTag("composer_voice_lang_pill"),
+                        onClick = {
+                            xHaptics.tick()
+                            val next = if (isHindi) "en-IN" else "hi-IN"
+                            onToggleVoiceLanguage(next)
+                            onToast(if (next == "hi-IN") "Voice language: Hindi / Hinglish (hi-IN)" else "Voice language: Indian English (en-IN)")
+                        }
+                    )
+                    if (onPickReceiptImage != null) {
+                        ComposerToolbarPill(
+                            icon = Icons.Outlined.ReceiptLong,
+                            label = "Scan receipt",
+                            contentDescription = "Pick receipt or payment screenshot",
+                            modifier = Modifier.testTag("composer_scan_receipt_pill"),
+                            onClick = {
+                                xHaptics.tick()
+                                onPickReceiptImage()
+                            }
+                        )
+                    }
+                    ComposerToolbarPill(
+                        icon = Icons.Outlined.ContentPaste,
+                        label = "Smart paste",
+                        contentDescription = "Paste copied transaction or message",
+                        modifier = Modifier.testTag("composer_smart_paste_pill"),
+                        onClick = {
+                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                            val clip = cm?.takeIf { it.hasPrimaryClip() }
+                                ?.primaryClip
+                                ?.takeIf { it.itemCount > 0 }
+                                ?.getItemAt(0)
+                                ?.coerceToText(context)
+                                ?.toString()
+                                ?.trim()
+                                .orEmpty()
+                            if (clip.isBlank()) {
+                                onToast("Clipboard is empty")
+                            } else {
+                                xHaptics.tick()
+                                composerText = clip
+                                capturedViaVoice = false
+                            }
+                        }
                     )
                 }
             }
@@ -439,7 +672,7 @@ internal fun HomeVoiceComposerCard(
                                     .minimumInteractiveComponentSize()
                                     .clip(RoundedCornerShape(999.dp))
                                     .clickable {
-                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        xHaptics.tick()
                                         composerText = sample
                                         capturedViaVoice = false
                                     },
@@ -467,74 +700,55 @@ internal fun HomeVoiceComposerCard(
                 }
             }
         }
-
-        AnimatedVisibility(
-            visible = isParsingInForeground || waitingInboxCount > 0,
-            enter = fadeIn() + expandVertically(),
-            exit = fadeOut() + shrinkVertically()
-        ) {
-            val statusShape = RoundedCornerShape(dimens.cardRadius)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .defaultMinSize(minHeight = 48.dp)
-                    .clip(statusShape)
-                    .background(if (!isOnline && waitingInboxCount > 0) colors.warningMuted else colors.secondary.copy(alpha = 0.65f))
-                    .border(
-                        1.dp,
-                        if (!isOnline && waitingInboxCount > 0) colors.warning.copy(alpha = 0.35f) else colors.border,
-                        statusShape
-                    )
-                    .clickable(onClick = onOpenInbox)
-                    .padding(horizontal = dimens.cardPadding, vertical = dimens.sectionSpacing)
-                    .testTag("composer_status_strip"),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(dimens.sectionSpacing)
-            ) {
-                if (isParsingInForeground) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(15.dp),
-                        strokeWidth = 2.dp,
-                        color = colors.primary
-                    )
-                    Text(
-                        text = "Parsing with $activeModelLabel…",
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
-                        color = colors.foreground,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-                } else {
-                    if (!isOnline) {
-                        Icon(
-                            imageVector = Icons.Outlined.CloudOff,
-                            contentDescription = null,
-                            tint = colors.warning,
-                            modifier = Modifier.size(16.dp)
-                        )
-                    }
-                    val waitingLabel = if (!isOnline) {
-                        "$waitingInboxCount saved offline in Inbox · auto-parses when online"
-                    } else {
-                        "$waitingInboxCount ${if (waitingInboxCount == 1) "entry" else "entries"} waiting in Inbox"
-                    }
-                    Text(
-                        text = waitingLabel,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = colors.foreground,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-                Text(
-                    text = "Inbox",
-                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                    color = colors.primary
-                )
-            }
-        }
     }
 }
 
+@Composable
+private fun ComposerToolbarPill(
+    icon: ImageVector,
+    label: String,
+    contentDescription: String,
+    modifier: Modifier = Modifier,
+    highlighted: Boolean = false,
+    onClick: () -> Unit
+) {
+    val colors = XTheme.colors
+    val dimens = XTheme.dimens
+    Box(
+        modifier = modifier
+            .minimumInteractiveComponentSize()
+            .clip(RoundedCornerShape(999.dp))
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Row(
+            modifier = Modifier
+                .defaultMinSize(minHeight = (28f * dimens.scale).dp)
+                .clip(RoundedCornerShape(999.dp))
+                .background(if (highlighted) colors.primary.copy(alpha = 0.14f) else colors.secondary.copy(alpha = 0.65f))
+                .border(
+                    1.dp,
+                    if (highlighted) colors.primary.copy(alpha = 0.45f) else colors.border.copy(alpha = 0.85f),
+                    RoundedCornerShape(999.dp)
+                )
+                .padding(horizontal = dimens.chipHorizontalPad, vertical = dimens.tightSpacing),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDescription,
+                tint = colors.primary,
+                modifier = Modifier.size(14.dp)
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontWeight = if (highlighted) FontWeight.SemiBold else FontWeight.Medium
+                ),
+                color = if (highlighted) colors.primary else colors.foreground,
+                maxLines = 1
+            )
+        }
+    }
+}

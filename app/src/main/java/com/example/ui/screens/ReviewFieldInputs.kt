@@ -1,5 +1,11 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -40,6 +46,22 @@ import com.example.ui.theme.TabularNumberStyle
 import com.example.ui.theme.XTheme
 
 @Composable
+private fun rememberMissingPulseAlpha(missing: Boolean): Float {
+    if (!missing) return 1f
+    val transition = rememberInfiniteTransition(label = "review_missing_pulse")
+    val alpha by transition.animateFloat(
+        initialValue = 0.45f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 900, easing = LinearEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "review_missing_alpha"
+    )
+    return alpha
+}
+
+@Composable
 internal fun ReviewInlineAmountField(
     localId: Long,
     amountPaise: Long?,
@@ -64,10 +86,11 @@ internal fun ReviewInlineAmountField(
         }
     }
 
+    val pulseAlpha = rememberMissingPulseAlpha(missing)
     val shape = RoundedCornerShape(8.dp)
     val bgColor = if (missing) colors.warningMuted else colors.background
     val borderColor = when {
-        missing -> colors.warning
+        missing -> colors.warning.copy(alpha = pulseAlpha)
         isFocused -> colors.ring
         else -> colors.border
     }
@@ -161,10 +184,11 @@ internal fun ReviewInlineTextField(
 ) {
     val colors = XTheme.colors
     var isFocused by remember { mutableStateOf(false) }
+    val pulseAlpha = rememberMissingPulseAlpha(missing)
     val shape = RoundedCornerShape(8.dp)
     val bgColor = if (missing) colors.warningMuted else colors.background
     val borderColor = when {
-        missing -> colors.warning
+        missing -> colors.warning.copy(alpha = pulseAlpha)
         isFocused -> colors.ring
         else -> colors.border
     }
@@ -240,9 +264,10 @@ internal fun ReviewFieldPill(
     focusRequester: FocusRequester? = null
 ) {
     val colors = XTheme.colors
+    val pulseAlpha = rememberMissingPulseAlpha(missing)
     val shape = RoundedCornerShape(8.dp)
     val bgColor = if (missing) colors.warningMuted else colors.background
-    val borderColor = if (missing) colors.warning else colors.border
+    val borderColor = if (missing) colors.warning.copy(alpha = pulseAlpha) else colors.border
     val borderWidth = when {
         missing && isFirstMissing -> 2.dp
         missing -> 1.5.dp

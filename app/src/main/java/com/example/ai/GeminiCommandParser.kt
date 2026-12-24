@@ -347,6 +347,13 @@ Output only JSON matching the schema.
         bitmap: Bitmap?
     ): ParseResult {
         val currentPrefs = prefs?.let { runCatching { it.getCurrent() }.getOrNull() }
+        if (currentPrefs?.offlineOnlyMode == true) {
+            return ParseResult.Failure(
+                code = ParseErrorCode.OFFLINE,
+                retryable = false,
+                message = "Offline-only AI mode is enabled in Settings."
+            )
+        }
         val tier = currentPrefs?.aiModelTier ?: AiModelTier.AUTO_FAST
         val customModelId = currentPrefs?.customAiModelId.orEmpty()
         val task = if (bitmap != null) AiTaskKind.RECEIPT_VISION else AiTaskKind.COMMAND_PARSE
@@ -357,9 +364,14 @@ Output only JSON matching the schema.
             return parseWithCustomApiKey(customApiKey, tier, attemptChain, promptText, bitmap)
         }
 
+        val (uploadBitmap, scaledNewBitmap) = if (bitmap != null) {
+            ImageUtils.scaleBitmapIfNeeded(bitmap)
+        } else {
+            null to false
+        }
         val firebaseContent = content {
-            if (bitmap != null) {
-                image(bitmap)
+            if (uploadBitmap != null) {
+                image(uploadBitmap)
             }
             text(promptText)
         }
@@ -409,34 +421,40 @@ Output only JSON matching the schema.
             return bestFallbackSuccess
         }
 
-        return when (val err = lastError) {
-            is TimeoutCancellationException -> {
-                Log.e(TAG, "Gemini parsing timed out", err)
-                ParseResult.Failure(
-                    code = ParseErrorCode.TIMEOUT,
-                    retryable = true,
-                    message = "AI request timed out. Saved safely in Inbox and will retry."
-                )
+        return try {
+            when (val err = lastError) {
+                is TimeoutCancellationException -> {
+                    Log.e(TAG, "Gemini parsing timed out", err)
+                    ParseResult.Failure(
+                        code = ParseErrorCode.TIMEOUT,
+                        retryable = true,
+                        message = "AI request timed out. Saved safely in Inbox and will retry."
+                    )
+                }
+                else -> {
+                    Log.e(TAG, "Gemini parsing failed", err)
+                    val code = when {
+                        err != null && isQuotaFailure(err) -> ParseErrorCode.QUOTA
+                        err is UnknownHostException || err is IOException -> ParseErrorCode.OFFLINE
+                        err is RequestTimeoutException -> ParseErrorCode.TIMEOUT
+                        else -> ParseErrorCode.UNKNOWN
+                    }
+                    val friendly = when (code) {
+                        ParseErrorCode.QUOTA -> "AI limit reached, will retry later."
+                        ParseErrorCode.OFFLINE -> "Waiting for internet."
+                        ParseErrorCode.TIMEOUT -> "Timed out, will retry."
+                        else -> err?.localizedMessage ?: "Couldn't reach AI right now."
+                    }
+                    ParseResult.Failure(
+                        code = code,
+                        retryable = code != ParseErrorCode.UNKNOWN || (err != null && isTransientFailure(err)),
+                        message = friendly
+                    )
+                }
             }
-            else -> {
-                Log.e(TAG, "Gemini parsing failed", err)
-                val code = when {
-                    err != null && isQuotaFailure(err) -> ParseErrorCode.QUOTA
-                    err is UnknownHostException || err is IOException -> ParseErrorCode.OFFLINE
-                    err is RequestTimeoutException -> ParseErrorCode.TIMEOUT
-                    else -> ParseErrorCode.UNKNOWN
-                }
-                val friendly = when (code) {
-                    ParseErrorCode.QUOTA -> "AI limit reached, will retry later."
-                    ParseErrorCode.OFFLINE -> "Waiting for internet."
-                    ParseErrorCode.TIMEOUT -> "Timed out, will retry."
-                    else -> err?.localizedMessage ?: "Couldn't reach AI right now."
-                }
-                ParseResult.Failure(
-                    code = code,
-                    retryable = code != ParseErrorCode.UNKNOWN || (err != null && isTransientFailure(err)),
-                    message = friendly
-                )
+        } finally {
+            if (scaledNewBitmap && uploadBitmap != null && !uploadBitmap.isRecycled) {
+                uploadBitmap.recycle()
             }
         }
     }

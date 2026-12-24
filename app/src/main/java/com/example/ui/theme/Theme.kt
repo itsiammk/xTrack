@@ -1,7 +1,7 @@
 package com.example.ui.theme
 
 import android.app.Activity
-import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -19,7 +19,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.SideEffect
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
@@ -27,13 +26,36 @@ import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.ImageShader
+import androidx.compose.ui.graphics.ShaderBrush
+import androidx.compose.ui.graphics.TileMode
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
+import kotlin.random.Random
 
 val LocalXColors = staticCompositionLocalOf { LightXColors }
 val LocalXDimens = staticCompositionLocalOf { DefaultXDimens }
+val LocalPrivacyMasked = staticCompositionLocalOf { false }
+val LocalTogglePrivacyMasked = staticCompositionLocalOf<() -> Unit> { {} }
+
+private val CachedFilmGrainBrush: ShaderBrush by lazy {
+    val size = 96
+    val pixels = IntArray(size * size)
+    val rng = Random(42)
+    for (i in pixels.indices) {
+        val lum = if (rng.nextBoolean()) 255 else 0
+        val alpha = rng.nextInt(3, 11) // subtle ~1–4% film grain dither
+        pixels[i] = (alpha shl 24) or (lum shl 16) or (lum shl 8) or lum
+    }
+    val bmp: ImageBitmap = android.graphics.Bitmap.createBitmap(
+        pixels, size, size, android.graphics.Bitmap.Config.ARGB_8888
+    ).asImageBitmap()
+    ShaderBrush(ImageShader(bmp, TileMode.Repeated, TileMode.Repeated))
+}
 
 enum class ThemeMode(val label: String, val subtitle: String) {
     SYSTEM("System", "Matches your device appearance"),
@@ -305,205 +327,160 @@ fun XThemeBackdrop(
 ) {
     val colors = XTheme.colors
     Box(modifier = modifier.fillMaxSize()) {
-        when {
-            colors.isGlass -> {
-                Spacer(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .drawWithCache {
-                            val baseBrush = Brush.linearGradient(
-                                colors = listOf(
-                                    Color(0xFF040814),
-                                    Color(0xFF0A1931),
-                                    Color(0xFF0C2240),
-                                    Color(0xFF050B18)
-                                ),
-                                start = Offset.Zero,
-                                end = Offset(size.width, size.height)
-                            )
-                            val c1 = Offset(size.width * 0.16f, size.height * 0.12f)
-                            val r1 = size.width * 0.85f
-                            val b1 = Brush.radialGradient(
-                                colors = listOf(Color(0x9E2563EB), Color(0x470EA5E9), Color.Transparent),
-                                center = c1,
-                                radius = r1.coerceAtLeast(1f)
-                            )
-                            val c2 = Offset(size.width * 0.92f, size.height * 0.44f)
-                            val r2 = size.width * 0.78f
-                            val b2 = Brush.radialGradient(
-                                colors = listOf(Color(0x8A06B6D4), Color(0x3814B8A6), Color.Transparent),
-                                center = c2,
-                                radius = r2.coerceAtLeast(1f)
-                            )
-                            val c3 = Offset(size.width * 0.18f, size.height * 0.82f)
-                            val r3 = size.width * 0.82f
-                            val b3 = Brush.radialGradient(
-                                colors = listOf(Color(0x7A4F46E5), Color(0x2E38BDF8), Color.Transparent),
-                                center = c3,
-                                radius = r3.coerceAtLeast(1f)
-                            )
-                            onDrawBehind {
-                                drawRect(brush = baseBrush)
-                                drawCircle(brush = b1, radius = r1, center = c1)
-                                drawCircle(brush = b2, radius = r2, center = c2)
-                                drawCircle(brush = b3, radius = r3, center = c3)
+        Crossfade(
+            targetState = colors,
+            animationSpec = tween(durationMillis = 220),
+            label = "backdrop_crossfade"
+        ) { c ->
+            when {
+                c.isGlass -> {
+                    Spacer(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .drawWithCache {
+                                val baseBrush = Brush.linearGradient(
+                                    colors = listOf(
+                                        Color(0xFF040814),
+                                        Color(0xFF0A1931),
+                                        Color(0xFF0C2240),
+                                        Color(0xFF050B18)
+                                    ),
+                                    start = Offset.Zero,
+                                    end = Offset(size.width, size.height)
+                                )
+                                val c1 = Offset(size.width * 0.16f, size.height * 0.12f)
+                                val r1 = size.width * 0.85f
+                                val b1 = Brush.radialGradient(
+                                    colors = listOf(Color(0x9E2563EB), Color(0x470EA5E9), Color.Transparent),
+                                    center = c1,
+                                    radius = r1.coerceAtLeast(1f)
+                                )
+                                val c2 = Offset(size.width * 0.92f, size.height * 0.44f)
+                                val r2 = size.width * 0.78f
+                                val b2 = Brush.radialGradient(
+                                    colors = listOf(Color(0x8A06B6D4), Color(0x3814B8A6), Color.Transparent),
+                                    center = c2,
+                                    radius = r2.coerceAtLeast(1f)
+                                )
+                                val c3 = Offset(size.width * 0.18f, size.height * 0.82f)
+                                val r3 = size.width * 0.82f
+                                val b3 = Brush.radialGradient(
+                                    colors = listOf(Color(0x7A4F46E5), Color(0x2E38BDF8), Color.Transparent),
+                                    center = c3,
+                                    radius = r3.coerceAtLeast(1f)
+                                )
+                                onDrawBehind {
+                                    drawRect(brush = baseBrush)
+                                    drawCircle(brush = b1, radius = r1, center = c1)
+                                    drawCircle(brush = b2, radius = r2, center = c2)
+                                    drawCircle(brush = b3, radius = r3, center = c3)
+                                    drawRect(brush = CachedFilmGrainBrush)
+                                }
                             }
-                        }
-                )
-            }
-            colors.isGradient -> {
-                Spacer(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .drawWithCache {
-                            val baseBrush = Brush.linearGradient(
-                                colors = listOf(
-                                    Color(0xFF060913),
-                                    Color(0xFF0E172A),
-                                    Color(0xFF111C33),
-                                    Color(0xFF080D18)
-                                ),
-                                start = Offset.Zero,
-                                end = Offset(size.width * 0.85f, size.height)
-                            )
-                            val c1 = Offset(size.width * 0.86f, size.height * 0.08f)
-                            val r1 = size.width * 0.75f
-                            val b1 = Brush.radialGradient(
-                                colors = listOf(Color(0x3638BDF8), Color.Transparent),
-                                center = c1,
-                                radius = r1.coerceAtLeast(1f)
-                            )
-                            val c2 = Offset(size.width * 0.12f, size.height * 0.78f)
-                            val r2 = size.width * 0.70f
-                            val b2 = Brush.radialGradient(
-                                colors = listOf(Color(0x2E6366F1), Color.Transparent),
-                                center = c2,
-                                radius = r2.coerceAtLeast(1f)
-                            )
-                            onDrawBehind {
-                                drawRect(brush = baseBrush)
-                                drawCircle(brush = b1, radius = r1, center = c1)
-                                drawCircle(brush = b2, radius = r2, center = c2)
+                    )
+                }
+                c.isGradient -> {
+                    Spacer(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .drawWithCache {
+                                val baseBrush = Brush.linearGradient(
+                                    colors = listOf(
+                                        Color(0xFF060913),
+                                        Color(0xFF0E172A),
+                                        Color(0xFF111C33),
+                                        Color(0xFF080D18)
+                                    ),
+                                    start = Offset.Zero,
+                                    end = Offset(size.width * 0.85f, size.height)
+                                )
+                                val c1 = Offset(size.width * 0.86f, size.height * 0.08f)
+                                val r1 = size.width * 0.75f
+                                val b1 = Brush.radialGradient(
+                                    colors = listOf(Color(0x3638BDF8), Color.Transparent),
+                                    center = c1,
+                                    radius = r1.coerceAtLeast(1f)
+                                )
+                                val c2 = Offset(size.width * 0.12f, size.height * 0.78f)
+                                val r2 = size.width * 0.70f
+                                val b2 = Brush.radialGradient(
+                                    colors = listOf(Color(0x2E6366F1), Color.Transparent),
+                                    center = c2,
+                                    radius = r2.coerceAtLeast(1f)
+                                )
+                                onDrawBehind {
+                                    drawRect(brush = baseBrush)
+                                    drawCircle(brush = b1, radius = r1, center = c1)
+                                    drawCircle(brush = b2, radius = r2, center = c2)
+                                    drawRect(brush = CachedFilmGrainBrush)
+                                }
                             }
-                        }
-                )
-            }
-            colors.isAurora -> {
-                Spacer(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .drawWithCache {
-                            val baseBrush = Brush.linearGradient(
-                                colors = listOf(
-                                    Color(0xFF080512),
-                                    Color(0xFF120A24),
-                                    Color(0xFF160B29),
-                                    Color(0xFF0A0614)
-                                ),
-                                start = Offset.Zero,
-                                end = Offset(size.width, size.height)
-                            )
-                            val c1 = Offset(size.width * 0.14f, size.height * 0.10f)
-                            val r1 = size.width * 0.85f
-                            val b1 = Brush.radialGradient(
-                                colors = listOf(Color(0x668B5CF6), Color(0x26C084FC), Color.Transparent),
-                                center = c1,
-                                radius = r1.coerceAtLeast(1f)
-                            )
-                            val c2 = Offset(size.width * 0.90f, size.height * 0.42f)
-                            val r2 = size.width * 0.78f
-                            val b2 = Brush.radialGradient(
-                                colors = listOf(Color(0x52EC4899), Color(0x24F472B6), Color.Transparent),
-                                center = c2,
-                                radius = r2.coerceAtLeast(1f)
-                            )
-                            val c3 = Offset(size.width * 0.18f, size.height * 0.85f)
-                            val r3 = size.width * 0.76f
-                            val b3 = Brush.radialGradient(
-                                colors = listOf(Color(0x42F59E0B), Color(0x1FFBBF24), Color.Transparent),
-                                center = c3,
-                                radius = r3.coerceAtLeast(1f)
-                            )
-                            onDrawBehind {
-                                drawRect(brush = baseBrush)
-                                drawCircle(brush = b1, radius = r1, center = c1)
-                                drawCircle(brush = b2, radius = r2, center = c2)
-                                drawCircle(brush = b3, radius = r3, center = c3)
+                    )
+                }
+                c.isAurora -> {
+                    Spacer(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .drawWithCache {
+                                val baseBrush = Brush.linearGradient(
+                                    colors = listOf(
+                                        Color(0xFF080512),
+                                        Color(0xFF120A24),
+                                        Color(0xFF160B29),
+                                        Color(0xFF0A0614)
+                                    ),
+                                    start = Offset.Zero,
+                                    end = Offset(size.width, size.height)
+                                )
+                                val c1 = Offset(size.width * 0.14f, size.height * 0.10f)
+                                val r1 = size.width * 0.85f
+                                val b1 = Brush.radialGradient(
+                                    colors = listOf(Color(0x668B5CF6), Color(0x26C084FC), Color.Transparent),
+                                    center = c1,
+                                    radius = r1.coerceAtLeast(1f)
+                                )
+                                val c2 = Offset(size.width * 0.90f, size.height * 0.42f)
+                                val r2 = size.width * 0.78f
+                                val b2 = Brush.radialGradient(
+                                    colors = listOf(Color(0x52EC4899), Color(0x24F472B6), Color.Transparent),
+                                    center = c2,
+                                    radius = r2.coerceAtLeast(1f)
+                                )
+                                val c3 = Offset(size.width * 0.18f, size.height * 0.85f)
+                                val r3 = size.width * 0.76f
+                                val b3 = Brush.radialGradient(
+                                    colors = listOf(Color(0x42F59E0B), Color(0x1FFBBF24), Color.Transparent),
+                                    center = c3,
+                                    radius = r3.coerceAtLeast(1f)
+                                )
+                                onDrawBehind {
+                                    drawRect(brush = baseBrush)
+                                    drawCircle(brush = b1, radius = r1, center = c1)
+                                    drawCircle(brush = b2, radius = r2, center = c2)
+                                    drawCircle(brush = b3, radius = r3, center = c3)
+                                    drawRect(brush = CachedFilmGrainBrush)
+                                }
                             }
-                        }
-                )
-            }
-            colors.subtleBackdropGradient -> {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(
-                            Brush.verticalGradient(
-                                colors = listOf(colors.background, colors.card)
+                    )
+                }
+                c.subtleBackdropGradient -> {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(
+                                Brush.verticalGradient(
+                                    colors = listOf(c.background, c.card)
+                                )
                             )
-                        )
-                )
-            }
-            else -> {
-                Box(modifier = Modifier.fillMaxSize().background(colors.background))
+                    )
+                }
+                else -> {
+                    Box(modifier = Modifier.fillMaxSize().background(c.background))
+                }
             }
         }
         content()
     }
-}
-
-@Composable
-private fun rememberAnimatedXColors(target: XColors): XColors {
-    val spec = remember { tween<Color>(durationMillis = 180) }
-    val background by animateColorAsState(target.background, spec, label = "theme_bg")
-    val foreground by animateColorAsState(target.foreground, spec, label = "theme_fg")
-    val card by animateColorAsState(target.card, spec, label = "theme_card")
-    val border by animateColorAsState(target.border, spec, label = "theme_border")
-    val input by animateColorAsState(target.input, spec, label = "theme_input")
-    val muted by animateColorAsState(target.muted, spec, label = "theme_muted")
-    val mutedForeground by animateColorAsState(target.mutedForeground, spec, label = "theme_muted_fg")
-    val primary by animateColorAsState(target.primary, spec, label = "theme_primary")
-    val primaryForeground by animateColorAsState(target.primaryForeground, spec, label = "theme_primary_fg")
-    val secondary by animateColorAsState(target.secondary, spec, label = "theme_secondary")
-    val secondaryForeground by animateColorAsState(target.secondaryForeground, spec, label = "theme_secondary_fg")
-    val accent by animateColorAsState(target.accent, spec, label = "theme_accent")
-    val destructive by animateColorAsState(target.destructive, spec, label = "theme_destructive")
-    val destructiveForeground by animateColorAsState(target.destructiveForeground, spec, label = "theme_destructive_fg")
-    val destructiveMuted by animateColorAsState(target.destructiveMuted, spec, label = "theme_destructive_muted")
-    val ring by animateColorAsState(target.ring, spec, label = "theme_ring")
-    val success by animateColorAsState(target.success, spec, label = "theme_success")
-    val successMuted by animateColorAsState(target.successMuted, spec, label = "theme_success_muted")
-    val warning by animateColorAsState(target.warning, spec, label = "theme_warning")
-    val warningMuted by animateColorAsState(target.warningMuted, spec, label = "theme_warning_muted")
-    val sheetBackground by animateColorAsState(target.sheetBackground, spec, label = "theme_sheet_bg")
-    val navBarBackground by animateColorAsState(target.navBarBackground, spec, label = "theme_nav_bg")
-    val inputBackground by animateColorAsState(target.inputBackground, spec, label = "theme_input_bg")
-
-    return target.copy(
-        background = background,
-        foreground = foreground,
-        card = card,
-        border = border,
-        input = input,
-        muted = muted,
-        mutedForeground = mutedForeground,
-        primary = primary,
-        primaryForeground = primaryForeground,
-        secondary = secondary,
-        secondaryForeground = secondaryForeground,
-        accent = accent,
-        destructive = destructive,
-        destructiveForeground = destructiveForeground,
-        destructiveMuted = destructiveMuted,
-        ring = ring,
-        success = success,
-        successMuted = successMuted,
-        warning = warning,
-        warningMuted = warningMuted,
-        sheetBackground = sheetBackground,
-        navBarBackground = navBarBackground,
-        inputBackground = inputBackground
-    )
 }
 
 @Suppress("DEPRECATION")
@@ -535,7 +512,7 @@ fun XTrackTheme(
         ThemeMode.OLED -> OledXColors
         ThemeMode.AURORA -> AuroraXColors
     }
-    val xColors = rememberAnimatedXColors(targetXColors)
+    val xColors = targetXColors
     val materialScheme = remember(targetXColors, appColorTheme, themeMode, systemDark) {
         if (customPalette != null) {
             buildFlatMaterialScheme(customPalette)
@@ -558,9 +535,9 @@ fun XTrackTheme(
     if (!view.isInEditMode) {
         SideEffect {
             val window = (view.context as? Activity)?.window ?: return@SideEffect
-            val barColor = targetXColors.background.toArgb()
-            window.statusBarColor = barColor
-            window.navigationBarColor = barColor
+            val transparent = Color.Transparent.toArgb()
+            window.statusBarColor = transparent
+            window.navigationBarColor = transparent
             val controller = WindowCompat.getInsetsController(window, view)
             controller.isAppearanceLightStatusBars = !targetXColors.isDark
             controller.isAppearanceLightNavigationBars = !targetXColors.isDark

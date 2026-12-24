@@ -73,6 +73,8 @@ import com.example.ui.components.XCard
 import com.example.ui.components.XCheckbox
 import com.example.ui.components.XSeparator
 import com.example.ui.components.XSwitch
+import com.example.ui.components.privacyMaskedMoney
+import com.example.ui.components.rememberXHaptics
 import com.example.ui.theme.XTheme
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -108,10 +110,11 @@ fun ExpiringSoonCarousel(
                 }
                 Column(
                     modifier = Modifier
+                        .animateItem()
                         .width(232.dp)
                         .clip(RoundedCornerShape(14.dp))
                         .background(colors.card)
-                        .border(1.dp, colors.warning.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                        .border(0.75.dp, colors.warning.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
                         .clickable { onOpenDetail(offerUi) }
                         .padding(12.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -124,7 +127,7 @@ fun ExpiringSoonCarousel(
                         XBadge(text = daysText, variant = XBadgeVariant.Warning)
                         offerUi.offer.valueInr?.takeIf { it > 0L }?.let { v ->
                             Text(
-                                text = "₹${MoneyUtils.groupIndian(v)}",
+                                text = privacyMaskedMoney("₹${MoneyUtils.groupIndian(v)}"),
                                 style = MaterialTheme.typography.labelMedium.copy(
                                     fontWeight = FontWeight.SemiBold,
                                     fontFeatureSettings = "tnum"
@@ -171,6 +174,7 @@ fun UnusedCodeCard(
     onDecryptCode: suspend (RewardRedemptionEntity) -> String?,
     onToggleCodeUsed: (RewardRedemptionEntity, Boolean) -> Unit,
     onOpenOfferDetail: (RewardOfferUi) -> Unit,
+    modifier: Modifier = Modifier,
     onToast: (String) -> Unit
 ) {
     val colors = XTheme.colors
@@ -210,7 +214,7 @@ fun UnusedCodeCard(
 
     XCard(
         contentPadding = 12.dp,
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .testTag("reward_unused_code_${item.redemption.id}")
     ) {
@@ -599,9 +603,11 @@ fun RewardOfferRow(
     onRowClick: () -> Unit,
     onEdit: () -> Unit,
     onDuplicateToCard: () -> Unit = {},
+    modifier: Modifier = Modifier,
     onDelete: () -> Unit
 ) {
     val colors = XTheme.colors
+    val xHaptics = rememberXHaptics()
     var menuExpanded by remember { mutableStateOf(false) }
     val isRedeemed = offerUi.status == RewardOfferStatus.REDEEMED
     val freqLabel = RewardFrequency.label(offerUi.offer.frequency, offerUi.offer.customIntervalMonths)
@@ -627,12 +633,12 @@ fun RewardOfferRow(
     }
 
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .padding(start = 14.dp)
             .clip(RoundedCornerShape(12.dp))
             .background(colors.card)
-            .border(1.dp, borderColor, RoundedCornerShape(12.dp))
+            .border(0.75.dp, borderColor, RoundedCornerShape(12.dp))
             .combinedClickable(
                 onClick = onRowClick,
                 onLongClick = { menuExpanded = true }
@@ -643,7 +649,10 @@ fun RewardOfferRow(
     ) {
         XCheckbox(
             checked = isRedeemed,
-            onCheckedChange = { onCheckboxClick() },
+            onCheckedChange = {
+                xHaptics.confirm()
+                onCheckboxClick()
+            },
             modifier = Modifier.testTag("reward_offer_check_${offerUi.offer.id}")
         )
         Spacer(Modifier.width(10.dp))
@@ -667,7 +676,7 @@ fun RewardOfferRow(
                 offerUi.offer.valueInr?.takeIf { it > 0L }?.let { v ->
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        text = "₹${MoneyUtils.groupIndian(v)}",
+                        text = privacyMaskedMoney("₹${MoneyUtils.groupIndian(v)}"),
                         style = MaterialTheme.typography.labelMedium.copy(
                             fontWeight = FontWeight.SemiBold,
                             fontFeatureSettings = "tnum"
@@ -767,16 +776,17 @@ fun RewardOfferRow(
 @Composable
 fun RewardHistoryRow(
     item: RewardHistoryItem,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
     val colors = XTheme.colors
     val hasUnusedCode = !item.redemption.codeEncrypted.isNullOrBlank() && !item.redemption.isCodeUsed
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(10.dp))
             .background(colors.card)
-            .border(1.dp, colors.border, RoundedCornerShape(10.dp))
+            .border(0.75.dp, colors.border.copy(alpha = 0.72f), RoundedCornerShape(10.dp))
             .clickable(onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -814,7 +824,7 @@ fun RewardHistoryRow(
             val v = item.redemption.valueInr ?: item.offer.valueInr
             if (v != null && v > 0L) {
                 Text(
-                    text = "₹${MoneyUtils.groupIndian(v)}",
+                    text = privacyMaskedMoney("₹${MoneyUtils.groupIndian(v)}"),
                     style = MaterialTheme.typography.labelMedium.copy(
                         fontWeight = FontWeight.SemiBold,
                         fontFeatureSettings = "tnum"

@@ -90,8 +90,9 @@ object LedgerCalculator {
                 dailySums[idx] += tx.amountPaise
             }
         }
-        val activePreviousDays = dailySums.dropLast(1).filter { it > 0L }
-        val avgPrev = if (activePreviousDays.isNotEmpty()) activePreviousDays.average().toLong() else 0L
+        val previous6 = dailySums.dropLast(1)
+        val activePrevDays = previous6.count { it > 0L }
+        val avgPrev = if (activePrevDays > 0) previous6.sum() / activePrevDays else 0L
         val isUnderOrEq = todaySummary.spentPaise <= avgPrev
         val pctDelta = if (avgPrev > 0L && todaySummary.spentPaise > 0L) {
             val diff = if (isUnderOrEq) avgPrev - todaySummary.spentPaise else todaySummary.spentPaise - avgPrev
@@ -163,9 +164,10 @@ object LedgerCalculator {
                     map[tx.accountId] = (map[tx.accountId] ?: 0L) - tx.amountPaise
                 }
                 TransactionType.TRANSFER -> {
-                    map[tx.accountId] = (map[tx.accountId] ?: 0L) - tx.amountPaise
-                    tx.toAccountId?.let { toId ->
-                        map[toId] = (map[toId] ?: 0L) + tx.amountPaise
+                    val targetId = tx.toAccountId?.takeIf { it != tx.accountId }
+                    if (targetId != null) {
+                        map[tx.accountId] = (map[tx.accountId] ?: 0L) - tx.amountPaise
+                        map[targetId] = (map[targetId] ?: 0L) + tx.amountPaise
                     }
                 }
             }
@@ -200,5 +202,26 @@ object LedgerCalculator {
             map[le.personId] = (map[le.personId] ?: 0L) + delta
         }
         return map
+    }
+
+    /** Net effective expense paise after subtracting refunds and redeemed voucher savings. */
+    fun effectiveTransactionPaise(tx: TransactionEntity): Long =
+        (tx.amountPaise - tx.refundedPaise.coerceAtLeast(0L) - tx.voucherSavedPaise.coerceAtLeast(0L))
+            .coerceAtLeast(0L)
+
+    fun computeEffectiveSpendPaise(
+        transactions: List<TransactionEntity>,
+        startEpochDay: Long,
+        endEpochDay: Long
+    ): Long {
+        var sum = 0L
+        for (tx in transactions) {
+            if (normalizedTxType(tx.type) == TransactionType.EXPENSE &&
+                tx.dateEpochDay in startEpochDay..endEpochDay
+            ) {
+                sum += effectiveTransactionPaise(tx)
+            }
+        }
+        return sum
     }
 }

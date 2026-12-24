@@ -1,5 +1,6 @@
 package com.example.rewards
 
+import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -20,6 +21,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CalendarToday
+import androidx.compose.material.icons.outlined.CardGiftcard
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
@@ -42,6 +44,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -87,24 +90,24 @@ fun RedeemOfferSheet(
 ) {
     val today = remember { RewardCycleCalculator.todayEpochDay() }
 
-    var redeemedOn by remember(editingRedemption) {
+    var redeemedOn by rememberSaveable(editingRedemption?.id) {
         mutableLongStateOf(editingRedemption?.redeemedOn ?: today)
     }
-    var valueText by remember(editingRedemption, offerUi) {
+    var valueText by rememberSaveable(editingRedemption?.id, offerUi.offer.id) {
         mutableStateOf((editingRedemption?.valueInr ?: offerUi.offer.valueInr)?.toString().orEmpty())
     }
-    var codeText by remember(editingRedemption, initialDecryptedCode) {
+    var codeText by rememberSaveable(editingRedemption?.id, initialDecryptedCode) {
         mutableStateOf(initialDecryptedCode)
     }
-    var isCodeUsed by remember(editingRedemption) {
+    var isCodeUsed by rememberSaveable(editingRedemption?.id) {
         mutableStateOf(editingRedemption?.isCodeUsed ?: false)
     }
-    var codeExpiry by remember(editingRedemption) {
+    var codeExpiry by rememberSaveable(editingRedemption?.id) {
         mutableStateOf(editingRedemption?.codeExpiry)
     }
 
-    var showRedeemedDatePicker by remember { mutableStateOf(false) }
-    var showExpiryDatePicker by remember { mutableStateOf(false) }
+    var showRedeemedDatePicker by rememberSaveable { mutableStateOf(false) }
+    var showExpiryDatePicker by rememberSaveable { mutableStateOf(false) }
 
     val colors = XTheme.colors
 
@@ -450,7 +453,7 @@ fun RewardOfferDetailSheet(
                     modifier = Modifier.size(14.dp)
                 )
                 Text(
-                    text = "Codes are encrypted on-device & excluded from cloud Auto Backup. $CODE_SECURITY_HINT",
+                    text = "Encrypted on-device via Android Keystore (tied to this phone hardware; use passphrase JSON backup before switching phones). $CODE_SECURITY_HINT",
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.mutedForeground
                 )
@@ -558,6 +561,19 @@ fun RewardOfferDetailSheet(
                             }
 
                             Spacer(Modifier.height(8.dp))
+                            val todayDay = remember { RewardCycleCalculator.todayEpochDay() }
+                            val isExpiringSoon = !redemption.isCodeUsed &&
+                                redemption.codeExpiry != null &&
+                                (redemption.codeExpiry - todayDay) in 0L..2L
+                            if (isExpiringSoon) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.padding(bottom = 6.dp)
+                                ) {
+                                    XBadge(text = "Expiry rescue — don't waste it!", variant = XBadgeVariant.Warning)
+                                }
+                            }
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -579,7 +595,7 @@ fun RewardOfferDetailSheet(
                                     XButton(
                                         onClick = {
                                             copySensitiveCodeText(context, revealedPlaintext.orEmpty())
-                                            onToast("Code copied (marked sensitive)")
+                                            onToast("Code copied (auto-clears in 45s)")
                                         },
                                         variant = XButtonVariant.Secondary,
                                         size = XButtonSize.Sm,
@@ -613,6 +629,51 @@ fun RewardOfferDetailSheet(
                                     ) {
                                         Icon(Icons.Outlined.Visibility, contentDescription = null, modifier = Modifier.size(15.dp))
                                         Text("Reveal")
+                                    }
+                                }
+                                if (!redemption.isCodeUsed) {
+                                    XButton(
+                                        onClick = {
+                                            fun shareGift(dec: String) {
+                                                val msg = buildString {
+                                                    append("Hey! Sharing my ${offerUi.offer.title} (${offerUi.card.name}) code before it expires:\n")
+                                                    append(dec)
+                                                    redemption.codeExpiry?.let {
+                                                        append("\nValid till ${DateUtils.formatShortDate(it)}")
+                                                    }
+                                                }
+                                                val intent = Intent(Intent.ACTION_SEND).apply {
+                                                    type = "text/plain"
+                                                    putExtra(Intent.EXTRA_SUBJECT, "Gift voucher: ${offerUi.offer.title}")
+                                                    putExtra(Intent.EXTRA_TEXT, msg)
+                                                }
+                                                runCatching {
+                                                    context.startActivity(Intent.createChooser(intent, "Gift code to a friend"))
+                                                }
+                                            }
+                                            val currentRevealed = if (isRevealed) revealedPlaintext else null
+                                            if (currentRevealed != null) {
+                                                shareGift(currentRevealed)
+                                            } else {
+                                                authenticateToRevealCode(
+                                                    context = context,
+                                                    onAuthenticated = {
+                                                        scope.launch {
+                                                            val dec = onDecryptCode(redemption)
+                                                            if (dec != null) shareGift(dec)
+                                                            else onToast("Encrypted code unavailable on this device.")
+                                                        }
+                                                    },
+                                                    onError = onToast
+                                                )
+                                            }
+                                        },
+                                        variant = if (isExpiringSoon) XButtonVariant.Default else XButtonVariant.Ghost,
+                                        size = XButtonSize.Sm,
+                                        modifier = Modifier.testTag("reward_gift_code_${redemption.id}")
+                                    ) {
+                                        Icon(Icons.Outlined.CardGiftcard, contentDescription = null, modifier = Modifier.size(15.dp))
+                                        Text("Gift")
                                     }
                                 }
                             }

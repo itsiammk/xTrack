@@ -14,29 +14,35 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
+import android.view.WindowManager
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -68,6 +74,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -83,6 +90,7 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -90,6 +98,8 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowCompat
 import com.example.domain.util.DateUtils
 import com.example.ui.theme.XTheme
 import kotlinx.coroutines.delay
@@ -114,32 +124,63 @@ fun XSheet(
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
     val dismissThresholdPx = with(density) { 110.dp.toPx() }
+    val offscreenPx = with(density) { 420.dp.toPx() }
     val dragOffsetY = remember { Animatable(0f) }
     var visible by remember { mutableStateOf(false) }
+    var isClosing by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { visible = true }
 
+    val requestDismiss: () -> Unit = {
+        if (!isClosing) {
+            isClosing = true
+            scope.launch {
+                visible = false
+                dragOffsetY.animateTo(
+                    targetValue = offscreenPx,
+                    animationSpec = tween(durationMillis = 190)
+                )
+                onDismiss()
+            }
+        }
+    }
+
     Dialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = requestDismiss,
         properties = DialogProperties(
             usePlatformDefaultWidth = false,
             decorFitsSystemWindows = false
         )
     ) {
-        BoxWithConstraints(
+        val dialogWindow = (LocalView.current.parent as? DialogWindowProvider)?.window
+        SideEffect {
+            dialogWindow?.let { win ->
+                @Suppress("DEPRECATION")
+                win.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+                WindowCompat.setDecorFitsSystemWindows(win, false)
+            }
+        }
+        Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.54f))
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = onDismiss
-                )
-                .statusBarsPadding()
-                .navigationBarsPadding()
-                .imePadding()
-                .padding(horizontal = dimens.itemSpacing, vertical = dimens.itemSpacing)
+                .background(Color.Black.copy(alpha = if (visible) 0.54f else 0.0f))
         ) {
-            val isWide = maxWidth >= 600.dp
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = requestDismiss
+                    )
+            )
+            BoxWithConstraints(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
+                    .padding(horizontal = dimens.itemSpacing, vertical = dimens.itemSpacing)
+            ) {
+                val isWide = maxWidth >= 600.dp
             val shape = if (isWide) RoundedCornerShape(dimens.cardRadius + 8.dp)
             else RoundedCornerShape(
                 topStart = dimens.cardRadius + 10.dp,
@@ -152,25 +193,31 @@ fun XSheet(
                 visible = visible,
                 enter = fadeIn(tween(180)) + slideInVertically(
                     animationSpec = spring(dampingRatio = 0.86f, stiffness = 420f),
-                    initialOffsetY = { it / 5 }
+                    initialOffsetY = { it / 4 }
                 ),
-                exit = fadeOut(tween(140)) + slideOutVertically { it / 5 },
+                exit = fadeOut(tween(170)) + slideOutVertically(
+                    animationSpec = tween(190),
+                    targetOffsetY = { it / 3 }
+                ),
                 modifier = Modifier.align(if (isWide) Alignment.Center else Alignment.BottomCenter)
             ) {
                 Surface(
                     modifier = modifier
                         .fillMaxWidth()
                         .widthIn(max = 560.dp)
+                        .heightIn(max = maxHeight)
                         .offset { IntOffset(0, dragOffsetY.value.roundToInt()) }
                         .draggable(
                             orientation = Orientation.Vertical,
                             state = rememberDraggableState { delta ->
-                                val next = (dragOffsetY.value + delta).coerceAtLeast(0f)
-                                scope.launch { dragOffsetY.snapTo(next) }
+                                if (!isClosing) {
+                                    val next = (dragOffsetY.value + delta).coerceAtLeast(0f)
+                                    scope.launch { dragOffsetY.snapTo(next) }
+                                }
                             },
                             onDragStopped = { velocity ->
                                 if (dragOffsetY.value > dismissThresholdPx || velocity > 900f) {
-                                    onDismiss()
+                                    requestDismiss()
                                 } else {
                                     scope.launch {
                                         dragOffsetY.animateTo(0f, spring(dampingRatio = 0.78f, stiffness = 450f))
@@ -178,11 +225,9 @@ fun XSheet(
                                 }
                             }
                         )
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
-                            onClick = {}
-                        ),
+                        .pointerInput(Unit) {
+                            detectTapGestures { }
+                        },
                     shape = shape,
                     color = colors.sheetBackground,
                     contentColor = colors.foreground,
@@ -256,7 +301,7 @@ fun XSheet(
                                 }
                             }
                             IconButton(
-                                onClick = onDismiss,
+                                onClick = requestDismiss,
                                 modifier = Modifier
                                     .size(48.dp)
                                     .testTag("popup_close_button")
@@ -287,10 +332,16 @@ fun XSheet(
                                 content = content
                             )
                         } else {
-                            content()
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .weight(1f, fill = false),
+                                content = content
+                            )
                         }
                     }
                 }
+            }
             }
         }
     }
@@ -318,21 +369,37 @@ fun XDialog(
             decorFitsSystemWindows = false
         )
     ) {
+        val dialogWindow = (LocalView.current.parent as? DialogWindowProvider)?.window
+        SideEffect {
+            dialogWindow?.let { win ->
+                @Suppress("DEPRECATION")
+                win.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+                WindowCompat.setDecorFitsSystemWindows(win, false)
+            }
+        }
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.54f))
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = onDismiss
-                )
-                .statusBarsPadding()
-                .navigationBarsPadding()
-                .imePadding()
-                .padding(horizontal = 16.dp, vertical = 14.dp),
+                .background(Color.Black.copy(alpha = 0.54f)),
             contentAlignment = Alignment.Center
         ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = onDismiss
+                    )
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                contentAlignment = Alignment.Center
+            ) {
             AnimatedVisibility(
                 visible = visible,
                 enter = fadeIn(tween(170)) + scaleIn(initialScale = 0.94f, animationSpec = tween(180)),
@@ -348,11 +415,9 @@ fun XDialog(
                             if (colors.cardBorderBrush != null) Modifier.border(1.dp, colors.cardBorderBrush, shape)
                             else Modifier.border(1.dp, colors.border, shape)
                         )
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
-                            onClick = {}
-                        )
+                        .pointerInput(Unit) {
+                            detectTapGestures { }
+                        }
                         .padding(18.dp)
                 ) {
                     Row(
@@ -417,6 +482,7 @@ fun XDialog(
                     }
                 }
             }
+            }
         }
     }
 }
@@ -437,7 +503,7 @@ class XToastState {
     fun show(
         message: String,
         actionLabel: String? = null,
-        durationMs: Long = if (actionLabel != null) 8000L else 4000L,
+        durationMs: Long = 4000L,
         onAction: (() -> Unit)? = null
     ) {
         current = XToastMessage(
@@ -459,6 +525,7 @@ fun XToastHost(
     modifier: Modifier = Modifier
 ) {
     val colors = XTheme.colors
+    val haptics = rememberXHaptics()
     val msg = toastState.current
 
     LaunchedEffect(msg?.id) {
@@ -472,16 +539,38 @@ fun XToastHost(
 
     AnimatedVisibility(
         visible = msg != null,
-        enter = fadeIn() + slideInVertically { it / 2 },
-        exit = fadeOut() + slideOutVertically { it / 2 },
+        enter = fadeIn(tween(180)) + slideInVertically(
+            spring(dampingRatio = 0.82f, stiffness = 460f)
+        ) { it / 2 },
+        exit = fadeOut(tween(150)) + slideOutVertically(tween(160)) { it / 2 },
         modifier = modifier
     ) {
         if (msg != null) {
-            val shape = RoundedCornerShape(12.dp)
+            val shape = CircleShape
             val scope = rememberCoroutineScope()
             val swipeX = remember(msg.id) { Animatable(0f) }
+            val progress = remember(msg.id) { Animatable(1f) }
+            LaunchedEffect(msg.id) {
+                progress.snapTo(1f)
+                progress.animateTo(0f, tween(durationMillis = msg.durationMs.toInt()))
+            }
             val dismissDistPx = with(LocalDensity.current) { 90.dp.toPx() }
-            Row(
+            val pillSurface = if (colors.isDark) {
+                colors.sheetBackground.copy(alpha = 0.92f)
+            } else {
+                colors.foreground.copy(alpha = 0.94f)
+            }
+            val pillContent = if (colors.isDark) colors.foreground else colors.background
+            val pillBorder = if (colors.isDark) {
+                colors.cardBorderBrush ?: Brush.linearGradient(
+                    listOf(Color.White.copy(alpha = 0.22f), Color.White.copy(alpha = 0.06f))
+                )
+            } else {
+                Brush.linearGradient(
+                    listOf(colors.border.copy(alpha = 0.35f), colors.border.copy(alpha = 0.12f))
+                )
+            }
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp)
@@ -501,62 +590,79 @@ fun XToastHost(
                         }
                     )
                     .clip(shape)
-                    .background(colors.foreground)
-                    .border(1.dp, colors.border.copy(alpha = 0.28f), shape)
-                    .padding(start = 14.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    .background(pillSurface)
+                    .border(1.dp, pillBorder, shape)
             ) {
-                Text(
-                    text = msg.message,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = colors.background,
-                    modifier = Modifier.weight(1f).padding(vertical = 6.dp)
-                )
-                if (msg.actionLabel != null && msg.onAction != null) {
-                    Box(
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable {
-                                val act = msg.onAction
-                                toastState.dismiss()
-                                act()
-                            }
-                            .padding(horizontal = 4.dp, vertical = 4.dp)
-                            .testTag("toast_action_button"),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = msg.actionLabel,
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                            color = colors.background,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(colors.background.copy(alpha = 0.16f))
-                                .padding(horizontal = 10.dp, vertical = 6.dp)
-                        )
-                    }
-                }
-                IconButton(
-                    onClick = { toastState.dismiss() },
+                // Countdown hairline sweep at bottom edge of the floating glass pill.
+                Box(
                     modifier = Modifier
-                        .size(48.dp)
-                        .testTag("toast_close_button")
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(30.dp)
-                            .clip(CircleShape)
-                            .background(colors.background.copy(alpha = 0.14f)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Close,
-                            contentDescription = "Close notification",
-                            tint = colors.background,
-                            modifier = Modifier.size(16.dp)
+                        .fillMaxWidth(progress.value.coerceIn(0f, 1f))
+                        .height(2.dp)
+                        .align(Alignment.BottomStart)
+                        .background(
+                            if (msg.actionLabel != null) colors.primary else colors.success.copy(alpha = 0.8f)
                         )
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 16.dp, end = 4.dp, top = 4.dp, bottom = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = msg.message,
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                        color = pillContent,
+                        maxLines = 2,
+                        modifier = Modifier.weight(1f).padding(vertical = 6.dp)
+                    )
+                    if (msg.actionLabel != null && msg.onAction != null) {
+                        Box(
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clip(CircleShape)
+                                .clickable {
+                                    haptics.confirm()
+                                    val act = msg.onAction
+                                    toastState.dismiss()
+                                    act()
+                                }
+                                .padding(horizontal = 4.dp, vertical = 4.dp)
+                                .testTag("toast_action_button"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = msg.actionLabel,
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = colors.primaryForeground,
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(colors.primary)
+                                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+                    IconButton(
+                        onClick = { toastState.dismiss() },
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("toast_close_button")
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(28.dp)
+                                .clip(CircleShape)
+                                .background(pillContent.copy(alpha = 0.14f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Close,
+                                contentDescription = "Close notification",
+                                tint = pillContent,
+                                modifier = Modifier.size(15.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -647,7 +753,9 @@ fun <T> XSelectSheet(
             }
         } else {
             LazyColumn(
-                modifier = Modifier.heightIn(max = 320.dp),
+                modifier = Modifier
+                    .weight(1f, fill = false)
+                    .heightIn(max = 320.dp),
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 items(filtered) { opt ->

@@ -29,11 +29,27 @@ class RewardRepository(
     val offersFlow: Flow<List<RewardOfferEntity>> = dao.observeOffers()
     val redemptionsFlow: Flow<List<RewardRedemptionEntity>> = dao.observeRedemptions()
 
+    private suspend fun generateUniqueBlueprintId(usedIds: MutableSet<String>? = null): String {
+        repeat(16) {
+            val candidate = RewardBlueprintCodec.generateBlueprintId()
+            val norm = candidate.uppercase()
+            val takenInBatch = usedIds != null && norm in usedIds
+            if (!takenInBatch && dao.getAccountByBlueprintId(candidate) == null) {
+                usedIds?.add(norm)
+                return candidate
+            }
+        }
+        val fallback = RewardBlueprintCodec.generateBlueprintId()
+        usedIds?.add(fallback.uppercase())
+        return fallback
+    }
+
     suspend fun ensureBlueprintIds() {
         val accounts = dao.getAccounts()
+        val used = accounts.mapNotNull { it.blueprintId?.uppercase() }.toMutableSet()
         for (acc in accounts) {
             if (acc.blueprintId.isNullOrBlank()) {
-                dao.updateAccount(acc.copy(blueprintId = RewardBlueprintCodec.generateBlueprintId()))
+                dao.updateAccount(acc.copy(blueprintId = generateUniqueBlueprintId(used)))
             }
         }
     }
@@ -42,10 +58,10 @@ class RewardRepository(
         return if (account.id == 0L) {
             val existing = dao.getAccounts()
             val nextOrder = (existing.maxOfOrNull { it.sortOrder } ?: -1) + 1
-            val bpId = account.blueprintId?.takeIf { it.isNotBlank() } ?: RewardBlueprintCodec.generateBlueprintId()
+            val bpId = account.blueprintId?.takeIf { it.isNotBlank() } ?: generateUniqueBlueprintId()
             dao.insertAccount(account.copy(name = account.name.trim(), sortOrder = nextOrder, blueprintId = bpId))
         } else {
-            val bpId = account.blueprintId?.takeIf { it.isNotBlank() } ?: RewardBlueprintCodec.generateBlueprintId()
+            val bpId = account.blueprintId?.takeIf { it.isNotBlank() } ?: generateUniqueBlueprintId()
             dao.updateAccount(account.copy(name = account.name.trim(), blueprintId = bpId))
             account.id
         }
@@ -64,11 +80,12 @@ class RewardRepository(
         val result = db.withTransaction {
             val existing = dao.getAccounts()
             val nextOrder = (existing.maxOfOrNull { it.sortOrder } ?: -1) + 1
+            val newBpId = generateUniqueBlueprintId()
             val newAccountId = dao.insertAccount(
                 RewardAccountEntity(
                     name = cleanName,
                     sortOrder = nextOrder,
-                    blueprintId = RewardBlueprintCodec.generateBlueprintId()
+                    blueprintId = newBpId
                 )
             )
             val sourceCards = dao.getCardsForAccount(sourceAccountId)
@@ -164,7 +181,12 @@ class RewardRepository(
             notes = offer.notes.trim(),
             customIntervalMonths = if (offer.frequency == RewardFrequency.CUSTOM) {
                 (offer.customIntervalMonths ?: 2).coerceAtLeast(1)
-            } else null
+            } else null,
+            createdAtEpochDay = if (offer.id == 0L) {
+                offer.createdAtEpochDay ?: RewardCycleCalculator.todayEpochDay()
+            } else {
+                offer.createdAtEpochDay
+            }
         )
         val id = if (normalized.id == 0L) {
             dao.insertOffer(normalized)
@@ -265,6 +287,18 @@ class RewardRepository(
     fun decryptCode(redemption: RewardRedemptionEntity): String? =
         vault.decryptCode(redemption.codeEncrypted)
 
+    fun storeCodeSeparateForTransaction(plaintext: String?): String? =
+        plaintext?.trim()?.takeIf { it.isNotEmpty() }?.let { vault.storeCodeSeparate(it) }
+
+    fun deleteCodeByRef(ref: String?) {
+        vault.deleteCode(ref)
+    }
+
+    suspend fun refreshAlarmsAfterTransaction(offerIds: Set<Long>, redemptionIds: Set<Long>) {
+        offerIds.forEach { alarmHelper.rescheduleOffer(db, it) }
+        redemptionIds.forEach { alarmHelper.rescheduleRedemption(db, it) }
+    }
+
     suspend fun exportAccountBlueprint(accountId: Long, includeLast4: Boolean = false): BlueprintExport? {
         ensureBlueprintIds()
         val acc = dao.getAccounts().firstOrNull { it.id == accountId } ?: return null
@@ -325,7 +359,7 @@ class RewardRepository(
                     RewardAccountEntity(
                         name = accData.name,
                         sortOrder = order++,
-                        blueprintId = RewardBlueprintCodec.generateBlueprintId()
+                        blueprintId = generateUniqueBlueprintId()
                     )
                 )
                 accCount++

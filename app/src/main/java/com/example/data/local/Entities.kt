@@ -170,7 +170,10 @@ data class TransactionEntity(
     val smsId: Long? = null,
     val upiRef: String? = null,
     val confidence: Int = 100, // 0..100
-    val autoSaved: Boolean = false
+    val autoSaved: Boolean = false,
+    val refundedPaise: Long = 0L,
+    val linkedBuyId: Long? = null,
+    val voucherSavedPaise: Long = 0L
 )
 
 @Entity(
@@ -212,7 +215,10 @@ data class LedgerEntryEntity(
     val dateEpochDay: Long,
     val note: String? = null,
     val createdAt: Long = System.currentTimeMillis(),
-    val sourceInboxId: Long? = null
+    val sourceInboxId: Long? = null,
+    val estimatedPricePaise: Long? = null,
+    val impulseWaitUntilMillis: Long? = null,
+    val linkedOfferId: Long? = null
 )
 
 @Entity(tableName = "recurring_rules")
@@ -236,7 +242,10 @@ data class BuyItemEntity(
     val dueEpochDay: Long? = null,
     val done: Boolean = false,
     val createdAt: Long = System.currentTimeMillis(),
-    val sourceInboxId: Long? = null
+    val sourceInboxId: Long? = null,
+    val estimatedPricePaise: Long? = null,
+    val impulseWaitUntilMillis: Long? = null,
+    val linkedOfferId: Long? = null
 )
 
 @Entity(

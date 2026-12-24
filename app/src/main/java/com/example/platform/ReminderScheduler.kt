@@ -11,13 +11,18 @@ import com.example.data.local.AccountType
 import com.example.data.local.BuyDueType
 import com.example.data.local.ReminderEntity
 import com.example.data.local.ReminderRepeat
+import com.example.data.local.TransactionType
 import com.example.data.local.XTrackDatabase
 import com.example.data.prefs.PreferencesRepository
 import com.example.domain.util.DateUtils
+import com.example.domain.util.LedgerCalculator
+import com.example.domain.util.MoneyUtils
 import com.example.rewards.RewardAlarmHelper
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import org.json.JSONArray
+import org.json.JSONObject
 
 class ReminderScheduler(private val context: Context) {
     companion object {
@@ -165,6 +170,19 @@ class ReminderScheduler(private val context: Context) {
         }
     }
 
+    fun scheduleSnoozeAlarm(reminder: ReminderEntity, triggerAtMillis: Long) {
+        cancel(reminder.id)
+        if (reminder.done) return
+        val now = System.currentTimeMillis()
+        if (triggerAtMillis <= now) return
+        scheduleOne(
+            requestCode = (reminder.id * 2).toInt(),
+            triggerAtMillis = triggerAtMillis,
+            reminder = reminder,
+            isDayBefore = false
+        )
+    }
+
     private fun scheduleOne(
         requestCode: Int,
         triggerAtMillis: Long,
@@ -215,6 +233,11 @@ class ReminderScheduler(private val context: Context) {
                 alarmManager.cancel(pi)
                 pi.cancel()
             }
+        }
+        val helper = androidx.core.app.NotificationManagerCompat.from(context)
+        runCatching {
+            helper.cancel(20_000 + reminderId.toInt() * 2)
+            helper.cancel(20_000 + reminderId.toInt() * 2 + 1)
         }
     }
 
@@ -337,11 +360,26 @@ class ReminderAlarmReceiver : BroadcastReceiver() {
                     val db = XTrackDatabase.getInstance(context)
                     val acc = db.accountDao().getById(accId)
                     if (acc != null && !acc.archived && acc.type == AccountType.CREDIT_CARD && acc.dueDay != null) {
-                        val title = if (daysBefore == 0) "$accName bill due today" else "$accName bill due in ${daysBefore}d"
-                        val body = "Open xTrack Money to review your balance and avoid late fees."
-                        val helper = NotificationHelper(context)
-                        helper.createChannels()
-                        helper.showCreditCardDueNotification(accId, title, body)
+                        val allAccounts = db.accountDao().getAll()
+                        val txs = db.transactionDao().getAll()
+                        val ledgers = db.ledgerEntryDao().getAll()
+                        val balances = LedgerCalculator.computeAccountBalances(allAccounts, txs, ledgers)
+                        val bal = balances[accId] ?: acc.openingBalancePaise
+                        val outstanding = (-bal).coerceAtLeast(0L)
+                        val today = DateUtils.todayEpochDay()
+                        val paidRecently = txs.any {
+                            it.type == TransactionType.TRANSFER &&
+                                it.toAccountId == accId &&
+                                it.dateEpochDay >= today - 15L &&
+                                it.amountPaise >= outstanding.coerceAtLeast(1L)
+                        }
+                        if (outstanding > 0L && !paidRecently) {
+                            val title = if (daysBefore == 0) "$accName bill due today" else "$accName bill due in ${daysBefore}d"
+                            val body = "Approx due: ${MoneyUtils.formatInr(outstanding)}. Tap to review or settle."
+                            val helper = NotificationHelper(context)
+                            helper.createChannels()
+                            helper.showCreditCardDueNotification(accId, title, body)
+                        }
                     }
                     ReminderScheduler(context).scheduleCreditCardDueAlerts(db)
                 } finally {
@@ -353,13 +391,9 @@ class ReminderAlarmReceiver : BroadcastReceiver() {
 
         val id = intent.getLongExtra(NotificationConstants.EXTRA_REMINDER_ID, -1L)
         if (id <= 0L) return
-        val title = intent.getStringExtra(NotificationConstants.EXTRA_REMINDER_TITLE) ?: "Reminder"
-        val note = intent.getStringExtra(NotificationConstants.EXTRA_REMINDER_NOTE)
+        val fallbackTitle = intent.getStringExtra(NotificationConstants.EXTRA_REMINDER_TITLE) ?: "Reminder"
+        val fallbackNote = intent.getStringExtra(NotificationConstants.EXTRA_REMINDER_NOTE)
         val isDayBefore = intent.getBooleanExtra(NotificationConstants.EXTRA_IS_DAY_BEFORE, false)
-
-        val helper = NotificationHelper(context)
-        helper.createChannels()
-        helper.showReminderNotification(id, title, note, isDayBefore)
 
         val pendingResult = goAsync()
         CoroutineScope(Dispatchers.IO).launch {
@@ -367,6 +401,19 @@ class ReminderAlarmReceiver : BroadcastReceiver() {
                 val prefs = PreferencesRepository(context).getCurrent()
                 DateUtils.setTimeZoneId(prefs.timeZoneMode.zoneId)
                 val db = XTrackDatabase.getInstance(context)
+                val rem = db.reminderDao().getById(id)
+                if (rem == null || rem.done) {
+                    ReminderScheduler(context).cancel(id)
+                    return@launch
+                }
+                val helper = NotificationHelper(context)
+                helper.createChannels()
+                helper.showReminderNotification(
+                    reminderId = id,
+                    title = rem.title.ifBlank { fallbackTitle },
+                    note = rem.note ?: fallbackNote,
+                    isDayBefore = isDayBefore
+                )
                 helper.syncTodayTasksNotification(
                     db = db,
                     alertUser = false,
@@ -398,7 +445,7 @@ class ReminderActionReceiver : BroadcastReceiver() {
                         val id = intent.getLongExtra(NotificationConstants.EXTRA_REMINDER_ID, -1L)
                         if (id <= 0L) return@launch
                         val rem = db.reminderDao().getById(id) ?: return@launch
-                        val updated = completeReminderWithHistory(db, rem)
+                        val (updated, _) = completeReminderWithHistory(db, rem)
                         if (updated.done) scheduler.cancel(id) else scheduler.schedule(updated)
                         notif.cancelReminderNotifications(id)
                         notif.syncTodayTasksNotification(db, alertUser = false, repeatEnabled = repeatEnabled)
@@ -408,33 +455,164 @@ class ReminderActionReceiver : BroadcastReceiver() {
                         val id = intent.getLongExtra(NotificationConstants.EXTRA_REMINDER_ID, -1L)
                         if (id <= 0L) return@launch
                         val rem = db.reminderDao().getById(id) ?: return@launch
-                        val snoozed = rem.copy(epochDay = DateUtils.todayEpochDay() + 1L, done = false)
-                        db.reminderDao().update(snoozed)
-                        scheduler.schedule(snoozed)
+                        val mode = intent.getStringExtra(NotificationConstants.EXTRA_SNOOZE_MODE)
+                            ?: NotificationConstants.SNOOZE_TOMORROW_9AM
+                        val now = System.currentTimeMillis()
+                        val today = DateUtils.todayEpochDay()
+                        val anchor = if (rem.anchorDay in 1..31) rem.anchorDay else DateUtils.epochDayToYmd(rem.epochDay).third
+                        val triggerMillis = when (mode) {
+                            NotificationConstants.SNOOZE_1H -> now + 3_600_000L
+                            NotificationConstants.SNOOZE_TONIGHT_8PM -> {
+                                val tonight = DateUtils.toLocalTriggerMillis(today, "20:00")
+                                if (tonight > now + 300_000L) tonight else now + 3_600_000L
+                            }
+                            else -> DateUtils.toLocalTriggerMillis(today + 1L, "09:00")
+                        }
+                        val snoozedDay = DateUtils.epochDayFromMillis(triggerMillis)
+                        val snoozedTime = DateUtils.normalizeTimeTo24h(
+                            when (mode) {
+                                NotificationConstants.SNOOZE_TONIGHT_8PM -> "20:00"
+                                NotificationConstants.SNOOZE_TOMORROW_9AM -> "09:00"
+                                else -> {
+                                    val cal = java.util.Calendar.getInstance(DateUtils.appTimeZone()).apply {
+                                        timeInMillis = triggerMillis
+                                    }
+                                    "%02d:%02d".format(
+                                        java.util.Locale.US,
+                                        cal.get(java.util.Calendar.HOUR_OF_DAY),
+                                        cal.get(java.util.Calendar.MINUTE)
+                                    )
+                                }
+                            }
+                        ) ?: rem.timeOfDay
+
+                        val updated = if (rem.repeat == ReminderRepeat.NONE) {
+                            rem.copy(epochDay = snoozedDay, timeOfDay = snoozedTime, anchorDay = anchor, done = false).also {
+                                db.reminderDao().update(it)
+                            }
+                        } else {
+                            // Preserve anchorDay cleanly without permanently shifting the repeating day
+                            rem.copy(anchorDay = anchor, done = false)
+                        }
+                        scheduler.scheduleSnoozeAlarm(updated, triggerMillis)
                         notif.cancelReminderNotifications(id)
                         notif.syncTodayTasksNotification(db, alertUser = false, repeatEnabled = repeatEnabled)
                     }
 
                     NotificationConstants.ACTION_CLEAR_TODAY_TASKS -> {
                         val today = DateUtils.todayEpochDay()
+                        val reminderSnapshots = JSONArray()
+                        val historyIds = JSONArray()
+                        val todoIds = JSONArray()
+                        val buyIds = JSONArray()
+                        var clearedCount = 0
+
                         db.reminderDao().getActive()
                             .filter { it.epochDay <= today }
                             .forEach { rem ->
-                                val updated = completeReminderWithHistory(db, rem)
+                                reminderSnapshots.put(
+                                    JSONObject().apply {
+                                        put("id", rem.id)
+                                        put("epochDay", rem.epochDay)
+                                        put("timeOfDay", rem.timeOfDay)
+                                        put("done", rem.done)
+                                        put("anchorDay", rem.anchorDay)
+                                        rem.completedAt?.let { put("completedAt", it) }
+                                    }
+                                )
+                                val (updated, historyId) = completeReminderWithHistory(db, rem)
+                                if (historyId != null) historyIds.put(historyId)
                                 if (updated.done) scheduler.cancel(rem.id) else scheduler.schedule(updated)
                                 notif.cancelReminderNotifications(rem.id)
+                                clearedCount++
                             }
                         db.todoDao().getAll()
                             .filter { !it.done && it.dueEpochDay != null && it.dueEpochDay <= today }
                             .forEach { todo ->
+                                todoIds.put(todo.id)
                                 db.todoDao().update(todo.copy(done = true))
+                                clearedCount++
                             }
                         db.buyItemDao().getAll()
                             .filter { !it.done && (it.dueType == BuyDueType.TODAY || (it.dueEpochDay != null && it.dueEpochDay <= today)) }
                             .forEach { buy ->
+                                buyIds.put(buy.id)
                                 db.buyItemDao().update(buy.copy(done = true))
+                                clearedCount++
                             }
+
+                        if (clearedCount > 0) {
+                            val undoObj = JSONObject().apply {
+                                put("reminders", reminderSnapshots)
+                                put("historyIds", historyIds)
+                                put("todoIds", todoIds)
+                                put("buyIds", buyIds)
+                                put("savedAt", System.currentTimeMillis())
+                            }
+                            context.applicationContext
+                                .getSharedPreferences("xtrack_clear_undo", Context.MODE_PRIVATE)
+                                .edit()
+                                .putString("snapshot", undoObj.toString())
+                                .apply()
+                            notif.showClearTodayUndoNotification(clearedCount)
+                        }
                         notif.syncTodayTasksNotification(db, alertUser = false, repeatEnabled = repeatEnabled)
+                    }
+
+                    NotificationConstants.ACTION_UNDO_CLEAR_TODAY_TASKS -> {
+                        val sp = context.applicationContext.getSharedPreferences("xtrack_clear_undo", Context.MODE_PRIVATE)
+                        val raw = sp.getString("snapshot", null)
+                        sp.edit().remove("snapshot").apply()
+                        androidx.core.app.NotificationManagerCompat.from(context)
+                            .cancel(NotificationConstants.ID_CLEAR_TODAY_UNDO)
+                        if (!raw.isNullOrBlank()) {
+                            runCatching {
+                                val root = JSONObject(raw)
+                                db.withTransaction {
+                                    val hIds = root.optJSONArray("historyIds")
+                                    if (hIds != null) {
+                                        for (i in 0 until hIds.length()) {
+                                            db.reminderDao().deleteById(hIds.optLong(i))
+                                        }
+                                    }
+                                    val rems = root.optJSONArray("reminders")
+                                    if (rems != null) {
+                                        for (i in 0 until rems.length()) {
+                                            val o = rems.optJSONObject(i) ?: continue
+                                            val existing = db.reminderDao().getById(o.optLong("id")) ?: continue
+                                            db.reminderDao().update(
+                                                existing.copy(
+                                                    epochDay = o.optLong("epochDay", existing.epochDay),
+                                                    timeOfDay = o.optString("timeOfDay", existing.timeOfDay),
+                                                    done = o.optBoolean("done", false),
+                                                    anchorDay = o.optInt("anchorDay", existing.anchorDay),
+                                                    completedAt = if (o.has("completedAt") && !o.isNull("completedAt")) o.optLong("completedAt") else null
+                                                )
+                                            )
+                                        }
+                                    }
+                                    val tIds = root.optJSONArray("todoIds")
+                                    if (tIds != null) {
+                                        val allTodos = db.todoDao().getAll().associateBy { it.id }
+                                        for (i in 0 until tIds.length()) {
+                                            allTodos[tIds.optLong(i)]?.let {
+                                                db.todoDao().update(it.copy(done = false))
+                                            }
+                                        }
+                                    }
+                                    val bIds = root.optJSONArray("buyIds")
+                                    if (bIds != null) {
+                                        val allBuys = db.buyItemDao().getAll().associateBy { it.id }
+                                        for (i in 0 until bIds.length()) {
+                                            allBuys[bIds.optLong(i)]?.let {
+                                                db.buyItemDao().update(it.copy(done = false))
+                                            }
+                                        }
+                                    }
+                                }
+                                scheduler.rescheduleAll(db)
+                            }
+                        }
                     }
 
                     NotificationConstants.ACTION_REFRESH_TODAY_TASKS -> {
@@ -472,14 +650,17 @@ class ReminderActionReceiver : BroadcastReceiver() {
         }
     }
 
-    private suspend fun completeReminderWithHistory(db: XTrackDatabase, rem: ReminderEntity): ReminderEntity {
+    private suspend fun completeReminderWithHistory(
+        db: XTrackDatabase,
+        rem: ReminderEntity
+    ): Pair<ReminderEntity, Long?> {
         val now = System.currentTimeMillis()
         val anchor = if (rem.anchorDay in 1..31) rem.anchorDay else DateUtils.epochDayToYmd(rem.epochDay).third
         return db.withTransaction {
             if (rem.repeat == ReminderRepeat.NONE) {
                 val completed = rem.copy(done = true, anchorDay = anchor, completedAt = now)
                 db.reminderDao().update(completed)
-                completed
+                completed to null
             } else {
                 val historyEntry = rem.copy(
                     id = 0L,
@@ -488,11 +669,18 @@ class ReminderActionReceiver : BroadcastReceiver() {
                     anchorDay = anchor,
                     completedAt = now
                 )
-                db.reminderDao().insert(historyEntry)
-                val nextDay = DateUtils.nextReminderEpochDay(rem.epochDay, rem.repeat, anchor)
+                val historyId = db.reminderDao().insert(historyEntry)
+                var nextDay = DateUtils.nextReminderEpochDay(rem.epochDay, rem.repeat, anchor)
+                var guard = 0
+                while (DateUtils.toLocalTriggerMillis(nextDay, rem.timeOfDay) <= now && guard < 400) {
+                    val advanced = DateUtils.nextReminderEpochDay(nextDay, rem.repeat, anchor)
+                    if (advanced == nextDay) break
+                    nextDay = advanced
+                    guard++
+                }
                 val nextActive = rem.copy(epochDay = nextDay, done = false, anchorDay = anchor, completedAt = null)
                 db.reminderDao().update(nextActive)
-                nextActive
+                nextActive to historyId
             }
         }
     }

@@ -35,6 +35,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -96,24 +97,26 @@ fun ReviewSheet(
         if (session.inboxItem.smsId != null) SmsInboxMetaCodec.extractFromCommandJson(session.inboxItem.parsedJson)
         else null
     }
-    var ruleScopeIndex by remember(session.inboxItem.id) { mutableIntStateOf(1) } // 0 = just once, 1 = always remember
+    var ruleScopeIndex by rememberSaveable(session.inboxItem.id) { mutableIntStateOf(1) } // 0 = just once, 1 = always remember
 
-    var showKeepDialog by remember { mutableStateOf(false) }
-    var showEditRetryInput by remember { mutableStateOf(false) }
-    var retryText by remember(session.inboxItem.id) { mutableStateOf(session.inboxItem.rawText) }
+    var showKeepDialog by rememberSaveable { mutableStateOf(false) }
+    var showEditRetryInput by rememberSaveable(session.inboxItem.id) { mutableStateOf(false) }
+    var retryText by rememberSaveable(session.inboxItem.id) { mutableStateOf(session.inboxItem.rawText) }
 
-    var pickTypeForId by remember { mutableStateOf<Long?>(null) }
-    var pickAccountForId by remember { mutableStateOf<Pair<Long, Boolean>?>(null) }
-    var pickCategoryForId by remember { mutableStateOf<Pair<Long, String>?>(null) }
-    var pickPersonForId by remember { mutableStateOf<Long?>(null) }
-    var pickDateForId by remember { mutableStateOf<Long?>(null) }
-    var pickDueTypeForId by remember { mutableStateOf<Long?>(null) }
-    var pickFrequencyForId by remember { mutableStateOf<Long?>(null) }
-    var pickRepeatForId by remember { mutableStateOf<Long?>(null) }
-    var pickEditFieldForId by remember { mutableStateOf<Long?>(null) }
-    var editTimeForId by remember { mutableStateOf<Long?>(null) }
-    var pickRewardOfferForId by remember { mutableStateOf<Long?>(null) }
-    var pickRewardExpiryForId by remember { mutableStateOf<Long?>(null) }
+    var pickTypeForId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var pickAccountLocalId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var pickAccountIsTo by rememberSaveable { mutableStateOf(false) }
+    var pickCategoryLocalId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var pickCategoryKind by rememberSaveable { mutableStateOf(CategoryKind.EXPENSE) }
+    var pickPersonForId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var pickDateForId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var pickDueTypeForId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var pickFrequencyForId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var pickRepeatForId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var pickEditFieldForId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var editTimeForId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var pickRewardOfferForId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var pickRewardExpiryForId by rememberSaveable { mutableStateOf<Long?>(null) }
 
     fun updateOne(localId: Long, transform: (ProposedCommand) -> ProposedCommand) {
         onUpdateCommands(commands.map { if (it.localId == localId) transform(it) else it })
@@ -366,71 +369,78 @@ fun ReviewSheet(
 
         if (commands.isEmpty() || commands.all { it.type == CommandType.UNKNOWN }) {
             val unknownCmd = commands.firstOrNull()
-            XCard {
-                Text(
-                    text = unknownCmd?.understood?.takeIf { it.isNotBlank() }
-                        ?: "I couldn't find anything to save",
-                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                    color = colors.foreground
-                )
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    text = unknownCmd?.reason?.takeIf { it.isNotBlank() }
-                        ?: "You can pick a type, file this manually, or tweak the text and let AI try again.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.mutedForeground
-                )
-                if (showEditRetryInput) {
-                    Spacer(Modifier.height(12.dp))
-                    XInput(value = retryText, onValueChange = { retryText = it }, label = "Edit text")
-                }
-                Spacer(Modifier.height(14.dp))
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    if (unknownCmd != null) {
-                        XButton(
-                            onClick = { pickTypeForId = unknownCmd.localId },
-                            size = XButtonSize.Sm,
-                            modifier = Modifier.testTag("review_unknown_change_type")
-                        ) {
-                            Icon(Icons.Outlined.SwapHoriz, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Text("Change type")
-                        }
-                    } else {
-                        XButton(onClick = onFileManually, size = XButtonSize.Sm) {
-                            Icon(Icons.Outlined.EditNote, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Text("File manually")
-                        }
-                    }
-                    XButton(
-                        onClick = {
-                            if (!showEditRetryInput) showEditRetryInput = true
-                            else onEditAndRetry(retryText)
-                        },
-                        variant = XButtonVariant.Outline,
-                        size = XButtonSize.Sm
-                    ) {
-                        Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Text(if (showEditRetryInput) "Retry now" else "Edit & retry")
-                    }
-                }
-                if (unknownCmd != null) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false)
+                    .verticalScroll(rememberScrollState())
+            ) {
+                XCard {
+                    Text(
+                        text = unknownCmd?.understood?.takeIf { it.isNotBlank() }
+                            ?: "I couldn't find anything to save",
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.foreground
+                    )
                     Spacer(Modifier.height(6.dp))
-                    Box(
-                        modifier = Modifier
-                            .defaultMinSize(minHeight = 48.dp)
-                            .clickable(onClick = onFileManually)
-                            .padding(horizontal = 4.dp),
-                        contentAlignment = Alignment.CenterStart
+                    Text(
+                        text = unknownCmd?.reason?.takeIf { it.isNotBlank() }
+                            ?: "You can pick a type, file this manually, or tweak the text and let AI try again.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.mutedForeground
+                    )
+                    if (showEditRetryInput) {
+                        Spacer(Modifier.height(12.dp))
+                        XInput(value = retryText, onValueChange = { retryText = it }, label = "Edit text")
+                    }
+                    Spacer(Modifier.height(14.dp))
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            text = "Or file manually",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = colors.mutedForeground,
-                            textDecoration = TextDecoration.Underline
-                        )
+                        if (unknownCmd != null) {
+                            XButton(
+                                onClick = { pickTypeForId = unknownCmd.localId },
+                                size = XButtonSize.Sm,
+                                modifier = Modifier.testTag("review_unknown_change_type")
+                            ) {
+                                Icon(Icons.Outlined.SwapHoriz, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Text("Change type")
+                            }
+                        } else {
+                            XButton(onClick = onFileManually, size = XButtonSize.Sm) {
+                                Icon(Icons.Outlined.EditNote, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Text("File manually")
+                            }
+                        }
+                        XButton(
+                            onClick = {
+                                if (!showEditRetryInput) showEditRetryInput = true
+                                else onEditAndRetry(retryText)
+                            },
+                            variant = XButtonVariant.Outline,
+                            size = XButtonSize.Sm
+                        ) {
+                            Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Text(if (showEditRetryInput) "Retry now" else "Edit & retry")
+                        }
+                    }
+                    if (unknownCmd != null) {
+                        Spacer(Modifier.height(6.dp))
+                        Box(
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = 48.dp)
+                                .clickable(onClick = onFileManually)
+                                .padding(horizontal = 4.dp),
+                            contentAlignment = Alignment.CenterStart
+                        ) {
+                            Text(
+                                text = "Or file manually",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = colors.mutedForeground,
+                                textDecoration = TextDecoration.Underline
+                            )
+                        }
                     }
                 }
             }
@@ -438,7 +448,7 @@ fun ReviewSheet(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 460.dp)
+                    .weight(1f, fill = false)
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
@@ -452,6 +462,10 @@ fun ReviewSheet(
                         focusedField = focusedField,
                         focusRequester = firstMissingFocusRequester,
                         latestTransaction = session.latestTransaction,
+                        people = state.people,
+                        personBalances = state.personBalances,
+                        buyItems = state.buyItems,
+                        ledgerEntries = state.ledgerEntries,
                         onRemove = { onUpdateCommands(commands.filterNot { it.localId == cmd.localId }) },
                         onChangeTypeClick = { pickTypeForId = cmd.localId },
                         onApplyAlternativeType = { alt -> remapCommandLocally(cmd.localId, alt) },
@@ -473,10 +487,14 @@ fun ReviewSheet(
                         onRewardCodeChange = { newCode ->
                             updateOne(cmd.localId) { it.copy(rewardCode = newCode.ifBlank { null }) }
                         },
-                        onPickAccount = { isTo -> pickAccountForId = cmd.localId to isTo },
+                        onPickAccount = { isTo ->
+                            pickAccountLocalId = cmd.localId
+                            pickAccountIsTo = isTo
+                        },
                         onPickCategory = {
                             val kind = if (cmd.type == CommandType.INCOME) CategoryKind.INCOME else CategoryKind.EXPENSE
-                            pickCategoryForId = cmd.localId to kind
+                            pickCategoryLocalId = cmd.localId
+                            pickCategoryKind = kind
                         },
                         onPickPerson = { pickPersonForId = cmd.localId },
                         onPickDate = { pickDateForId = cmd.localId },
@@ -510,6 +528,42 @@ fun ReviewSheet(
                                     categoryName = other?.name ?: "Other",
                                     suggestedNewCategory = null,
                                     isSuggestedNewCategory = false
+                                )
+                            }
+                        },
+                        onSelectDisambiguatedPerson = { person ->
+                            updateOne(cmd.localId) {
+                                it.copy(
+                                    personId = person.id,
+                                    personName = person.name,
+                                    personIsNew = false,
+                                    ambiguousPeopleNames = emptyList()
+                                )
+                            }
+                        },
+                        onToggleSplitPerson = { personName ->
+                            updateOne(cmd.localId) { existing ->
+                                val next = if (personName in existing.splitPeopleNames) {
+                                    existing.splitPeopleNames - personName
+                                } else {
+                                    existing.splitPeopleNames + personName
+                                }
+                                existing.copy(splitPeopleNames = next)
+                            }
+                        },
+                        onToggleLinkedBuyId = { buyId ->
+                            updateOne(cmd.localId) { it.copy(linkedBuyId = buyId) }
+                        },
+                        onVoucherSavedChange = { paise ->
+                            updateOne(cmd.localId) { it.copy(voucherSavedPaise = paise.coerceAtLeast(0L)) }
+                        },
+                        onConvertIncomeToRepayment = { cand ->
+                            updateOne(cmd.localId) {
+                                it.remapToType(CommandType.REPAYMENT_RECEIVED).copy(
+                                    personId = cand.personId,
+                                    personName = cand.personName,
+                                    personIsNew = false,
+                                    ambiguousPeopleNames = emptyList()
                                 )
                             }
                         }
@@ -556,19 +610,27 @@ fun ReviewSheet(
             Spacer(Modifier.weight(1f))
             XButton(
                 onClick = {
-                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                    val scope = if (smsMeta != null && ruleScopeIndex == 0) {
-                        RuleSaveScope.JUST_THIS_ONCE
-                    } else {
-                        RuleSaveScope.ALWAYS_APPLY
+                    if (!state.isConfirmingReview) {
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        val scope = if (smsMeta != null && ruleScopeIndex == 0) {
+                            RuleSaveScope.JUST_THIS_ONCE
+                        } else {
+                            RuleSaveScope.ALWAYS_APPLY
+                        }
+                        onConfirm(scope)
                     }
-                    onConfirm(scope)
                 },
-                enabled = allValid,
+                enabled = allValid && !state.isConfirmingReview,
                 modifier = Modifier.testTag("review_confirm_button")
             ) {
                 val n = confirmable.size
-                Text(if (n == 1) "Confirm 1 entry" else "Confirm $n entries")
+                Text(
+                    when {
+                        state.isConfirmingReview -> "Saving…"
+                        n == 1 -> "Confirm 1 entry"
+                        else -> "Confirm $n entries"
+                    }
+                )
             }
         }
     }
@@ -593,10 +655,10 @@ fun ReviewSheet(
         rewardOffers = rewardOffers,
         pickTypeForId = pickTypeForId,
         onDismissTypePicker = { pickTypeForId = null },
-        pickAccountForId = pickAccountForId,
-        onDismissAccountPicker = { pickAccountForId = null },
-        pickCategoryForId = pickCategoryForId,
-        onDismissCategoryPicker = { pickCategoryForId = null },
+        pickAccountForId = pickAccountLocalId?.let { it to pickAccountIsTo },
+        onDismissAccountPicker = { pickAccountLocalId = null },
+        pickCategoryForId = pickCategoryLocalId?.let { it to pickCategoryKind },
+        onDismissCategoryPicker = { pickCategoryLocalId = null },
         pickPersonForId = pickPersonForId,
         onDismissPersonPicker = { pickPersonForId = null },
         pickDateForId = pickDateForId,

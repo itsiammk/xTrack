@@ -9,6 +9,8 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -32,6 +34,8 @@ import androidx.compose.material.icons.outlined.BugReport
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.ExpandLess
+import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.Rule
@@ -48,6 +52,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -78,6 +83,7 @@ import com.example.ui.components.XButtonSize
 import com.example.ui.components.XButtonVariant
 import com.example.ui.components.XCard
 import com.example.ui.components.XCheckbox
+import com.example.ui.components.XChip
 import com.example.ui.components.XDialog
 import com.example.ui.components.XInput
 import com.example.ui.components.XSeparator
@@ -86,7 +92,7 @@ import com.example.ui.components.XSwitch
 import com.example.ui.theme.TabularNumberStyle
 import com.example.ui.theme.XTheme
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 fun AutoCaptureScreen(
     state: XTrackUiState,
@@ -112,7 +118,8 @@ fun AutoCaptureScreen(
     onParsePreviewForTester: (suspend (String, String) -> TesterPreviewResult)? = null,
     onSetTemplateEnabled: (Long, Boolean) -> Unit = { _, _ -> },
     onDeleteTemplate: (Long) -> Unit = {},
-    onSetNotificationCaptureEnabled: (Boolean) -> Unit = {}
+    onSetNotificationCaptureEnabled: (Boolean) -> Unit = {},
+    onToggleNotificationAllowlistPackage: (String) -> Unit = {}
 ) {
     val colors = XTheme.colors
     val dimens = XTheme.dimens
@@ -121,21 +128,26 @@ fun AutoCaptureScreen(
     val notifAccessGranted = remember(state.prefs.smsNotificationCaptureEnabled, permStatus) {
         XTrackNotificationListener.isEnabled(context)
     }
+    val allowedPackages = remember(state.prefs.notificationAllowlistPackages) {
+        XTrackNotificationListener.allowedPackagesFromCsv(state.prefs.notificationAllowlistPackages)
+    }
 
-    var showPermissionSheet by remember { mutableStateOf(false) }
-    var showAddSenderSheet by remember { mutableStateOf(false) }
-    var showIgnoredSheet by remember { mutableStateOf(false) }
-    var showTesterSheet by remember { mutableStateOf(false) }
-    var showTemplatesSheet by remember { mutableStateOf(false) }
+    var showPermissionSheet by rememberSaveable { mutableStateOf(false) }
+    var showAddSenderSheet by rememberSaveable { mutableStateOf(false) }
+    var showIgnoredSheet by rememberSaveable { mutableStateOf(false) }
+    var showTesterSheet by rememberSaveable { mutableStateOf(false) }
+    var showTemplatesSheet by rememberSaveable { mutableStateOf(false) }
+    var advancedExpanded by rememberSaveable { mutableStateOf(false) }
+    var allowlistExpanded by rememberSaveable { mutableStateOf(false) }
     var editingRule by remember { mutableStateOf<SmsEditRule?>(null) }
-    var confirmWipeRaw by remember { mutableStateOf(false) }
-    var txSelectionMode by remember { mutableStateOf(false) }
+    var confirmWipeRaw by rememberSaveable { mutableStateOf(false) }
+    var txSelectionMode by rememberSaveable { mutableStateOf(false) }
     var selectedTxIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
-    var confirmBulkDeleteTx by remember { mutableStateOf(false) }
-    var ruleSelectionMode by remember { mutableStateOf(false) }
+    var confirmBulkDeleteTx by rememberSaveable { mutableStateOf(false) }
+    var ruleSelectionMode by rememberSaveable { mutableStateOf(false) }
     var selectedRuleIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var selectedMerchantKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
-    var confirmBulkDeleteRules by remember { mutableStateOf(false) }
+    var confirmBulkDeleteRules by rememberSaveable { mutableStateOf(false) }
 
     BackHandler(onBack = onBack)
     BackHandler(enabled = txSelectionMode || ruleSelectionMode) {
@@ -456,6 +468,46 @@ fun AutoCaptureScreen(
                                 )
                             }
                         }
+                        if (notifAccessGranted && state.prefs.smsNotificationCaptureEnabled) {
+                            Spacer(Modifier.height(8.dp))
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .clickable { allowlistExpanded = !allowlistExpanded }
+                                    .padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "App allowlist (${allowedPackages.size}/${XTrackNotificationListener.ALLOWLIST_APP_LABELS.size} enabled)",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = colors.mutedForeground
+                                )
+                                Icon(
+                                    imageVector = if (allowlistExpanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                                    contentDescription = if (allowlistExpanded) "Hide allowlist" else "Show allowlist",
+                                    tint = colors.mutedForeground,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            if (allowlistExpanded) {
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.padding(top = 4.dp)
+                                ) {
+                                    XTrackNotificationListener.ALLOWLIST_APP_LABELS.forEach { (pkg, appLabel) ->
+                                        XChip(
+                                            label = appLabel,
+                                            selected = pkg in allowedPackages,
+                                            onClick = { onToggleNotificationAllowlistPackage(pkg) },
+                                            modifier = Modifier.testTag("notif_allowlist_${pkg.substringAfterLast('.')}")
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -489,39 +541,71 @@ fun AutoCaptureScreen(
                     }
                 }
 
-                // Diagnostics & Power Tools Row
+                // Collapsible Advanced & Diagnostics (keeps main Auto Capture calm for daily use)
                 item(key = "tools_row") {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        XButton(
-                            onClick = { showIgnoredSheet = true },
-                            variant = XButtonVariant.Outline,
-                            size = XButtonSize.Sm,
-                            modifier = Modifier.weight(1f).testTag("autocapture_tools_ignored")
+                    XCard(contentPadding = 12.dp) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 48.dp)
+                                .clickable { advancedExpanded = !advancedExpanded }
+                                .testTag("autocapture_advanced_toggle"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Text("Ignored (${state.ignoredSmsLogs.size})", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                        if (onParsePreviewForTester != null) {
-                            XButton(
-                                onClick = { showTesterSheet = true },
-                                variant = XButtonVariant.Outline,
-                                size = XButtonSize.Sm,
-                                modifier = Modifier.weight(1f).testTag("autocapture_tools_tester")
-                            ) {
-                                Icon(Icons.Outlined.BugReport, contentDescription = null, modifier = Modifier.size(14.dp))
-                                Text("Test", maxLines = 1)
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Advanced & Diagnostics",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = colors.foreground
+                                )
+                                Text(
+                                    text = "${state.ignoredSmsLogs.size} ignored · ${state.parseTemplates.size} templates · SMS tester",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.mutedForeground
+                                )
                             }
+                            Icon(
+                                imageVector = if (advancedExpanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                                contentDescription = if (advancedExpanded) "Collapse advanced tools" else "Expand advanced tools",
+                                tint = colors.mutedForeground
+                            )
                         }
-                        XButton(
-                            onClick = { showTemplatesSheet = true },
-                            variant = XButtonVariant.Outline,
-                            size = XButtonSize.Sm,
-                            modifier = Modifier.weight(1f).testTag("autocapture_tools_templates")
-                        ) {
-                            Icon(Icons.Outlined.Rule, contentDescription = null, modifier = Modifier.size(14.dp))
-                            Text("Rules", maxLines = 1)
+                        if (advancedExpanded) {
+                            Spacer(Modifier.height(8.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                XButton(
+                                    onClick = { showIgnoredSheet = true },
+                                    variant = XButtonVariant.Outline,
+                                    size = XButtonSize.Sm,
+                                    modifier = Modifier.weight(1f).testTag("autocapture_tools_ignored")
+                                ) {
+                                    Text("Ignored (${state.ignoredSmsLogs.size})", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                if (onParsePreviewForTester != null) {
+                                    XButton(
+                                        onClick = { showTesterSheet = true },
+                                        variant = XButtonVariant.Outline,
+                                        size = XButtonSize.Sm,
+                                        modifier = Modifier.weight(1f).testTag("autocapture_tools_tester")
+                                    ) {
+                                        Icon(Icons.Outlined.BugReport, contentDescription = null, modifier = Modifier.size(14.dp))
+                                        Text("Tester", maxLines = 1)
+                                    }
+                                }
+                                XButton(
+                                    onClick = { showTemplatesSheet = true },
+                                    variant = XButtonVariant.Outline,
+                                    size = XButtonSize.Sm,
+                                    modifier = Modifier.weight(1f).testTag("autocapture_tools_templates")
+                                ) {
+                                    Icon(Icons.Outlined.Rule, contentDescription = null, modifier = Modifier.size(14.dp))
+                                    Text("Templates", maxLines = 1)
+                                }
+                            }
                         }
                     }
                 }
@@ -681,6 +765,7 @@ fun AutoCaptureScreen(
                             onClick = null,
                             contentPadding = 12.dp,
                             modifier = Modifier
+                                .animateItem()
                                 .fillMaxWidth()
                                 .clip(cardShape)
                                 .then(
@@ -928,12 +1013,12 @@ fun AutoCaptureScreen(
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = "Learned rules from your edits ($totalLearnedCount)",
+                                        text = "Smart Rules ($totalLearnedCount)",
                                         style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                                         color = colors.foreground
                                     )
                                     Text(
-                                        text = if (expanded) "Tap to collapse" else "Past type, payee, category & account edits applied automatically",
+                                        text = if (expanded) "Tap to collapse" else "Unified rules · e.g. When I see Swiggy → Food · HDFC",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = colors.mutedForeground
                                     )
@@ -1012,17 +1097,22 @@ fun AutoCaptureScreen(
                                         ?: rule.preferredPersonName
                                         ?: rule.preferredCategoryName
                                         ?: rule.targetCommandType
-                                    val kindLabel = when (rule.kind) {
-                                        SmsEditRuleKind.ACCOUNT -> rule.sourceAccountLast4?.let { "Account ••$it" } ?: "Account sender"
-                                        SmsEditRuleKind.MESSAGE -> "Message pattern"
-                                        else -> "Merchant"
+                                    val detailParts = buildString {
+                                        append("When I see ")
+                                        append(
+                                            when (rule.kind) {
+                                                SmsEditRuleKind.ACCOUNT -> rule.sourceAccountLast4?.let { "••$it" } ?: titleLabel
+                                                else -> titleLabel
+                                            }
+                                        )
+                                        append(" → ")
+                                        append(
+                                            listOfNotNull(
+                                                rule.preferredCategoryName ?: rule.targetCommandType.lowercase().replaceFirstChar { it.uppercase() },
+                                                rule.preferredAccountName
+                                            ).joinToString(" · ")
+                                        )
                                     }
-                                    val detailParts = listOfNotNull(
-                                        kindLabel,
-                                        rule.targetCommandType,
-                                        rule.preferredCategoryName,
-                                        if (rule.kind == SmsEditRuleKind.ACCOUNT) null else rule.preferredAccountName
-                                    ).joinToString(" · ")
                                     val ruleSelected = rule.id in selectedRuleIds
                                     Row(
                                         modifier = Modifier

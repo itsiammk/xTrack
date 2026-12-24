@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -41,11 +43,14 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
@@ -80,6 +85,8 @@ import com.example.ui.components.XEmptyState
 import com.example.ui.components.XInput
 import com.example.ui.components.XProgress
 import com.example.ui.components.XSeparator
+import com.example.ui.components.privacyMaskedMoney
+import com.example.ui.components.rememberXHaptics
 import com.example.ui.components.xSurfaceBackgroundAndSheen
 import com.example.ui.theme.TabularNumberStyle
 import com.example.ui.theme.XTheme
@@ -259,17 +266,17 @@ internal fun LazyListScope.moneyTransactionsTab(
                     isLast -> RoundedCornerShape(bottomStart = 12.dp, bottomEnd = 12.dp)
                     else -> RoundedCornerShape(0.dp)
                 }
-                val haptics = LocalHapticFeedback.current
+                val xHaptics = rememberXHaptics()
                 val dismissState = rememberSwipeToDismissBoxState(
                     confirmValueChange = { target ->
                         when (target) {
                             SwipeToDismissBoxValue.EndToStart -> {
-                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                xHaptics.destructive()
                                 onDeleteTransaction(tx)
                                 true
                             }
                             SwipeToDismissBoxValue.StartToEnd -> {
-                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                xHaptics.confirm()
                                 onDuplicateTransaction(tx, itemsByTxId[tx.id].orEmpty())
                                 false
                             }
@@ -278,9 +285,19 @@ internal fun LazyListScope.moneyTransactionsTab(
                     },
                     positionalThreshold = { totalDistance -> totalDistance * 0.45f }
                 )
+                val crossedThreshold = dismissState.targetValue != SwipeToDismissBoxValue.Settled
+                LaunchedEffect(crossedThreshold) {
+                    if (crossedThreshold) xHaptics.tick()
+                }
+                val iconScale by animateFloatAsState(
+                    targetValue = if (crossedThreshold) 1.22f else 0.9f,
+                    animationSpec = spring(dampingRatio = 0.6f, stiffness = 460f),
+                    label = "tx_swipe_icon_scale"
+                )
 
                 SwipeToDismissBox(
                     state = dismissState,
+                    modifier = Modifier.animateItem(),
                     backgroundContent = {
                         val isDelete = dismissState.dismissDirection == SwipeToDismissBoxValue.EndToStart ||
                             dismissState.targetValue == SwipeToDismissBoxValue.EndToStart
@@ -304,12 +321,20 @@ internal fun LazyListScope.moneyTransactionsTab(
                                 Icon(
                                     Icons.Outlined.DeleteOutline,
                                     contentDescription = "Delete transaction",
-                                    tint = colors.destructive
+                                    tint = colors.destructive,
+                                    modifier = Modifier.graphicsLayer {
+                                        scaleX = iconScale
+                                        scaleY = iconScale
+                                    }
                                 )
                             } else if (isDuplicate) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.graphicsLayer {
+                                        scaleX = iconScale
+                                        scaleY = iconScale
+                                    }
                                 ) {
                                     Icon(
                                         Icons.Outlined.ContentCopy,
@@ -405,7 +430,7 @@ internal fun LazyListScope.moneyTransactionsTab(
                                     showZeroNeutral = false
                                 )
                                 else -> Text(
-                                    text = MoneyUtils.formatInr(tx.amountPaise),
+                                    text = privacyMaskedMoney(MoneyUtils.formatInr(tx.amountPaise)),
                                     style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold).merge(TabularNumberStyle),
                                     color = colors.foreground
                                 )
@@ -444,7 +469,10 @@ internal fun LazyListScope.moneyCategoriesTab(
             else -> colors.success
         }
         val dimens = XTheme.dimens
-        XCard(contentPadding = dimens.cardPaddingLg) {
+        XCard(
+            contentPadding = dimens.cardPaddingLg,
+            modifier = Modifier.animateItem()
+        ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -459,8 +487,8 @@ internal fun LazyListScope.moneyCategoriesTab(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(cat.name, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium), color = colors.foreground)
                     Text(
-                        text = if (limit > 0L) "${MoneyUtils.formatInr(catSpent)} of ${MoneyUtils.formatInr(limit)}"
-                        else "${MoneyUtils.formatInr(catSpent)} spent · No budget",
+                        text = if (limit > 0L) "${privacyMaskedMoney(MoneyUtils.formatInr(catSpent))} of ${privacyMaskedMoney(MoneyUtils.formatInr(limit))}"
+                        else "${privacyMaskedMoney(MoneyUtils.formatInr(catSpent))} spent · No budget",
                         style = MaterialTheme.typography.bodySmall.merge(TabularNumberStyle),
                         color = if (ratio >= 1f) colors.destructive else if (ratio >= 0.8f) colors.warning else colors.mutedForeground
                     )
@@ -496,14 +524,15 @@ internal fun LazyListScope.moneyAccountsTab(
         }
         val displayBal = if (isCard) {
             val outstanding = ccInfo?.outstandingPaise ?: (-bal).coerceAtLeast(0L)
-            "Outstanding ${MoneyUtils.formatInr(outstanding)}"
+            "Outstanding ${privacyMaskedMoney(MoneyUtils.formatInr(outstanding))}"
         } else {
-            MoneyUtils.formatInr(bal)
+            privacyMaskedMoney(MoneyUtils.formatInr(bal))
         }
         val dimens = XTheme.dimens
         XCard(
             onClick = { onSelectAccountFilter(acc.id) },
-            contentPadding = dimens.cardPaddingLg
+            contentPadding = dimens.cardPaddingLg,
+            modifier = Modifier.animateItem()
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -567,7 +596,7 @@ internal fun LazyListScope.moneyAccountsTab(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text(
-                            text = "${MoneyUtils.formatInr(ccInfo.outstandingPaise)} of ${MoneyUtils.formatInr(ccInfo.creditLimitPaise!!)}",
+                            text = "${privacyMaskedMoney(MoneyUtils.formatInr(ccInfo.outstandingPaise))} of ${privacyMaskedMoney(MoneyUtils.formatInr(ccInfo.creditLimitPaise!!))}",
                             style = MaterialTheme.typography.labelSmall.merge(TabularNumberStyle),
                             color = colors.mutedForeground
                         )

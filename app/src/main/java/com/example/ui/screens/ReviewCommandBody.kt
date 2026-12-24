@@ -5,6 +5,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
@@ -14,24 +16,40 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material.icons.outlined.Group
+import androidx.compose.material.icons.outlined.LocalOffer
+import androidx.compose.material.icons.outlined.ShoppingBag
+import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.ai.CommandType
 import com.example.ai.ProposedCommand
 import com.example.data.local.BuyDueType
+import com.example.data.local.BuyItemEntity
+import com.example.data.local.LedgerEntryEntity
+import com.example.data.local.PersonEntity
 import com.example.data.local.RecurringFrequency
 import com.example.data.local.ReminderRepeat
 import com.example.data.local.TransactionEntity
+import com.example.domain.AutoOffsetCandidate
+import com.example.domain.SmartInsightsEngine
 import com.example.domain.util.DateUtils
 import com.example.domain.util.MoneyUtils
 import com.example.ui.components.XBadge
@@ -39,6 +57,7 @@ import com.example.ui.components.XBadgeVariant
 import com.example.ui.components.XButton
 import com.example.ui.components.XButtonSize
 import com.example.ui.components.XButtonVariant
+import com.example.ui.components.XChip
 import com.example.ui.theme.TabularNumberStyle
 import com.example.ui.theme.XTheme
 
@@ -443,6 +462,7 @@ internal fun ReviewPlanAndRewardBody(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ReviewMoneyAndPersonBody(
     cmd: ProposedCommand,
@@ -451,6 +471,10 @@ internal fun ReviewMoneyAndPersonBody(
     focusRequester: FocusRequester,
     itemsExpanded: Boolean,
     onToggleItemsExpanded: () -> Unit,
+    people: List<PersonEntity> = emptyList(),
+    personBalances: Map<Long, Long> = emptyMap(),
+    buyItems: List<BuyItemEntity> = emptyList(),
+    ledgerEntries: List<LedgerEntryEntity> = emptyList(),
     onAmountChange: (Long?) -> Unit,
     onPayeeChange: (String) -> Unit,
     onNoteChange: (String) -> Unit,
@@ -459,7 +483,12 @@ internal fun ReviewMoneyAndPersonBody(
     onPickPerson: () -> Unit,
     onPickDate: () -> Unit,
     onAcceptNewCategory: () -> Unit,
-    onUseOtherCategory: () -> Unit
+    onUseOtherCategory: () -> Unit,
+    onSelectDisambiguatedPerson: (PersonEntity) -> Unit = {},
+    onToggleSplitPerson: (String) -> Unit = {},
+    onToggleLinkedBuyId: (Long?) -> Unit = {},
+    onVoucherSavedChange: (Long) -> Unit = {},
+    onConvertIncomeToRepayment: (AutoOffsetCandidate) -> Unit = {}
 ) {
     val colors = XTheme.colors
     val isCredit = cmd.type == CommandType.INCOME || cmd.type == CommandType.REPAYMENT_RECEIVED
@@ -469,6 +498,11 @@ internal fun ReviewMoneyAndPersonBody(
         CommandType.REPAYMENT_RECEIVED,
         CommandType.REPAYMENT_PAID
     )
+    var splitExpanded by rememberSaveable(cmd.localId) { mutableStateOf(cmd.splitPeopleNames.isNotEmpty()) }
+    var voucherExpanded by rememberSaveable(cmd.localId) { mutableStateOf(cmd.voucherSavedPaise > 0L) }
+    var voucherDraft by rememberSaveable(cmd.localId) {
+        mutableStateOf(if (cmd.voucherSavedPaise > 0L) MoneyUtils.formatRupeesPlain(cmd.voucherSavedPaise) else "")
+    }
 
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         ReviewInlineAmountField(
@@ -540,6 +574,113 @@ internal fun ReviewMoneyAndPersonBody(
         }
     }
 
+    if (isPersonType && cmd.ambiguousPeopleNames.isNotEmpty()) {
+        val candidates = remember(cmd.ambiguousPeopleNames, cmd.personName, people) {
+            val matchKeys = (cmd.ambiguousPeopleNames + listOfNotNull(cmd.personName))
+                .map { it.trim().lowercase() }
+                .filter { it.isNotBlank() }
+                .toSet()
+            val filtered = people.filter { p ->
+                val pLower = p.name.trim().lowercase()
+                val aliases = p.aliases.split(",").map { it.trim().lowercase() }.filter { it.isNotBlank() }
+                pLower in matchKeys ||
+                    aliases.any { it in matchKeys } ||
+                    matchKeys.any { k -> pLower.contains(k) }
+            }
+            if (filtered.isNotEmpty()) filtered else people
+        }
+        if (candidates.isNotEmpty()) {
+            Spacer(Modifier.height(8.dp))
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(colors.warningMuted)
+                    .border(1.dp, colors.warning.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
+                    .padding(10.dp)
+                    .testTag("review_ambiguous_person_banner_${cmd.localId}"),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.WarningAmber,
+                        contentDescription = null,
+                        tint = colors.warning,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = "Multiple people match '${cmd.personName ?: "this name"}' — pick the right one:",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.foreground
+                    )
+                }
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    candidates.take(6).forEach { person ->
+                        val bal = personBalances[person.id] ?: 0L
+                        val balSuffix = if (bal != 0L) " · ${MoneyUtils.formatInr(kotlin.math.abs(bal))}" else ""
+                        XChip(
+                            label = "${person.name}$balSuffix",
+                            selected = cmd.personId == person.id,
+                            onClick = { onSelectDisambiguatedPerson(person) },
+                            modifier = Modifier.testTag("review_disambiguate_person_${person.id}")
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    if (cmd.type == CommandType.INCOME) {
+        val offsetCand = remember(cmd.payee, cmd.note, cmd.amountPaise, people, ledgerEntries) {
+            SmartInsightsEngine.findAutoOffsetCandidates(
+                payeeOrNote = cmd.payee ?: cmd.note,
+                amountPaise = cmd.amountPaise,
+                people = people,
+                ledgerEntries = ledgerEntries
+            ).firstOrNull()
+        }
+        if (offsetCand != null) {
+            Spacer(Modifier.height(8.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(colors.primary.copy(alpha = 0.08f))
+                    .border(1.dp, colors.primary.copy(alpha = 0.35f), RoundedCornerShape(8.dp))
+                    .padding(horizontal = 10.dp, vertical = 8.dp)
+                    .testTag("review_auto_offset_banner_${cmd.localId}"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Repayment from ${offsetCand.personName}?",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.foreground
+                    )
+                    Text(
+                        text = "Owes ${MoneyUtils.formatInr(offsetCand.currentOwedToMePaise)} → ${MoneyUtils.formatInr(offsetCand.resultingBalancePaise)} after this",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.mutedForeground
+                    )
+                }
+                XButton(
+                    onClick = { onConvertIncomeToRepayment(offsetCand) },
+                    size = XButtonSize.Sm,
+                    modifier = Modifier.testTag("review_auto_offset_button_${cmd.localId}")
+                ) {
+                    Text("Switch")
+                }
+            }
+        }
+    }
+
     val suggestedCat = cmd.suggestedNewCategory?.takeIf { it.isNotBlank() }
         ?: if (cmd.isSuggestedNewCategory) cmd.categoryName?.takeIf { it.isNotBlank() } else null
     if (suggestedCat != null && cmd.categoryId == null && (cmd.type == CommandType.EXPENSE || cmd.type == CommandType.INCOME)) {
@@ -602,6 +743,140 @@ internal fun ReviewMoneyAndPersonBody(
             focusRequester = focusRequester,
             modifier = Modifier.fillMaxWidth()
         )
+    }
+
+    if (cmd.type == CommandType.EXPENSE) {
+        val buyMatch = remember(cmd.payee, cmd.note, cmd.title, buyItems) {
+            SmartInsightsEngine.findMatchingBuyItemForExpense(
+                payeeOrNote = listOfNotNull(cmd.payee, cmd.note, cmd.title).joinToString(" "),
+                buyItems = buyItems
+            )
+        }
+        val matchedBuyItem = cmd.linkedBuyId?.let { id -> buyItems.firstOrNull { it.id == id } } ?: buyMatch?.buyItem
+        if (matchedBuyItem != null) {
+            val isLinked = cmd.linkedBuyId == matchedBuyItem.id
+            Spacer(Modifier.height(8.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = 48.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(if (isLinked) colors.successMuted else colors.muted.copy(alpha = 0.65f))
+                    .border(1.dp, if (isLinked) colors.success.copy(alpha = 0.45f) else colors.border, RoundedCornerShape(8.dp))
+                    .clickable { onToggleLinkedBuyId(if (isLinked) null else matchedBuyItem.id) }
+                    .padding(horizontal = 10.dp, vertical = 8.dp)
+                    .testTag("review_link_buy_${cmd.localId}"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = if (isLinked) Icons.Outlined.Check else Icons.Outlined.ShoppingBag,
+                    contentDescription = null,
+                    tint = if (isLinked) colors.success else colors.primary,
+                    modifier = Modifier.size(16.dp)
+                )
+                Text(
+                    text = if (isLinked) {
+                        "Will tick off Buy item: '${matchedBuyItem.name}'"
+                    } else {
+                        "Also tick off Buy: '${matchedBuyItem.name}'?"
+                    },
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colors.foreground,
+                    modifier = Modifier.weight(1f)
+                )
+                XBadge(
+                    text = if (isLinked) "Linked" else "Link",
+                    variant = if (isLinked) XBadgeVariant.Success else XBadgeVariant.Outline
+                )
+            }
+        }
+
+        if (people.isNotEmpty() || voucherExpanded || cmd.splitPeopleNames.isNotEmpty()) {
+            Spacer(Modifier.height(8.dp))
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                if (people.isNotEmpty()) {
+                    XChip(
+                        label = if (cmd.splitPeopleNames.isEmpty()) "Solo · Split?" else "Split (${cmd.splitPeopleNames.size})",
+                        leadingIcon = Icons.Outlined.Group,
+                        selected = splitExpanded || cmd.splitPeopleNames.isNotEmpty(),
+                        onClick = { splitExpanded = !splitExpanded },
+                        modifier = Modifier.testTag("review_split_toggle_${cmd.localId}")
+                    )
+                }
+                XChip(
+                    label = if (cmd.voucherSavedPaise > 0L) {
+                        "Saved ${MoneyUtils.formatInr(cmd.voucherSavedPaise)}"
+                    } else {
+                        "Voucher saved?"
+                    },
+                    leadingIcon = Icons.Outlined.LocalOffer,
+                    selected = voucherExpanded || cmd.voucherSavedPaise > 0L,
+                    onClick = { voucherExpanded = !voucherExpanded },
+                    modifier = Modifier.testTag("review_voucher_toggle_${cmd.localId}")
+                )
+            }
+        }
+
+        if (splitExpanded && people.isNotEmpty()) {
+            Spacer(Modifier.height(8.dp))
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(colors.muted.copy(alpha = 0.55f))
+                    .border(1.dp, colors.border, RoundedCornerShape(8.dp))
+                    .padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                val totalCount = cmd.splitPeopleNames.size + 1
+                val eachPaise = cmd.amountPaise?.takeIf { it > 0L && cmd.splitPeopleNames.isNotEmpty() }?.let { it / totalCount }
+                Text(
+                    text = if (cmd.splitPeopleNames.isEmpty()) {
+                        "Tap people to auto-log their split share as Lend:"
+                    } else {
+                        "Split $totalCount ways" + (eachPaise?.let { " (~${MoneyUtils.formatInr(it)} each)" }.orEmpty())
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.mutedForeground
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    people.take(12).forEach { person ->
+                        val picked = person.name in cmd.splitPeopleNames
+                        XChip(
+                            label = person.name,
+                            selected = picked,
+                            onClick = { onToggleSplitPerson(person.name) },
+                            modifier = Modifier.testTag("review_split_person_${person.id}")
+                        )
+                    }
+                }
+            }
+        }
+
+        if (voucherExpanded) {
+            Spacer(Modifier.height(8.dp))
+            ReviewInlineTextField(
+                label = "Voucher / offer saved (₹)",
+                value = voucherDraft,
+                onValueChange = { raw ->
+                    voucherDraft = raw
+                    val parsed = if (raw.isBlank()) 0L else (MoneyUtils.parseHinglishAmountToPaise(raw) ?: 0L)
+                    onVoucherSavedChange(parsed)
+                },
+                placeholder = "e.g. 150",
+                missing = false,
+                isFirstMissing = false,
+                focusRequester = focusRequester,
+                modifier = Modifier.fillMaxWidth().testTag("review_voucher_saved_input_${cmd.localId}")
+            )
+        }
     }
 
     if (cmd.items.isNotEmpty()) {

@@ -10,11 +10,13 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -29,6 +31,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -47,14 +51,17 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
@@ -70,10 +77,12 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.example.domain.util.MoneyUtils
+import com.example.ui.theme.LocalPrivacyMasked
 import com.example.ui.theme.TabularNumberStyle
 import com.example.ui.theme.XColors
 import com.example.ui.theme.XTheme
@@ -93,9 +102,10 @@ fun AmountDirectionText(
 ) {
     val colors = XTheme.colors
     val dimens = XTheme.dimens
+    val privacyMasked = LocalPrivacyMasked.current
     if (amountPaise == 0L && showZeroNeutral) {
         Text(
-            text = neutralText,
+            text = if (privacyMasked) "₹••••" else neutralText,
             style = style.merge(TabularNumberStyle),
             color = neutralColor,
             maxLines = 1,
@@ -106,7 +116,9 @@ fun AmountDirectionText(
     }
     val tint = if (direction == AmountDirection.SPENT) colors.destructive else colors.success
     val icon = if (direction == AmountDirection.SPENT) Icons.Outlined.ArrowUpward else Icons.Outlined.ArrowDownward
-    val formatted = if (direction == AmountDirection.SPENT) {
+    val formatted = if (privacyMasked) {
+        "₹••••"
+    } else if (direction == AmountDirection.SPENT) {
         MoneyUtils.formatExpense(amountPaise)
     } else {
         MoneyUtils.formatIncome(amountPaise)
@@ -139,19 +151,18 @@ fun Modifier.xSurfaceBackgroundAndSheen(colors: XColors): Modifier {
         Modifier.background(colors.card)
     }
     val sheenMod = if (colors.isGlass || colors.isAurora) {
-        Modifier.drawWithContent {
-            drawRect(
-                brush = Brush.verticalGradient(
-                    colors = listOf(
-                        Color(if (colors.isGlass) 0x28FFFFFF else 0x1AFFFFFF),
-                        Color(if (colors.isGlass) 0x08FFFFFF else 0x05FFFFFF),
-                        Color.Transparent
-                    ),
-                    startY = 0f,
-                    endY = size.height * 0.42f
-                )
+        Modifier.drawWithCache {
+            val topAlpha = if (colors.isGlass) 0x26FFFFFF else 0x18FFFFFF
+            val midAlpha = if (colors.isGlass) 0x08FFFFFF else 0x05FFFFFF
+            val brush = Brush.verticalGradient(
+                colors = listOf(Color(topAlpha), Color(midAlpha), Color.Transparent),
+                startY = 0f,
+                endY = (size.height * 0.42f).coerceAtLeast(1f)
             )
-            drawContent()
+            onDrawWithContent {
+                drawRect(brush = brush)
+                drawContent()
+            }
         }
     } else Modifier
     return this.then(bgMod).then(sheenMod)
@@ -168,19 +179,45 @@ fun XCard(
 ) {
     val colors = XTheme.colors
     val dimens = XTheme.dimens
+    val haptics = rememberXHaptics()
     val shape = RoundedCornerShape(
         if (colors.isGlass || colors.isAurora) (dimens.cardRadius + 4.dp) else dimens.cardRadius
     )
+    // Softer border tier reduces visual "box soup" across stacked cards.
     val borderMod = if (colors.cardBorderBrush != null) {
-        Modifier.border(1.dp, colors.cardBorderBrush, shape)
+        Modifier.border(0.75.dp, colors.cardBorderBrush, shape)
     } else {
-        Modifier.border(1.dp, colors.border, shape)
+        Modifier.border(0.65.dp, colors.border.copy(alpha = 0.72f), shape)
     }
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val pressScale by animateFloatAsState(
+        targetValue = if (onClick != null && pressed) 0.985f else 1f,
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = 620f),
+        label = "xcard_press_scale"
+    )
     val baseMod = modifier
+        .graphicsLayer {
+            if (onClick != null) {
+                scaleX = pressScale
+                scaleY = pressScale
+            }
+        }
         .clip(shape)
         .xSurfaceBackgroundAndSheen(colors)
         .then(borderMod)
-        .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+        .then(
+            if (onClick != null) {
+                Modifier.clickable(
+                    interactionSource = interactionSource,
+                    indication = ripple(),
+                    onClick = {
+                        haptics.tick()
+                        onClick()
+                    }
+                )
+            } else Modifier
+        )
 
     Column(modifier = baseMod) {
         if (header != null) {
@@ -278,6 +315,7 @@ fun XBadge(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun XInput(
     value: String,
@@ -294,6 +332,7 @@ fun XInput(
     textStyle: TextStyle = MaterialTheme.typography.bodyLarge,
     keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
     keyboardActions: KeyboardActions = KeyboardActions.Default,
+    visualTransformation: VisualTransformation = VisualTransformation.None,
     inputModifier: Modifier = Modifier
 ) {
     val colors = XTheme.colors
@@ -309,8 +348,15 @@ fun XInput(
         label = "xinput_border"
     )
     val shape = RoundedCornerShape(dimens.controlRadius)
+    val bringIntoViewRequester = remember { BringIntoViewRequester() }
+    LaunchedEffect(focused) {
+        if (focused) {
+            delay(220)
+            runCatching { bringIntoViewRequester.bringIntoView() }
+        }
+    }
 
-    Column(modifier = modifier) {
+    Column(modifier = modifier.bringIntoViewRequester(bringIntoViewRequester)) {
         if (!label.isNullOrBlank()) {
             Text(
                 text = label,
@@ -355,6 +401,7 @@ fun XInput(
                     cursorBrush = SolidColor(colors.foreground),
                     keyboardOptions = keyboardOptions,
                     keyboardActions = keyboardActions,
+                    visualTransformation = visualTransformation,
                     modifier = inputModifier
                         .fillMaxWidth()
                         .onFocusChanged { focused = it.isFocused }
@@ -380,6 +427,7 @@ fun XInput(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun XTextarea(
     value: String,
@@ -393,6 +441,7 @@ fun XTextarea(
     borderless: Boolean = false,
     keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
     keyboardActions: KeyboardActions = KeyboardActions.Default,
+    visualTransformation: VisualTransformation = VisualTransformation.None,
     inputModifier: Modifier = Modifier
 ) {
     val colors = XTheme.colors
@@ -409,8 +458,15 @@ fun XTextarea(
     )
     val shape = RoundedCornerShape(dimens.controlRadius)
     val vPad = dimens.selectVerticalPad
+    val bringIntoViewRequester = remember { BringIntoViewRequester() }
+    LaunchedEffect(focused) {
+        if (focused) {
+            delay(220)
+            runCatching { bringIntoViewRequester.bringIntoView() }
+        }
+    }
 
-    Column(modifier = modifier) {
+    Column(modifier = modifier.bringIntoViewRequester(bringIntoViewRequester)) {
         if (!label.isNullOrBlank()) {
             Text(
                 text = label,

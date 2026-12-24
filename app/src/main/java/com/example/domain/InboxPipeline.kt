@@ -175,16 +175,9 @@ class InboxPipeline(
 
             val allPeople = db.personDao().getAll()
             val peopleById = allPeople.associateBy { it.id }
-            val allLedger = db.ledgerEntryDao().getAll()
-            val personBalPaise = mutableMapOf<Long, Long>()
-            for (le in allLedger) {
-                val delta = when (le.kind) {
-                    LedgerKind.LEND, LedgerKind.REPAY_PAID -> le.amountPaise
-                    LedgerKind.BORROW, LedgerKind.REPAY_RECEIVED -> -le.amountPaise
-                    else -> 0L
-                }
-                personBalPaise[le.personId] = (personBalPaise[le.personId] ?: 0L) + delta
-            }
+            val personBalPaise = db.ledgerEntryDao()
+                .getPersonNetBalances()
+                .associate { it.personId to it.netPaise }
             val contextPeople = allPeople
                 .sortedByDescending { abs(personBalPaise[it.id] ?: 0L) }
                 .take(50)
@@ -267,6 +260,16 @@ class InboxPipeline(
         if (current.status == InboxStatus.READY_TO_REVIEW || current.status == InboxStatus.CONFIRMED) {
             return@withLock current
         }
+        if (prefs.getCurrent().offlineOnlyMode) {
+            val offline = current.copy(
+                status = InboxStatus.FAILED,
+                errorCode = ParseErrorCode.OFFLINE,
+                updatedAt = System.currentTimeMillis()
+            )
+            db.inboxDao().update(offline)
+            lastParseErrorMessage = "Offline-only AI mode is enabled in Settings."
+            return@withLock offline
+        }
         if (!connectivity.checkOnlineNow()) {
             val offline = current.copy(
                 status = InboxStatus.UNPARSED,
@@ -297,6 +300,16 @@ class InboxPipeline(
         val current = db.inboxDao().getById(itemId) ?: return@withLock null
         if (current.status == InboxStatus.READY_TO_REVIEW || current.status == InboxStatus.CONFIRMED) {
             return@withLock current
+        }
+        if (prefs.getCurrent().offlineOnlyMode) {
+            val offline = current.copy(
+                status = InboxStatus.FAILED,
+                errorCode = ParseErrorCode.OFFLINE,
+                updatedAt = System.currentTimeMillis()
+            )
+            db.inboxDao().update(offline)
+            lastParseErrorMessage = "Offline-only AI mode is enabled in Settings."
+            return@withLock offline
         }
         if (!connectivity.checkOnlineNow()) {
             val offline = current.copy(
@@ -343,7 +356,11 @@ class InboxPipeline(
             is ParseResult.Failure -> {
                 lastParseErrorMessage = result.message
                 val nextAttempts = original.attempts + 1
-                val newStatus = if (!allowBackgroundRetry || nextAttempts >= 5) InboxStatus.FAILED else InboxStatus.UNPARSED
+                val newStatus = if (!allowBackgroundRetry || !result.retryable || nextAttempts >= 5) {
+                    InboxStatus.FAILED
+                } else {
+                    InboxStatus.UNPARSED
+                }
                 val failed = parsing.copy(
                     status = newStatus,
                     errorCode = result.code,
@@ -381,12 +398,15 @@ class InboxPipeline(
     }
 
     /** Evaluates monthly category budgets and fires 80% / 100% alerts once per month. */
-    suspend fun evaluateBudgets(categoryIds: Set<Long>) {
+    suspend fun evaluateBudgets(categoryIds: Set<Long>, touchedEpochDays: Set<Long> = emptySet()) {
         val userPrefs = prefs.getCurrent()
         if (!userPrefs.budgetAlertsEnabled) return
         val today = DateUtils.todayEpochDay()
         val monthStart = DateUtils.startOfMonth(today)
         val monthEnd = DateUtils.endOfMonth(today)
+        if (touchedEpochDays.isNotEmpty() && touchedEpochDays.none { it in monthStart..monthEnd }) {
+            return
+        }
         val monthKey = DateUtils.formatMonthKey(today)
 
         val targetIds = if (categoryIds.isEmpty()) {

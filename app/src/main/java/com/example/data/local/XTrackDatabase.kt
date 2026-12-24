@@ -35,8 +35,8 @@ import com.example.rewards.RewardRedemptionEntity
         MerchantMemoryEntity::class,
         SmsEditRuleEntity::class
     ],
-    version = 8,
-    exportSchema = false
+    version = 9,
+    exportSchema = true
 )
 abstract class XTrackDatabase : RoomDatabase() {
     abstract fun accountDao(): AccountDao
@@ -263,6 +263,18 @@ abstract class XTrackDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_8_9 = object : Migration(8, 9) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `buy_items` ADD COLUMN `estimatedPricePaise` INTEGER")
+                db.execSQL("ALTER TABLE `buy_items` ADD COLUMN `impulseWaitUntilMillis` INTEGER")
+                db.execSQL("ALTER TABLE `buy_items` ADD COLUMN `linkedOfferId` INTEGER")
+                db.execSQL("ALTER TABLE `transactions` ADD COLUMN `refundedPaise` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `transactions` ADD COLUMN `linkedBuyId` INTEGER")
+                db.execSQL("ALTER TABLE `transactions` ADD COLUMN `voucherSavedPaise` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `reward_offers` ADD COLUMN `createdAtEpochDay` INTEGER")
+            }
+        }
+
         @Volatile
         private var INSTANCE: XTrackDatabase? = null
 
@@ -281,7 +293,8 @@ abstract class XTrackDatabase : RoomDatabase() {
                         MIGRATION_4_5,
                         MIGRATION_5_6,
                         MIGRATION_6_7,
-                        MIGRATION_7_8
+                        MIGRATION_7_8,
+                        MIGRATION_8_9
                     )
                     .build()
                     .also { INSTANCE = it }

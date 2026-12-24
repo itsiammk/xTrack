@@ -57,9 +57,14 @@ internal object AiRestTransport {
 
         val parts = JSONArray()
         if (bitmap != null) {
-            val jpegBytes = ByteArrayOutputStream().use { baos ->
-                bitmap.compress(Bitmap.CompressFormat.JPEG, 82, baos)
-                baos.toByteArray()
+            val (uploadBitmap, shouldRecycle) = ImageUtils.scaleBitmapIfNeeded(bitmap)
+            val jpegBytes = try {
+                ByteArrayOutputStream().use { baos ->
+                    uploadBitmap.compress(Bitmap.CompressFormat.JPEG, 82, baos)
+                    baos.toByteArray()
+                }
+            } finally {
+                if (shouldRecycle && !uploadBitmap.isRecycled) uploadBitmap.recycle()
             }
             val b64 = Base64.encodeToString(jpegBytes, Base64.NO_WRAP)
             parts.put(

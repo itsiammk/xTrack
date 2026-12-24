@@ -4,9 +4,11 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -21,6 +23,7 @@ import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.QrCode2
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -33,10 +36,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
@@ -65,10 +72,10 @@ fun RewardsBlueprintSheet(
 ) {
     val context = LocalContext.current
     val colors = XTheme.colors
-    var selectedTab by remember { mutableIntStateOf(if (hasAccounts) initialTab else 1) }
-    var includeLast4 by remember { mutableStateOf(false) }
+    var selectedTab by rememberSaveable { mutableIntStateOf(if (hasAccounts) initialTab else 1) }
+    var includeLast4 by rememberSaveable { mutableStateOf(false) }
     var exportData by remember { mutableStateOf<BlueprintExport?>(null) }
-    var importText by remember { mutableStateOf("") }
+    var importText by rememberSaveable { mutableStateOf("") }
     var isImporting by remember { mutableStateOf(false) }
 
     LaunchedEffect(targetAccount?.id, includeLast4, hasAccounts) {
@@ -133,7 +140,7 @@ fun RewardsBlueprintSheet(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "UNIQUE BLUEPRINT ID",
+                            text = "LOCAL CLONE ID (THIS PHONE ONLY)",
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                             color = colors.mutedForeground
                         )
@@ -154,7 +161,7 @@ fun RewardsBlueprintSheet(
                         modifier = Modifier.testTag("rewards_blueprint_short_id")
                     )
                     Text(
-                        text = "Use this ID on this device to clone the structure, or share the portable XTRW1 code below so anyone can recreate it automatically.",
+                        text = "Short ID clones on this device only. For another phone, use the QR code or portable XTRW1 share code below.",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.mutedForeground
                     )
@@ -162,8 +169,9 @@ fun RewardsBlueprintSheet(
 
                 Spacer(Modifier.height(10.dp))
 
-                // Portable code preview
+                // Portable code + offline QR code
                 if (exp != null) {
+                    val qrMatrix = remember(exp.portableCode) { QrCodeGenerator.encode(exp.portableCode) }
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -171,13 +179,46 @@ fun RewardsBlueprintSheet(
                             .background(colors.muted.copy(alpha = 0.5f))
                             .border(1.dp, colors.border, RoundedCornerShape(10.dp))
                             .padding(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Text(
-                            text = "Portable Share Code (works offline across devices)",
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-                            color = colors.mutedForeground
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(Icons.Outlined.QrCode2, contentDescription = null, tint = colors.primary, modifier = Modifier.size(16.dp))
+                            Text(
+                                text = "Portable QR & Share Code (works offline across devices)",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                color = colors.mutedForeground
+                            )
+                        }
+                        if (qrMatrix != null) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.CenterHorizontally)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(Color.White)
+                                    .border(1.dp, colors.border, RoundedCornerShape(10.dp))
+                                    .padding(12.dp)
+                                    .testTag("rewards_blueprint_qr_canvas")
+                            ) {
+                                Canvas(modifier = Modifier.size(152.dp)) {
+                                    val cellW = size.width / qrMatrix.size
+                                    val cellH = size.height / qrMatrix.size
+                                    for (y in 0 until qrMatrix.size) {
+                                        for (x in 0 until qrMatrix.size) {
+                                            if (qrMatrix[x, y]) {
+                                                drawRect(
+                                                    color = Color.Black,
+                                                    topLeft = Offset(x * cellW, y * cellH),
+                                                    size = Size(cellW + 0.4f, cellH + 0.4f)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         Text(
                             text = exp.portableCode,
                             style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
@@ -275,9 +316,9 @@ fun RewardsBlueprintSheet(
                         onClick = {
                             val shareText = buildString {
                                 append("xTrack Rewards Blueprint (${exp.title})\n")
-                                append("ID: ${exp.shortId}\n")
+                                append("Local ID: ${exp.shortId}\n")
                                 append("Includes ${exp.accountCount} account(s), ${exp.cardCount} card(s), ${exp.offerCount} offer(s).\n\n")
-                                append("Paste this in xTrack → Plan → Rewards → Blueprint → Import:\n")
+                                append("Paste this in xTrack → Perks → Blueprint → Import:\n")
                                 append(exp.portableCode)
                             }
                             val intent = Intent(Intent.ACTION_SEND).apply {
