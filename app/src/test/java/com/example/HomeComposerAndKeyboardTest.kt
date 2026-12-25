@@ -22,7 +22,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [36])
+@Config(sdk = [36], qualifiers = "w411dp-h891dp-xxhdpi")
 class HomeComposerAndKeyboardTest {
 
     @get:Rule
@@ -36,56 +36,61 @@ class HomeComposerAndKeyboardTest {
     }
 
     @Test
-    fun `quick entry dock renders at top between header and safe to spend card`() {
+    fun `home renders header then financial overview then quick capture composer`() {
         composeTestRule.waitForIdle()
 
         val brandBounds = composeTestRule.onNodeWithTag("home_brand_wordmark")
             .assertIsDisplayed()
             .getUnclippedBoundsInRoot()
-        val composerBounds = composeTestRule.onNodeWithTag("composer_input")
+        val summaryBounds = composeTestRule.onNodeWithTag("home_safe_to_spend_cell")
             .assertIsDisplayed()
             .getUnclippedBoundsInRoot()
-        val summaryBounds = composeTestRule.onNodeWithTag("home_safe_to_spend_cell")
+        val composerBounds = composeTestRule.onNodeWithTag("composer_input")
             .assertIsDisplayed()
             .getUnclippedBoundsInRoot()
 
         assertTrue(
-            "Expected composer (top=${composerBounds.top}) to sit below header (bottom=${brandBounds.bottom})",
-            composerBounds.top >= brandBounds.top
+            "Expected Financial overview (top=${summaryBounds.top}) to sit below header (bottom=${brandBounds.bottom})",
+            summaryBounds.top >= brandBounds.top
         )
         assertTrue(
-            "Expected composer (bottom=${composerBounds.bottom}) to sit above Safe to spend card (top=${summaryBounds.top})",
-            composerBounds.bottom <= summaryBounds.top
+            "Expected composer (top=${composerBounds.top}) to sit below Financial overview (bottom=${summaryBounds.bottom})",
+            composerBounds.top >= summaryBounds.bottom
         )
     }
 
     @Test
-    fun `quick entry controls and toolbar pills are visible and functional at top`() {
+    fun `quick entry controls show contextual send and more menu items`() {
         composeTestRule.waitForIdle()
 
         composeTestRule.onNodeWithTag("mic_button").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("send_button").assertIsDisplayed().assertIsNotEnabled()
+        // Send button stays hidden while input is blank and appears once text is entered.
+        composeTestRule.onNodeWithTag("send_button").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("composer_more_button").assertIsDisplayed().performClick()
+        composeTestRule.waitForIdle()
+
         composeTestRule.onNodeWithTag("composer_voice_lang_pill").assertIsDisplayed()
         composeTestRule.onNodeWithTag("composer_smart_paste_pill").assertIsDisplayed()
 
-        // Toggle voice language pill cleanly
+        // Toggle voice language cleanly from More menu
         composeTestRule.onNodeWithTag("composer_voice_lang_pill").performClick()
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithText("HI-IN").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("composer_more_button").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Voice language: HI-IN (Switch to EN-IN)").assertIsDisplayed()
 
         // Toggle back to EN-IN
         composeTestRule.onNodeWithTag("composer_voice_lang_pill").performClick()
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithText("EN-IN").assertIsDisplayed()
 
-        // Type into composer and verify Send button enables
+        // Type into composer and verify contextual Send button appears and is enabled
         composeTestRule.onNode(
             hasSetTextAction() and hasAnyAncestor(hasTestTag("composer_input")),
             useUnmergedTree = true
         ).performTextInput("Tea 20 cash")
         composeTestRule.waitForIdle()
 
-        composeTestRule.onNodeWithTag("send_button").assertIsEnabled()
+        composeTestRule.onNodeWithTag("send_button").assertIsDisplayed().assertIsEnabled()
     }
 
     @Test
@@ -109,20 +114,10 @@ class HomeComposerAndKeyboardTest {
     }
 
     @Test
-    fun `ask ai pill sits at top and expense income reminder chips are removed`() {
+    fun `ask ai pill works in composer and expense income reminder chips are removed`() {
         composeTestRule.waitForIdle()
 
-        val askChipBounds = composeTestRule.onNodeWithTag("quick_chip_ask_ai")
-            .assertIsDisplayed()
-            .getUnclippedBoundsInRoot()
-        val summaryBounds = composeTestRule.onNodeWithTag("home_safe_to_spend_cell")
-            .assertIsDisplayed()
-            .getUnclippedBoundsInRoot()
-
-        assertTrue(
-            "Expected Ask AI pill (bottom=${askChipBounds.bottom}) to sit above Safe to spend card (top=${summaryBounds.top})",
-            askChipBounds.bottom <= summaryBounds.top
-        )
+        composeTestRule.onNodeWithTag("quick_chip_ask_ai").assertIsDisplayed()
         composeTestRule.onNodeWithTag("quick_chip_expense").assertDoesNotExist()
         composeTestRule.onNodeWithTag("quick_chip_income").assertDoesNotExist()
         composeTestRule.onNodeWithTag("quick_chip_reminder").assertDoesNotExist()

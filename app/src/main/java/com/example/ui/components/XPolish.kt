@@ -1,5 +1,7 @@
 package com.example.ui.components
 
+import android.animation.ValueAnimator
+import android.provider.Settings
 import android.view.HapticFeedbackConstants
 import android.view.View
 import androidx.compose.animation.AnimatedContent
@@ -46,6 +48,7 @@ import androidx.compose.ui.graphics.PathMeasure
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -56,6 +59,24 @@ import com.example.domain.util.MoneyUtils
 import com.example.ui.theme.LocalPrivacyMasked
 import com.example.ui.theme.TabularNumberStyle
 import com.example.ui.theme.XTheme
+
+/**
+ * Returns true when the user has disabled system animations ("Remove animations" / animator scale = 0).
+ */
+@Composable
+fun rememberReducedMotion(): Boolean {
+    val context = LocalContext.current
+    return remember(context) {
+        runCatching {
+            val scale = Settings.Global.getFloat(
+                context.contentResolver,
+                Settings.Global.ANIMATOR_DURATION_SCALE,
+                1f
+            )
+            scale == 0f || !ValueAnimator.areAnimatorsEnabled()
+        }.getOrDefault(false)
+    }
+}
 
 /**
  * Semantic haptic feedback language shared across xTrack:
@@ -96,7 +117,7 @@ fun rememberXHaptics(): XHaptics {
 }
 
 /**
- * Rolling odometer rupee readout that respects [LocalPrivacyMasked].
+ * Rolling odometer rupee readout that respects [LocalPrivacyMasked] and reduced motion.
  * Animates changed digits vertically while keeping tabular width steady.
  */
 @Composable
@@ -144,6 +165,18 @@ fun AnimatedRupeeText(
     }
 
     val fullText = formattedOverride ?: (prefix + MoneyUtils.formatInr(amountPaise, showPlus = showPlus) + suffix)
+    val reducedMotion = rememberReducedMotion()
+    if (reducedMotion) {
+        Text(
+            text = fullText,
+            style = resolvedStyle,
+            color = color,
+            maxLines = maxLines,
+            overflow = TextOverflow.Clip,
+            modifier = modifier
+        )
+        return
+    }
 
     Row(
         modifier = modifier,
@@ -195,15 +228,21 @@ fun XCelebrationSweep(
 ) {
     val colors = XTheme.colors
     val haptics = rememberXHaptics()
-    val sweepProgress = remember(triggerKey) { Animatable(0f) }
-    val checkProgress = remember(triggerKey) { Animatable(0f) }
+    val reducedMotion = rememberReducedMotion()
+    val sweepProgress = remember(triggerKey) { Animatable(if (reducedMotion) 1f else 0f) }
+    val checkProgress = remember(triggerKey) { Animatable(if (reducedMotion) 1f else 0f) }
 
-    LaunchedEffect(triggerKey) {
+    LaunchedEffect(triggerKey, reducedMotion) {
         haptics.confirm()
-        sweepProgress.snapTo(0f)
-        checkProgress.snapTo(0f)
-        sweepProgress.animateTo(1f, tween(950, easing = FastOutSlowInEasing))
-        checkProgress.animateTo(1f, tween(420, easing = FastOutSlowInEasing))
+        if (reducedMotion) {
+            sweepProgress.snapTo(1f)
+            checkProgress.snapTo(1f)
+        } else {
+            sweepProgress.snapTo(0f)
+            checkProgress.snapTo(0f)
+            sweepProgress.animateTo(1f, tween(250, easing = FastOutSlowInEasing))
+            checkProgress.animateTo(1f, tween(200, easing = FastOutSlowInEasing))
+        }
     }
 
     val shape = RoundedCornerShape(XTheme.dimens.cardRadius)
@@ -295,32 +334,38 @@ fun XShimmerBar(
     modifier: Modifier = Modifier
 ) {
     val colors = XTheme.colors
-    val transition = rememberInfiniteTransition(label = "x_shimmer")
-    val shift by transition.animateFloat(
-        initialValue = -1f,
-        targetValue = 2f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1050, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "x_shimmer_shift"
-    )
+    val reducedMotion = rememberReducedMotion()
+    val brush = if (reducedMotion) {
+        Brush.horizontalGradient(
+            colors = listOf(colors.muted.copy(alpha = 0.65f), colors.muted.copy(alpha = 0.65f))
+        )
+    } else {
+        val transition = rememberInfiniteTransition(label = "x_shimmer")
+        val shift by transition.animateFloat(
+            initialValue = -1f,
+            targetValue = 2f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1050, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "x_shimmer_shift"
+        )
+        Brush.horizontalGradient(
+            colors = listOf(
+                colors.muted.copy(alpha = 0.5f),
+                colors.mutedForeground.copy(alpha = 0.22f),
+                colors.muted.copy(alpha = 0.5f)
+            ),
+            startX = shift * 400f,
+            endX = (shift + 1f) * 400f
+        )
+    }
     Box(
         modifier = modifier
             .fillMaxWidth(widthFraction)
             .height(height)
             .clip(RoundedCornerShape(height / 2))
-            .background(
-                Brush.horizontalGradient(
-                    colors = listOf(
-                        colors.muted.copy(alpha = 0.5f),
-                        colors.mutedForeground.copy(alpha = 0.22f),
-                        colors.muted.copy(alpha = 0.5f)
-                    ),
-                    startX = shift * 400f,
-                    endX = (shift + 1f) * 400f
-                )
-            )
+            .background(brush)
     )
 }
 
@@ -331,11 +376,16 @@ fun XHairlineSweepDivider(
     color: Color = XTheme.colors.success,
     modifier: Modifier = Modifier
 ) {
-    val progress = remember(visible) { Animatable(0f) }
-    LaunchedEffect(visible) {
+    val reducedMotion = rememberReducedMotion()
+    val progress = remember(visible) { Animatable(if (reducedMotion && visible) 1f else 0f) }
+    LaunchedEffect(visible, reducedMotion) {
         if (visible) {
-            progress.snapTo(0f)
-            progress.animateTo(1f, tween(900, easing = FastOutSlowInEasing))
+            if (reducedMotion) {
+                progress.snapTo(1f)
+            } else {
+                progress.snapTo(0f)
+                progress.animateTo(1f, tween(250, easing = FastOutSlowInEasing))
+            }
         }
     }
     AnimatedVisibility(visible = visible, enter = fadeIn(), exit = fadeOut()) {

@@ -590,6 +590,15 @@ fun XTrackAppRoot(
                                         )
                                         navigateTopLevel(XRoutes.MONEY)
                                     },
+                                    onDuplicateTransaction = { tx, items -> viewModel.duplicateTransaction(tx, items) },
+                                    onDeleteTransaction = { txId -> viewModel.deleteTransaction(txId) },
+                                    onViewSourceSms = { smsId -> viewModel.openSourceSmsById(smsId) },
+                                    onSaveMinBalanceBuffer = { viewModel.setMinBalanceBufferPaise(it) },
+                                    onUpdateHomeLayoutOrder = { viewModel.setHomeLayoutOrder(it) },
+                                    onToggleHomeSectionVisible = { section, visible -> viewModel.toggleHomeSectionVisibility(section, visible) },
+                                    onSelectHomeSummaryMetric = { viewModel.setHomePreferredSummaryMetric(it) },
+                                    onSelectHomeRecentTxCount = { viewModel.setHomeRecentTxCount(it) },
+                                    onResetHomeLayout = { viewModel.resetHomeLayoutToDefault() },
                                     onToast = { viewModel.emitToast(it) },
                                     expiringRewards = rewardsState.homeExpiringSummaries,
                                     onOpenRewards = { navigateTopLevel(XRoutes.PERKS) }

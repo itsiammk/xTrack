@@ -108,116 +108,30 @@ internal fun MoneyDialogsAndSheets(
 ) {
     val colors = XTheme.colors
 
-    // Transaction detail sheet
+    // Transaction detail sheet (shared with Home Recent Transactions)
     detailTx?.let { tx ->
-        val items = itemsByTxId[tx.id].orEmpty()
-        val cat = categoriesById[tx.categoryId]
-        val acc = accountsById[tx.accountId]
-        val toAcc = accountsById[tx.toAccountId]
-        val person = peopleById[tx.personId]
-        XSheet(onDismiss = onDismissDetailTx, title = "Transaction details", scrollable = true) {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                when (tx.type) {
-                    TransactionType.EXPENSE -> AmountDirectionText(
-                        amountPaise = tx.amountPaise,
-                        direction = AmountDirection.SPENT,
-                        style = MaterialTheme.typography.headlineLarge,
-                        iconSize = 24.dp,
-                        showZeroNeutral = false
-                    )
-                    TransactionType.INCOME -> AmountDirectionText(
-                        amountPaise = tx.amountPaise,
-                        direction = AmountDirection.RECEIVED,
-                        style = MaterialTheme.typography.headlineLarge,
-                        iconSize = 24.dp,
-                        showZeroNeutral = false
-                    )
-                    else -> Text(
-                        text = MoneyUtils.formatInr(tx.amountPaise),
-                        style = MaterialTheme.typography.headlineLarge.merge(TabularNumberStyle),
-                        color = colors.foreground
-                    )
-                }
-                DetailRow("Type", tx.type.lowercase().replaceFirstChar { it.uppercase() })
-                DetailRow("Date", DateUtils.formatShortDate(tx.dateEpochDay))
-                DetailRow("Account", acc?.name ?: "-")
-                if (toAcc != null) DetailRow("To account", toAcc.name)
-                if (cat != null) DetailRow("Category", cat.name)
-                if (!tx.payee.isNullOrBlank()) DetailRow("Payee", tx.payee)
-                if (person != null) DetailRow("Person", person.name)
-                if (!tx.note.isNullOrBlank()) DetailRow("Note", tx.note)
-                if (tx.source == TransactionSource.SMS || tx.autoSaved || tx.smsId != null) {
-                    val srcLabel = buildString {
-                        append(if (tx.autoSaved) "Auto-captured from SMS" else "Imported from SMS")
-                        tx.confidence?.let { append(" ($it%)") }
-                    }
-                    DetailRow("Source", srcLabel)
-                    if (!tx.upiRef.isNullOrBlank()) DetailRow("UPI Ref", tx.upiRef)
-                }
-                if (items.isNotEmpty()) {
-                    XSeparator()
-                    Text("Line items", style = MaterialTheme.typography.labelMedium, color = colors.mutedForeground)
-                    items.forEach { li ->
-                        DetailRow(li.name, MoneyUtils.formatInr(li.amountPaise))
-                    }
-                }
-                if (tx.smsId != null) {
-                    XButton(
-                        onClick = {
-                            onDismissDetailTx()
-                            onViewSourceSms(tx.smsId)
-                        },
-                        variant = XButtonVariant.Outline,
-                        size = XButtonSize.Sm,
-                        modifier = Modifier.fillMaxWidth().testTag("tx_detail_view_source_sms_button")
-                    ) {
-                        Icon(Icons.Outlined.Sms, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Text("View source SMS")
-                    }
-                }
-                Spacer(Modifier.height(6.dp))
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                        XButton(
-                            onClick = {
-                                onDismissDetailTx()
-                                onOpenAdd(AddSheetRequest(editTransaction = tx, editTransactionItems = items))
-                            },
-                            variant = XButtonVariant.Outline,
-                            size = XButtonSize.Sm,
-                            modifier = Modifier.weight(1f).testTag("tx_detail_edit_button")
-                        ) {
-                            Icon(Icons.Outlined.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Text("Edit", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
-                        }
-                        XButton(
-                            onClick = {
-                                onDismissDetailTx()
-                                onDuplicateTransaction(tx, items)
-                            },
-                            variant = XButtonVariant.Outline,
-                            size = XButtonSize.Sm,
-                            modifier = Modifier.weight(1f).testTag("tx_detail_duplicate_button")
-                        ) {
-                            Icon(Icons.Outlined.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Text("Duplicate", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
-                        }
-                    }
-                    XButton(
-                        onClick = {
-                            onDismissDetailTx()
-                            onRequestDeleteTx(tx)
-                        },
-                        variant = XButtonVariant.Destructive,
-                        size = XButtonSize.Sm,
-                        modifier = Modifier.fillMaxWidth().testTag("tx_detail_delete_button")
-                    ) {
-                        Icon(Icons.Outlined.DeleteOutline, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Text("Delete transaction", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
-                    }
-                }
+        TransactionDetailSheet(
+            tx = tx,
+            items = itemsByTxId[tx.id].orEmpty(),
+            category = categoriesById[tx.categoryId],
+            account = accountsById[tx.accountId],
+            toAccount = accountsById[tx.toAccountId],
+            person = peopleById[tx.personId],
+            onDismiss = onDismissDetailTx,
+            onViewSourceSms = onViewSourceSms,
+            onEdit = {
+                onDismissDetailTx()
+                onOpenAdd(AddSheetRequest(editTransaction = tx, editTransactionItems = itemsByTxId[tx.id].orEmpty()))
+            },
+            onDuplicate = {
+                onDismissDetailTx()
+                onDuplicateTransaction(tx, itemsByTxId[tx.id].orEmpty())
+            },
+            onDeleteRequest = {
+                onDismissDetailTx()
+                onRequestDeleteTx(tx)
             }
-        }
+        )
     }
 
     deleteConfirmTx?.let { tx ->
@@ -516,3 +430,123 @@ private fun DetailRow(label: String, value: String) {
         Text(value, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium), color = XTheme.colors.foreground)
     }
 }
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun TransactionDetailSheet(
+    tx: TransactionEntity,
+    items: List<ExpenseItemEntity>,
+    category: CategoryEntity?,
+    account: AccountEntity?,
+    toAccount: AccountEntity?,
+    person: PersonEntity?,
+    onDismiss: () -> Unit,
+    onViewSourceSms: (Long) -> Unit = {},
+    onEdit: () -> Unit,
+    onDuplicate: () -> Unit,
+    onDeleteRequest: () -> Unit
+) {
+    val colors = XTheme.colors
+    XSheet(onDismiss = onDismiss, title = "Transaction details", scrollable = true) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            when (tx.type) {
+                TransactionType.EXPENSE -> AmountDirectionText(
+                    amountPaise = tx.amountPaise,
+                    direction = AmountDirection.SPENT,
+                    style = MaterialTheme.typography.headlineLarge,
+                    iconSize = 24.dp,
+                    showZeroNeutral = false
+                )
+                TransactionType.INCOME -> AmountDirectionText(
+                    amountPaise = tx.amountPaise,
+                    direction = AmountDirection.RECEIVED,
+                    style = MaterialTheme.typography.headlineLarge,
+                    iconSize = 24.dp,
+                    showZeroNeutral = false
+                )
+                TransactionType.TRANSFER -> AmountDirectionText(
+                    amountPaise = tx.amountPaise,
+                    direction = AmountDirection.TRANSFER,
+                    style = MaterialTheme.typography.headlineLarge,
+                    iconSize = 24.dp,
+                    showZeroNeutral = false
+                )
+                else -> Text(
+                    text = privacyMaskedMoney(MoneyUtils.formatInr(tx.amountPaise)),
+                    style = MaterialTheme.typography.headlineLarge.merge(TabularNumberStyle),
+                    color = colors.foreground
+                )
+            }
+            DetailRow("Type", tx.type.lowercase().replaceFirstChar { it.uppercase() })
+            DetailRow("Date", DateUtils.formatShortDate(tx.dateEpochDay))
+            DetailRow("Account", account?.name ?: "-")
+            if (toAccount != null) DetailRow("To account", toAccount.name)
+            if (category != null) DetailRow("Category", category.name)
+            if (!tx.payee.isNullOrBlank()) DetailRow("Payee", tx.payee)
+            if (person != null) DetailRow("Person", person.name)
+            if (!tx.note.isNullOrBlank()) DetailRow("Note", tx.note)
+            if (tx.source == TransactionSource.SMS || tx.autoSaved || tx.smsId != null) {
+                val srcLabel = buildString {
+                    append(if (tx.autoSaved) "Auto-captured from SMS" else "Imported from SMS")
+                    tx.confidence?.let { append(" ($it%)") }
+                }
+                DetailRow("Source", srcLabel)
+                if (!tx.upiRef.isNullOrBlank()) DetailRow("UPI Ref", tx.upiRef)
+            }
+            if (items.isNotEmpty()) {
+                XSeparator()
+                Text("Line items", style = MaterialTheme.typography.labelMedium, color = colors.mutedForeground)
+                items.forEach { li ->
+                    DetailRow(li.name, MoneyUtils.formatInr(li.amountPaise))
+                }
+            }
+            if (tx.smsId != null) {
+                XButton(
+                    onClick = {
+                        onDismiss()
+                        onViewSourceSms(tx.smsId)
+                    },
+                    variant = XButtonVariant.Outline,
+                    size = XButtonSize.Sm,
+                    modifier = Modifier.fillMaxWidth().testTag("tx_detail_view_source_sms_button")
+                ) {
+                    Icon(Icons.Outlined.Sms, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Text("View source SMS")
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    XButton(
+                        onClick = onEdit,
+                        variant = XButtonVariant.Outline,
+                        size = XButtonSize.Sm,
+                        modifier = Modifier.weight(1f).testTag("tx_detail_edit_button")
+                    ) {
+                        Icon(Icons.Outlined.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Text("Edit", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                    }
+                    XButton(
+                        onClick = onDuplicate,
+                        variant = XButtonVariant.Outline,
+                        size = XButtonSize.Sm,
+                        modifier = Modifier.weight(1f).testTag("tx_detail_duplicate_button")
+                    ) {
+                        Icon(Icons.Outlined.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Text("Duplicate", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+                XButton(
+                    onClick = onDeleteRequest,
+                    variant = XButtonVariant.Destructive,
+                    size = XButtonSize.Sm,
+                    modifier = Modifier.fillMaxWidth().testTag("tx_detail_delete_button")
+                ) {
+                    Icon(Icons.Outlined.DeleteOutline, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Text("Delete transaction", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
+    }
+}
+

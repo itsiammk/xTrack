@@ -39,10 +39,15 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.CallMade
+import androidx.compose.material.icons.automirrored.outlined.CallReceived
 import androidx.compose.material.icons.outlined.ArrowDownward
 import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.outlined.SwapHoriz
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -87,7 +92,7 @@ import com.example.ui.theme.TabularNumberStyle
 import com.example.ui.theme.XColors
 import com.example.ui.theme.XTheme
 
-enum class AmountDirection { SPENT, RECEIVED }
+enum class AmountDirection { SPENT, RECEIVED, TRANSFER, UPCOMING, OVERDUE, LEND, BORROW }
 
 @Composable
 fun AmountDirectionText(
@@ -114,14 +119,39 @@ fun AmountDirectionText(
         )
         return
     }
-    val tint = if (direction == AmountDirection.SPENT) colors.destructive else colors.success
-    val icon = if (direction == AmountDirection.SPENT) Icons.Outlined.ArrowUpward else Icons.Outlined.ArrowDownward
+    val tint = when (direction) {
+        AmountDirection.SPENT -> colors.destructive
+        AmountDirection.RECEIVED -> colors.success
+        AmountDirection.TRANSFER -> colors.transfer
+        AmountDirection.UPCOMING -> colors.upcoming
+        AmountDirection.OVERDUE -> colors.overdue
+        AmountDirection.LEND -> colors.lend
+        AmountDirection.BORROW -> colors.borrow
+    }
+    val icon = when (direction) {
+        AmountDirection.SPENT -> Icons.Outlined.ArrowUpward
+        AmountDirection.RECEIVED -> Icons.Outlined.ArrowDownward
+        AmountDirection.TRANSFER -> Icons.Outlined.SwapHoriz
+        AmountDirection.UPCOMING -> Icons.Outlined.Schedule
+        AmountDirection.OVERDUE -> Icons.Outlined.ErrorOutline
+        AmountDirection.LEND -> Icons.AutoMirrored.Outlined.CallMade
+        AmountDirection.BORROW -> Icons.AutoMirrored.Outlined.CallReceived
+    }
+    val label = when (direction) {
+        AmountDirection.SPENT -> "Spent"
+        AmountDirection.RECEIVED -> "Received"
+        AmountDirection.TRANSFER -> "Transfer"
+        AmountDirection.UPCOMING -> "Upcoming"
+        AmountDirection.OVERDUE -> "Overdue"
+        AmountDirection.LEND -> "Lent"
+        AmountDirection.BORROW -> "Borrowed"
+    }
     val formatted = if (privacyMasked) {
         "₹••••"
-    } else if (direction == AmountDirection.SPENT) {
-        MoneyUtils.formatExpense(amountPaise)
-    } else {
-        MoneyUtils.formatIncome(amountPaise)
+    } else when (direction) {
+        AmountDirection.SPENT -> MoneyUtils.formatExpense(amountPaise)
+        AmountDirection.RECEIVED -> MoneyUtils.formatIncome(amountPaise)
+        else -> MoneyUtils.formatInr(amountPaise)
     }
     Row(
         modifier = modifier,
@@ -130,7 +160,7 @@ fun AmountDirectionText(
     ) {
         Icon(
             imageVector = icon,
-            contentDescription = if (direction == AmountDirection.SPENT) "Spent" else "Received",
+            contentDescription = label,
             tint = tint,
             modifier = Modifier.size(iconSize)
         )
@@ -168,10 +198,13 @@ fun Modifier.xSurfaceBackgroundAndSheen(colors: XColors): Modifier {
     return this.then(bgMod).then(sheenMod)
 }
 
+enum class XCardVariant { Surface, Tonal, Outlined, Elevated }
+
 @Composable
 fun XCard(
     modifier: Modifier = Modifier,
     onClick: (() -> Unit)? = null,
+    variant: XCardVariant = XCardVariant.Surface,
     contentPadding: Dp = XTheme.dimens.cardPaddingLg,
     header: (@Composable () -> Unit)? = null,
     footer: (@Composable () -> Unit)? = null,
@@ -179,20 +212,22 @@ fun XCard(
 ) {
     val colors = XTheme.colors
     val dimens = XTheme.dimens
+    val reducedMotion = rememberReducedMotion()
     val haptics = rememberXHaptics()
     val shape = RoundedCornerShape(
-        if (colors.isGlass || colors.isAurora) (dimens.cardRadius + 4.dp) else dimens.cardRadius
+        if (colors.isGlass || colors.isAurora) dimens.cardRadiusLg else dimens.cardRadius
     )
-    // Softer border tier reduces visual "box soup" across stacked cards.
-    val borderMod = if (colors.cardBorderBrush != null) {
-        Modifier.border(0.75.dp, colors.cardBorderBrush, shape)
-    } else {
-        Modifier.border(0.65.dp, colors.border.copy(alpha = 0.72f), shape)
+    // Prefer tonal surface separation & ultra-subtle hairlines over heavy bordered boxes.
+    val borderMod = when {
+        variant == XCardVariant.Tonal -> Modifier
+        colors.cardBorderBrush != null -> Modifier.border(0.65.dp, colors.cardBorderBrush, shape)
+        variant == XCardVariant.Outlined -> Modifier.border(0.75.dp, colors.border.copy(alpha = 0.85f), shape)
+        else -> Modifier.border(0.5.dp, colors.border.copy(alpha = 0.42f), shape)
     }
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
     val pressScale by animateFloatAsState(
-        targetValue = if (onClick != null && pressed) 0.985f else 1f,
+        targetValue = if (!reducedMotion && onClick != null && pressed) 0.985f else 1f,
         animationSpec = spring(dampingRatio = 0.72f, stiffness = 620f),
         label = "xcard_press_scale"
     )
@@ -204,7 +239,13 @@ fun XCard(
             }
         }
         .clip(shape)
-        .xSurfaceBackgroundAndSheen(colors)
+        .then(
+            if (variant == XCardVariant.Tonal) {
+                Modifier.background(colors.secondary.copy(alpha = if (colors.isFlatTheme) 0.55f else 0.36f))
+            } else {
+                Modifier.xSurfaceBackgroundAndSheen(colors)
+            }
+        )
         .then(borderMod)
         .then(
             if (onClick != null) {
@@ -250,7 +291,7 @@ fun XCard(
     }
 }
 
-enum class XBadgeVariant { Default, Secondary, Outline, Destructive, Success, Warning }
+enum class XBadgeVariant { Default, Secondary, Outline, Destructive, Success, Warning, Info }
 
 @Composable
 fun XBadge(
@@ -268,6 +309,7 @@ fun XBadge(
         XBadgeVariant.Destructive -> colors.destructiveMuted
         XBadgeVariant.Success -> colors.successMuted
         XBadgeVariant.Warning -> colors.warningMuted
+        XBadgeVariant.Info -> colors.infoMuted
     }
     val fg = when (variant) {
         XBadgeVariant.Default -> colors.primaryForeground
@@ -276,12 +318,14 @@ fun XBadge(
         XBadgeVariant.Destructive -> colors.destructive
         XBadgeVariant.Success -> colors.success
         XBadgeVariant.Warning -> colors.warning
+        XBadgeVariant.Info -> colors.info
     }
     val border = when (variant) {
-        XBadgeVariant.Outline -> BorderStroke(1.dp, colors.border)
-        XBadgeVariant.Destructive -> BorderStroke(1.dp, colors.destructive.copy(alpha = 0.25f))
-        XBadgeVariant.Success -> BorderStroke(1.dp, colors.success.copy(alpha = 0.25f))
-        XBadgeVariant.Warning -> BorderStroke(1.dp, colors.warning.copy(alpha = 0.3f))
+        XBadgeVariant.Outline -> BorderStroke(0.75.dp, colors.border.copy(alpha = 0.8f))
+        XBadgeVariant.Destructive -> BorderStroke(0.75.dp, colors.destructive.copy(alpha = 0.25f))
+        XBadgeVariant.Success -> BorderStroke(0.75.dp, colors.success.copy(alpha = 0.25f))
+        XBadgeVariant.Warning -> BorderStroke(0.75.dp, colors.warning.copy(alpha = 0.3f))
+        XBadgeVariant.Info -> BorderStroke(0.75.dp, colors.info.copy(alpha = 0.28f))
         else -> null
     }
     val shape = CircleShape
@@ -832,16 +876,22 @@ fun XSkeleton(
     radius: Dp = 8.dp
 ) {
     val colors = XTheme.colors
-    val transition = rememberInfiniteTransition(label = "skeleton")
-    val alpha by transition.animateFloat(
-        initialValue = 0.45f,
-        targetValue = 0.9f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(900, easing = LinearEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "skeleton_alpha"
-    )
+    val reducedMotion = rememberReducedMotion()
+    val alpha = if (reducedMotion) {
+        0.65f
+    } else {
+        val transition = rememberInfiniteTransition(label = "skeleton")
+        val animated by transition.animateFloat(
+            initialValue = 0.45f,
+            targetValue = 0.9f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(900, easing = LinearEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "skeleton_alpha"
+        )
+        animated
+    }
     Box(
         modifier = modifier
             .height(height)
@@ -854,8 +904,8 @@ fun XSkeleton(
 fun XSeparator(modifier: Modifier = Modifier) {
     HorizontalDivider(
         modifier = modifier.fillMaxWidth(),
-        thickness = 1.dp,
-        color = XTheme.colors.border
+        thickness = 0.5.dp,
+        color = XTheme.colors.border.copy(alpha = 0.55f)
     )
 }
 

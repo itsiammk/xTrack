@@ -241,7 +241,19 @@ data class XColors(
     val isOled: Boolean = false,
     val isAurora: Boolean = false,
     val isFlatTheme: Boolean = false,
-    val subtleBackdropGradient: Boolean = false
+    val subtleBackdropGradient: Boolean = false,
+    val transfer: Color = if (isDark) Color(0xFF60A5FA) else Color(0xFF2563EB),
+    val transferMuted: Color = if (isDark) Color(0x2E3B82F6) else Color(0xFFDBEAFE),
+    val info: Color = if (isDark) Color(0xFF38BDF8) else Color(0xFF0284C7),
+    val infoMuted: Color = if (isDark) Color(0x2B0EA5E9) else Color(0xFFE0F2FE),
+    val upcoming: Color = warning,
+    val upcomingMuted: Color = warningMuted,
+    val overdue: Color = destructive,
+    val overdueMuted: Color = destructiveMuted,
+    val lend: Color = if (isDark) Color(0xFF2DD4BF) else Color(0xFF0D9488),
+    val lendMuted: Color = if (isDark) Color(0x2E14B8A6) else Color(0xFFCCFBF1),
+    val borrow: Color = if (isDark) Color(0xFFFB923C) else Color(0xFFEA580C),
+    val borrowMuted: Color = if (isDark) Color(0x2EF97316) else Color(0xFFFFEDD5)
 )
 
 val LightXColors = XColors(

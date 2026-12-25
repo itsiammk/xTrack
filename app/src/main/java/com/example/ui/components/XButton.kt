@@ -37,7 +37,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import com.example.ui.theme.XTheme
 
-enum class XButtonVariant { Default, Secondary, Outline, Ghost, Destructive }
+enum class XButtonVariant { Default, Secondary, Tonal, Outline, Ghost, Text, Destructive }
 enum class XButtonSize { Sm, Md, Lg, Icon }
 
 @Composable
@@ -51,42 +51,48 @@ fun XButton(
 ) {
     val colors = XTheme.colors
     val dimens = XTheme.dimens
+    val reducedMotion = rememberReducedMotion()
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
 
     val baseBg = when (variant) {
         XButtonVariant.Default -> colors.primary
         XButtonVariant.Secondary -> colors.secondary
+        XButtonVariant.Tonal -> colors.primary.copy(alpha = 0.14f)
         XButtonVariant.Outline -> colors.inputBackground
-        XButtonVariant.Ghost -> Color.Transparent
+        XButtonVariant.Ghost, XButtonVariant.Text -> Color.Transparent
         XButtonVariant.Destructive -> colors.destructive
     }
     val pressedBg = when (variant) {
         XButtonVariant.Default -> colors.primary.copy(alpha = 0.86f)
         XButtonVariant.Secondary -> colors.muted.copy(alpha = 0.72f)
+        XButtonVariant.Tonal -> colors.primary.copy(alpha = 0.24f)
         XButtonVariant.Outline -> colors.muted
         XButtonVariant.Ghost -> colors.muted
+        XButtonVariant.Text -> colors.primary.copy(alpha = 0.10f)
         XButtonVariant.Destructive -> colors.destructive.copy(alpha = 0.86f)
     }
     val fg = when (variant) {
         XButtonVariant.Default -> colors.primaryForeground
         XButtonVariant.Secondary -> colors.secondaryForeground
+        XButtonVariant.Tonal -> colors.primary
         XButtonVariant.Outline -> colors.foreground
         XButtonVariant.Ghost -> colors.foreground
+        XButtonVariant.Text -> colors.primary
         XButtonVariant.Destructive -> colors.destructiveForeground
     }
     val borderStroke = when (variant) {
-        XButtonVariant.Outline -> BorderStroke(1.dp, colors.border)
+        XButtonVariant.Outline -> BorderStroke(0.75.dp, colors.border.copy(alpha = 0.85f))
         else -> null
     }
 
     val bg by animateColorAsState(
         targetValue = if (pressed && enabled) pressedBg else baseBg,
-        animationSpec = tween(120),
+        animationSpec = tween(if (reducedMotion) 0 else dimens.animFastMs),
         label = "xbutton_bg"
     )
     val pressScale by animateFloatAsState(
-        targetValue = if (pressed && enabled) 0.97f else 1f,
+        targetValue = if (!reducedMotion && pressed && enabled) 0.97f else 1f,
         animationSpec = spring(dampingRatio = 0.72f, stiffness = 520f),
         label = "xbutton_scale"
     )
@@ -100,10 +106,10 @@ fun XButton(
     }
 
     val sizeModifier = when (size) {
-        XButtonSize.Icon -> Modifier.size(48.dp)
-        XButtonSize.Sm -> Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-        XButtonSize.Md -> Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-        XButtonSize.Lg -> Modifier.defaultMinSize(minWidth = 48.dp, minHeight = (52f * dimens.scale).coerceAtLeast(48f).dp)
+        XButtonSize.Icon -> Modifier.size(dimens.minTouchTarget)
+        XButtonSize.Sm -> Modifier.defaultMinSize(minWidth = dimens.minTouchTarget, minHeight = dimens.minTouchTarget)
+        XButtonSize.Md -> Modifier.defaultMinSize(minWidth = dimens.minTouchTarget, minHeight = dimens.buttonHeightMd)
+        XButtonSize.Lg -> Modifier.defaultMinSize(minWidth = dimens.minTouchTarget, minHeight = dimens.buttonHeightLg)
     }
 
     Box(
@@ -113,7 +119,7 @@ fun XButton(
                 scaleY = pressScale
             }
             .then(sizeModifier)
-            .alpha(if (enabled) 1f else 0.45f)
+            .alpha(if (enabled) 1f else dimens.disabledAlpha)
             .clip(shape)
             .background(bg)
             .then(if (borderStroke != null) Modifier.border(borderStroke, shape) else Modifier)

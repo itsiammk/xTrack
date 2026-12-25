@@ -50,9 +50,12 @@ import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.Mic
+import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.outlined.ReceiptLong
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -95,9 +98,9 @@ import com.example.ui.components.rememberXHaptics
 import com.example.ui.theme.XTheme
 
 private val sampleComposerPrompts = listOf(
-    "Tea 20 cash",
-    "Paid 500 to Aman",
-    "Rent reminder 5th",
+    "Spent 250 on petrol",
+    "Rahul ko 5000 udhaar diye",
+    "Kal 10 baje electricity bill",
     "How much spent on food?"
 )
 
@@ -108,6 +111,7 @@ internal fun HomeVoiceComposerCard(
     onToast: (String) -> Unit,
     isParsingInForeground: Boolean = false,
     waitingInboxCount: Int = 0,
+    inboxSummary: com.example.domain.InboxSummary? = null,
     isOnline: Boolean = true,
     activeModelLabel: String = "Gemini 3.5 Flash Lite",
     onOpenInbox: () -> Unit = {},
@@ -128,6 +132,7 @@ internal fun HomeVoiceComposerCard(
     var capturedViaVoice by rememberSaveable { mutableStateOf(false) }
     var isFocused by remember { mutableStateOf(false) }
     var isListeningInline by remember { mutableStateOf(false) }
+    var moreMenuExpanded by remember { mutableStateOf(false) }
     var partialSpeech by remember { mutableStateOf("") }
     var rawRms by remember { mutableFloatStateOf(0f) }
     val smoothedRms by animateFloatAsState(
@@ -449,10 +454,12 @@ internal fun HomeVoiceComposerCard(
                                 modifier = Modifier.size(16.dp)
                             )
                         }
-                        val waitingLabel = if (!isOnline) {
-                            "$waitingInboxCount saved offline in Inbox · auto-parses when online"
-                        } else {
-                            "$waitingInboxCount ${if (waitingInboxCount == 1) "entry" else "entries"} waiting in Inbox"
+                        val effectiveWaiting = inboxSummary?.waitingCount ?: waitingInboxCount
+                        val waitingLabel = when {
+                            !isOnline -> "$effectiveWaiting saved offline · parses when online"
+                            inboxSummary != null && inboxSummary.waitingCount > 0 ->
+                                "${inboxSummary.waitingCount} waiting to parse${if (inboxSummary.readyToReviewCount > 0) " · ${inboxSummary.readyToReviewCount} ready" else ""}"
+                            else -> "$effectiveWaiting ${if (effectiveWaiting == 1) "entry" else "entries"} waiting in Inbox"
                         }
                         Text(
                             text = waitingLabel,
@@ -554,26 +561,52 @@ internal fun HomeVoiceComposerCard(
                         .testTag("composer_input")
                 )
 
-                XButton(
-                    onClick = { submitCurrent() },
-                    enabled = composerText.isNotBlank(),
-                    size = XButtonSize.Sm,
-                    modifier = Modifier.testTag("send_button")
+                AnimatedVisibility(
+                    visible = composerText.isNotBlank(),
+                    enter = fadeIn(),
+                    exit = fadeOut()
                 ) {
-                    Icon(
-                        imageVector = if (isQuestionIntent) Icons.Outlined.AutoAwesome else Icons.AutoMirrored.Outlined.Send,
-                        contentDescription = if (isQuestionIntent) "Ask xTrack AI" else "Send to Inbox",
-                        modifier = Modifier.size(dimens.iconSm)
-                    )
+                    XButton(
+                        onClick = { submitCurrent() },
+                        enabled = composerText.isNotBlank(),
+                        size = XButtonSize.Sm,
+                        modifier = Modifier.testTag("send_button")
+                    ) {
+                        Icon(
+                            imageVector = if (isQuestionIntent) Icons.Outlined.AutoAwesome else Icons.AutoMirrored.Outlined.Send,
+                            contentDescription = if (isQuestionIntent) "Ask xTrack AI" else "Send to Inbox",
+                            modifier = Modifier.size(dimens.iconSm)
+                        )
+                    }
                 }
             }
 
-            // Compact capture toolbar: visible on expand (or always when not compact dock)
+            // Compact capture toolbar: most-used actions directly visible, less-used inside More menu.
             AnimatedVisibility(
                 visible = !compactDock || isExpanded,
                 enter = fadeIn() + expandVertically(),
                 exit = fadeOut() + shrinkVertically()
             ) {
+                val isHindi = voiceLanguageTag.startsWith("hi", ignoreCase = true)
+                fun pasteFromClipboard() {
+                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                    val clip = cm?.takeIf { it.hasPrimaryClip() }
+                        ?.primaryClip
+                        ?.takeIf { it.itemCount > 0 }
+                        ?.getItemAt(0)
+                        ?.coerceToText(context)
+                        ?.toString()
+                        ?.trim()
+                        .orEmpty()
+                    if (clip.isBlank()) {
+                        onToast("Clipboard is empty")
+                    } else {
+                        xHaptics.tick()
+                        composerText = clip
+                        capturedViaVoice = false
+                    }
+                }
+
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -596,19 +629,6 @@ internal fun HomeVoiceComposerCard(
                             }
                         )
                     }
-                    val isHindi = voiceLanguageTag.startsWith("hi", ignoreCase = true)
-                    ComposerToolbarPill(
-                        icon = Icons.Outlined.Language,
-                        label = if (isHindi) "HI-IN" else "EN-IN",
-                        contentDescription = "Toggle voice input language",
-                        modifier = Modifier.testTag("composer_voice_lang_pill"),
-                        onClick = {
-                            xHaptics.tick()
-                            val next = if (isHindi) "en-IN" else "hi-IN"
-                            onToggleVoiceLanguage(next)
-                            onToast(if (next == "hi-IN") "Voice language: Hindi / Hinglish (hi-IN)" else "Voice language: Indian English (en-IN)")
-                        }
-                    )
                     if (onPickReceiptImage != null) {
                         ComposerToolbarPill(
                             icon = Icons.Outlined.ReceiptLong,
@@ -621,30 +641,65 @@ internal fun HomeVoiceComposerCard(
                             }
                         )
                     }
-                    ComposerToolbarPill(
-                        icon = Icons.Outlined.ContentPaste,
-                        label = "Smart paste",
-                        contentDescription = "Paste copied transaction or message",
-                        modifier = Modifier.testTag("composer_smart_paste_pill"),
-                        onClick = {
-                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                            val clip = cm?.takeIf { it.hasPrimaryClip() }
-                                ?.primaryClip
-                                ?.takeIf { it.itemCount > 0 }
-                                ?.getItemAt(0)
-                                ?.coerceToText(context)
-                                ?.toString()
-                                ?.trim()
-                                .orEmpty()
-                            if (clip.isBlank()) {
-                                onToast("Clipboard is empty")
-                            } else {
+                    Box {
+                        ComposerToolbarPill(
+                            icon = Icons.Outlined.MoreHoriz,
+                            label = "More",
+                            contentDescription = "More capture options",
+                            modifier = Modifier.testTag("composer_more_button"),
+                            onClick = {
                                 xHaptics.tick()
-                                composerText = clip
-                                capturedViaVoice = false
+                                moreMenuExpanded = true
+                            }
+                        )
+                        DropdownMenu(
+                            expanded = moreMenuExpanded,
+                            onDismissRequest = { moreMenuExpanded = false }
+                        ) {
+                            DropdownMenuItem(
+                                text = {
+                                    Text(if (isHindi) "Voice language: HI-IN (Switch to EN-IN)" else "Voice language: EN-IN (Switch to HI-IN)")
+                                },
+                                leadingIcon = {
+                                    Icon(Icons.Outlined.Language, contentDescription = null, modifier = Modifier.size(18.dp))
+                                },
+                                modifier = Modifier.testTag("composer_voice_lang_pill"),
+                                onClick = {
+                                    moreMenuExpanded = false
+                                    val next = if (isHindi) "en-IN" else "hi-IN"
+                                    onToggleVoiceLanguage(next)
+                                    onToast(
+                                        if (next == "hi-IN") "Voice language: Hindi / Hinglish (hi-IN)"
+                                        else "Voice language: Indian English (en-IN)"
+                                    )
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Smart paste") },
+                                leadingIcon = {
+                                    Icon(Icons.Outlined.ContentPaste, contentDescription = null, modifier = Modifier.size(18.dp))
+                                },
+                                modifier = Modifier.testTag("composer_smart_paste_pill"),
+                                onClick = {
+                                    moreMenuExpanded = false
+                                    pasteFromClipboard()
+                                }
+                            )
+                            if (onPickReceiptImage != null) {
+                                DropdownMenuItem(
+                                    text = { Text("Screenshot import") },
+                                    leadingIcon = {
+                                        Icon(Icons.Outlined.ReceiptLong, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    },
+                                    modifier = Modifier.testTag("composer_screenshot_import_item"),
+                                    onClick = {
+                                        moreMenuExpanded = false
+                                        onPickReceiptImage()
+                                    }
+                                )
                             }
                         }
-                    )
+                    }
                 }
             }
 

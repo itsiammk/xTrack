@@ -355,6 +355,49 @@ fun InboxScreen(
                 contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                if (state.inboxSummary.totalActionableCount > 0) {
+                    item(key = "inbox_authoritative_summary") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(colors.secondary.copy(alpha = 0.6f))
+                                .padding(horizontal = 12.dp, vertical = 10.dp)
+                                .testTag("inbox_summary_strip"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (state.inboxSummary.failedCount > 0) {
+                                    Icons.Outlined.WarningAmber
+                                } else {
+                                    Icons.Outlined.Inbox
+                                },
+                                contentDescription = null,
+                                tint = if (state.inboxSummary.failedCount > 0) colors.warning else colors.info,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = state.inboxSummary.summaryHeadline,
+                                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = colors.foreground
+                                )
+                                if (state.inboxSummary.summaryDetail.isNotBlank()) {
+                                    Text(
+                                        text = state.inboxSummary.summaryDetail,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.mutedForeground
+                                    )
+                                }
+                            }
+                            XBadge(
+                                text = "${state.inboxSummary.totalActionableCount}",
+                                variant = if (state.inboxSummary.readyToReviewCount > 0) XBadgeVariant.Info else XBadgeVariant.Secondary
+                            )
+                        }
+                    }
+                }
                 if (state.inboxItems.size > 4) {
                     item(key = "inbox_search") {
                         XInput(

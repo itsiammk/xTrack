@@ -48,15 +48,49 @@ data class SmartNudge(
     val dismissible: Boolean = true
 )
 
+enum class SafeToSpendHealth {
+    HEALTHY,
+    LOW,
+    NEGATIVE,
+    INCOMPLETE_ACCOUNTS,
+    UNVERIFIED_BALANCES,
+    PENDING_TRANSACTIONS
+}
+
+data class UpcomingBillItem(
+    val ruleId: Long,
+    val title: String,
+    val dueEpochDay: Long,
+    val amountPaise: Long
+)
+
+data class BalanceBreakdown(
+    val bankAndCashPaise: Long,
+    val cardDuePaise: Long,
+    val netBalancePaise: Long,
+    val upcomingBills7DaysPaise: Long,
+    val minBalanceBufferPaise: Long,
+    val finalAvailablePaise: Long,
+    val upcomingBills: List<UpcomingBillItem>
+)
+
 data class SafeToSpendSummary(
     val accountTotals: AccountTotalsSummary,
     val upcomingBills7DaysPaise: Long,
     val safeToSpendPaise: Long,
     val spentTodayPaise: Long,
     val receivedTodayPaise: Long,
+    val spentThisMonthPaise: Long = 0L,
     val avgPrev6DaysPaise: Long,
     val percentDeltaVsAvg: Long,
-    val isUnderOrEqualAvg: Boolean
+    val isUnderOrEqualAvg: Boolean,
+    val minBalanceBufferPaise: Long = 0L,
+    val pendingInboxCount: Int = 0,
+    val health: SafeToSpendHealth = SafeToSpendHealth.HEALTHY,
+    val statusHeadline: String = "Available to spend",
+    val statusMessage: String = "Based on your accounts minus upcoming 7-day bills",
+    val suppressCelebration: Boolean = false,
+    val breakdown: BalanceBreakdown? = null
 )
 
 data class BuyVoucherMatch(
@@ -200,23 +234,99 @@ object SmartInsightsEngine {
         accountBalances: Map<Long, Long>,
         transactions: List<TransactionEntity>,
         recurringRules: List<RecurringRuleEntity>,
-        todayEpochDay: Long = DateUtils.todayEpochDay()
+        todayEpochDay: Long = DateUtils.todayEpochDay(),
+        minBalanceBufferPaise: Long = 0L,
+        pendingActionableCount: Int = 0
     ): SafeToSpendSummary {
         val totals = LedgerCalculator.computeAccountTotalsBreakdown(accounts, accountBalances)
         val pace = LedgerCalculator.computeDailySpendPace(transactions, todayEpochDay)
         val dueHorizon = todayEpochDay + 7L
-        val upcomingBills = recurringRules
+        val upcomingBillItems = recurringRules
             .filter { it.active && it.nextDueEpochDay in todayEpochDay..dueHorizon }
-            .sumOf { it.amountPaise }
+            .sortedBy { it.nextDueEpochDay }
+            .map { rule ->
+                UpcomingBillItem(
+                    ruleId = rule.id,
+                    title = rule.title.ifBlank { "Scheduled bill" },
+                    dueEpochDay = rule.nextDueEpochDay,
+                    amountPaise = rule.amountPaise
+                )
+            }
+        val upcomingBills = upcomingBillItems.sumOf { it.amountPaise }
+        val buffer = minBalanceBufferPaise.coerceAtLeast(0L)
+        val safePaise = totals.netPaise - upcomingBills - buffer
+
+        val (year, month, _) = DateUtils.epochDayToYmd(todayEpochDay)
+        val monthStart = DateUtils.ymdToEpochDay(year, month, 1)
+        val monthSpent = LedgerCalculator.summarizeTransactionsForRange(
+            transactions = transactions,
+            startEpochDay = monthStart,
+            endEpochDay = todayEpochDay
+        ).spentPaise
+
+        val activeLiquidAccounts = accounts.filter { !it.archived && !it.type.equals(AccountType.CREDIT_CARD, ignoreCase = true) }
+        val hasIncompleteAccounts = accounts.none { !it.archived } || activeLiquidAccounts.isEmpty()
+        val hasUnverifiedBalances = !hasIncompleteAccounts &&
+            totals.bankAndCashPaise == 0L &&
+            totals.cardDuePaise == 0L &&
+            transactions.isNotEmpty()
+        val lowThreshold = maxOf(500_000L, (upcomingBills * 0.25).roundToLong()) // ₹5,000 or 25% of upcoming bills
+
+        val health = when {
+            hasIncompleteAccounts -> SafeToSpendHealth.INCOMPLETE_ACCOUNTS
+            safePaise < 0L -> SafeToSpendHealth.NEGATIVE
+            hasUnverifiedBalances -> SafeToSpendHealth.UNVERIFIED_BALANCES
+            pendingActionableCount > 0 -> SafeToSpendHealth.PENDING_TRANSACTIONS
+            upcomingBills > 0L && safePaise < lowThreshold -> SafeToSpendHealth.LOW
+            else -> SafeToSpendHealth.HEALTHY
+        }
+
+        val (headline, message) = when (health) {
+            SafeToSpendHealth.INCOMPLETE_ACCOUNTS ->
+                "Complete account setup to calculate your balance" to "Add a bank, cash, or wallet account to see what's safe to spend."
+            SafeToSpendHealth.NEGATIVE ->
+                "Projected shortfall of ${MoneyUtils.formatInr(abs(safePaise))}" to "Upcoming obligations exceed your current available balance."
+            SafeToSpendHealth.UNVERIFIED_BALANCES ->
+                "Review your account balances" to "Your recorded balances look empty compared to recent activity."
+            SafeToSpendHealth.PENDING_TRANSACTIONS ->
+                "Your balance may change after review" to "$pendingActionableCount pending item${if (pendingActionableCount == 1) "" else "s"} in Inbox not yet counted."
+            SafeToSpendHealth.LOW ->
+                "Upcoming bills may reduce your available balance" to "${MoneyUtils.formatInr(upcomingBills)} due within the next 7 days."
+            SafeToSpendHealth.HEALTHY ->
+                "Available to spend" to buildString {
+                    append("Bank & cash minus card due")
+                    if (upcomingBills > 0L) append(" & 7-day bills")
+                    if (buffer > 0L) append(" & buffer")
+                }
+        }
+
+        val suppressCelebration = health != SafeToSpendHealth.HEALTHY
+
         return SafeToSpendSummary(
             accountTotals = totals,
             upcomingBills7DaysPaise = upcomingBills,
-            safeToSpendPaise = totals.netPaise - upcomingBills,
+            safeToSpendPaise = safePaise,
             spentTodayPaise = pace.spentTodayPaise,
             receivedTodayPaise = pace.receivedTodayPaise,
+            spentThisMonthPaise = monthSpent,
             avgPrev6DaysPaise = pace.avgPrevious6DaysPaise,
             percentDeltaVsAvg = pace.percentDeltaVsAvg,
-            isUnderOrEqualAvg = pace.isUnderOrEqualAvg
+            isUnderOrEqualAvg = pace.isUnderOrEqualAvg,
+            minBalanceBufferPaise = buffer,
+            pendingInboxCount = pendingActionableCount,
+            health = health,
+            statusHeadline = headline,
+            statusMessage = message,
+            suppressCelebration = suppressCelebration,
+            breakdown = BalanceBreakdown(
+                bankAndCashPaise = totals.bankAndCashPaise,
+                cardDuePaise = totals.cardDuePaise,
+                netBalancePaise = totals.netPaise,
+                upcomingBills7DaysPaise = upcomingBills,
+                minBalanceBufferPaise = buffer,
+                finalAvailablePaise = safePaise,
+                upcomingBills = upcomingBillItems
+            )
         )
     }
 

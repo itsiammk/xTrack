@@ -36,8 +36,8 @@ class TypographyScaleAndPrefsTest {
         assertTrue(xs.bodyLarge.fontSize.value < m.bodyLarge.fontSize.value)
         assertTrue(m.bodyLarge.fontSize.value < l.bodyLarge.fontSize.value)
 
-        assertEquals(28f * AppFontSize.L.scale, l.displaySmall.fontSize.value, 0.01f)
-        assertEquals(14f * AppFontSize.XS.scale, xs.bodyLarge.fontSize.value, 0.01f)
+        assertEquals(34f * AppFontSize.L.scale, l.displaySmall.fontSize.value, 0.01f)
+        assertEquals(15f * AppFontSize.XS.scale, xs.bodyLarge.fontSize.value, 0.01f)
     }
 
     @Test

@@ -491,12 +491,66 @@ internal fun HomeTodayUnifiedSection(
                 }
             }
         } else {
+            Text(
+                text = "Today & upcoming",
+                style = MaterialTheme.typography.titleMedium,
+                color = colors.foreground,
+                modifier = Modifier.padding(horizontal = 2.dp)
+            )
             XCard(contentPadding = (4f * dimens.scale).dp) {
                 Column(
                     modifier = Modifier.animateContentSize(animationSpec = tween(220))
                 ) {
+                    var lastGroup: String? = null
                     visibleRows.forEachIndexed { rowIdx, row ->
-                        if (rowIdx > 0) {
+                        val groupLabel = when (row) {
+                            is TodayUnifiedRow.Rem -> when {
+                                row.entity.epochDay < today -> "Overdue"
+                                row.entity.epochDay == today -> "Today"
+                                row.entity.epochDay == today + 1L -> "Tomorrow"
+                                else -> "Upcoming"
+                            }
+                            is TodayUnifiedRow.Td -> {
+                                val d = row.entity.dueEpochDay
+                                when {
+                                    d != null && d < today -> "Overdue"
+                                    d == today -> "Today"
+                                    d == today + 1L -> "Tomorrow"
+                                    else -> "Upcoming"
+                                }
+                            }
+                            is TodayUnifiedRow.Buy -> when {
+                                row.entity.dueType == BuyDueType.TODAY || (row.entity.dueEpochDay != null && row.entity.dueEpochDay <= today) -> "Today"
+                                row.entity.dueEpochDay == today + 1L -> "Tomorrow"
+                                else -> "Upcoming"
+                            }
+                            is TodayUnifiedRow.CardDue -> when {
+                                row.daysLeft < 0 -> "Overdue"
+                                row.daysLeft == 0 -> "Today"
+                                row.daysLeft == 1 -> "Tomorrow"
+                                else -> "Upcoming"
+                            }
+                            is TodayUnifiedRow.ExpiringPerk -> when {
+                                row.summary.daysLeft < 0 -> "Overdue"
+                                row.summary.daysLeft == 0 -> "Today"
+                                row.summary.daysLeft == 1 -> "Tomorrow"
+                                else -> "Upcoming"
+                            }
+                        }
+                        if (groupLabel != lastGroup) {
+                            lastGroup = groupLabel
+                            if (rowIdx > 0) XSeparator(modifier = Modifier.padding(horizontal = 12.dp))
+                            Text(
+                                text = groupLabel,
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = when (groupLabel) {
+                                    "Overdue" -> colors.overdue
+                                    "Today" -> colors.upcoming
+                                    else -> colors.mutedForeground
+                                },
+                                modifier = Modifier.padding(start = 12.dp, top = 8.dp, bottom = 2.dp)
+                            )
+                        } else if (rowIdx > 0) {
                             XSeparator(modifier = Modifier.padding(horizontal = 12.dp))
                         }
                         when (row) {

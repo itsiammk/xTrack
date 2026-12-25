@@ -210,18 +210,12 @@ data class XTrackUiState(
     val showSalaryResetModal: Boolean = false,
     val showWeeklyResetSheet: Boolean = false,
     val showSubscriptionRadarSheet: Boolean = false,
-    val activeCooldownItem: BuyItemEntity? = null
+    val activeCooldownItem: BuyItemEntity? = null,
+    val inboxSummary: com.example.domain.InboxSummary = com.example.domain.InboxSummary()
 ) {
     val activeAccounts: List<AccountEntity> get() = accounts.filter { !it.archived }
-    val pendingInboxCount: Int
-        get() = inboxItems.count {
-            it.status == InboxStatus.UNPARSED ||
-                it.status == InboxStatus.PARSING ||
-                it.status == InboxStatus.READY_TO_REVIEW ||
-                it.status == InboxStatus.FAILED
-        }
-    val waitingInboxCount: Int
-        get() = inboxItems.count { it.status == InboxStatus.UNPARSED || it.status == InboxStatus.PARSING }
+    val pendingInboxCount: Int get() = inboxSummary.totalActionableCount
+    val waitingInboxCount: Int get() = inboxSummary.waitingCount
     val hasQuotaWait: Boolean
         get() = inboxItems.any { it.status == InboxStatus.UNPARSED && it.errorCode == ParseErrorCode.QUOTA }
 }
@@ -381,12 +375,15 @@ class XTrackViewModel(application: Application) : AndroidViewModel(application) 
                         b.buyItems.filter { !it.done && (it.dueType == BuyDueType.TODAY || (it.dueEpochDay != null && it.dueEpochDay <= today)) }
                             .forEach { append("b:${it.id}:${it.name}|") }
                     }
+                    val inboxSummary = com.example.domain.InboxSummary.compute(inboxItems)
                     val safeSummary = SmartInsightsEngine.computeSafeToSpend(
                         accounts = activeAccounts,
                         accountBalances = accBalances,
                         transactions = a.transactions,
                         recurringRules = b.recurringRules,
-                        todayEpochDay = today
+                        todayEpochDay = today,
+                        minBalanceBufferPaise = curPrefs.minBalanceBufferPaise,
+                        pendingActionableCount = inboxSummary.totalActionableCount
                     )
                     val voucherMatches = SmartInsightsEngine.matchBuyItemsToVouchers(
                         buyItems = b.buyItems,
@@ -434,12 +431,7 @@ class XTrackViewModel(application: Application) : AndroidViewModel(application) 
                         lastSalaryPromptEpochDay = curPrefs.lastSalaryPromptEpochDay,
                         todayEpochDay = today
                     )
-                    val pendingCount = inboxItems.count {
-                        it.status == InboxStatus.UNPARSED ||
-                            it.status == InboxStatus.PARSING ||
-                            it.status == InboxStatus.READY_TO_REVIEW ||
-                            it.status == InboxStatus.FAILED
-                    }
+                    val pendingCount = inboxSummary.totalActionableCount
                     val weeklySummary = SmartInsightsEngine.buildWeeklyResetSummary(
                         pendingInboxCount = pendingCount,
                         people = a.people,
@@ -467,6 +459,7 @@ class XTrackViewModel(application: Application) : AndroidViewModel(application) 
                         b = b,
                         budgets = budgets,
                         inboxItems = inboxItems,
+                        inboxSummary = inboxSummary,
                         accountBalances = accBalances,
                         personBalances = pplBalances,
                         today = today,
@@ -501,6 +494,7 @@ class XTrackViewModel(application: Application) : AndroidViewModel(application) 
                             reminders = snap.b.reminders,
                             budgets = snap.budgets,
                             inboxItems = snap.inboxItems,
+                            inboxSummary = snap.inboxSummary,
                             accountBalances = snap.accountBalances,
                             personBalances = snap.personBalances,
                             safeToSpendSummary = snap.safeSummary,
@@ -560,6 +554,7 @@ class XTrackViewModel(application: Application) : AndroidViewModel(application) 
         val b: CoreDataB,
         val budgets: List<BudgetEntity>,
         val inboxItems: List<InboxItemEntity>,
+        val inboxSummary: com.example.domain.InboxSummary,
         val accountBalances: Map<Long, Long>,
         val personBalances: Map<Long, Long>,
         val today: Long,
@@ -2670,6 +2665,40 @@ class XTrackViewModel(application: Application) : AndroidViewModel(application) 
             container.notifications.cancelReminderNotifications(updated.id)
             emitToast("Snoozed to ${DateUtils.formatRelativeDay(targetEpochDay, _uiState.value.todayEpochDay)} · ${DateUtils.formatTime12h(targetTime24h)}")
         }
+    }
+
+    // ---- Home Customization & Minimum Balance Buffer ----
+
+    fun setMinBalanceBufferPaise(paise: Long) = viewModelScope.launch {
+        prefsRepo.setMinBalanceBufferPaise(paise)
+        emitToast(
+            if (paise > 0L) "Minimum balance buffer set to ${MoneyUtils.formatInr(paise)}"
+            else "Cleared minimum balance buffer"
+        )
+    }
+
+    fun setHomeLayoutOrder(order: List<com.example.domain.HomeSectionId>) = viewModelScope.launch {
+        prefsRepo.setHomeLayoutOrderCsv(com.example.domain.HomeLayoutCodec.encodeOrder(order))
+    }
+
+    fun toggleHomeSectionVisibility(section: com.example.domain.HomeSectionId, visible: Boolean) = viewModelScope.launch {
+        if (!section.canHide) return@launch
+        val current = com.example.domain.HomeLayoutCodec.decodeHidden(_uiState.value.prefs.homeHiddenSectionsCsv).toMutableSet()
+        if (visible) current.remove(section) else current.add(section)
+        prefsRepo.setHomeHiddenSectionsCsv(com.example.domain.HomeLayoutCodec.encodeHidden(current))
+    }
+
+    fun setHomePreferredSummaryMetric(metric: com.example.domain.HomeSummaryMetric) = viewModelScope.launch {
+        prefsRepo.setHomePreferredSummaryMetric(metric.name)
+    }
+
+    fun setHomeRecentTxCount(count: Int) = viewModelScope.launch {
+        prefsRepo.setHomeRecentTxCount(count)
+    }
+
+    fun resetHomeLayoutToDefault() = viewModelScope.launch {
+        prefsRepo.resetHomeLayoutToDefault()
+        emitToast("Home layout reset to default")
     }
 }
 

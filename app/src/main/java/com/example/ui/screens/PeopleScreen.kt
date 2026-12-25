@@ -535,6 +535,7 @@ private fun PersonDetailView(
         BackHandler(onBack = onBack)
     }
     val colors = XTheme.colors
+    val dimens = XTheme.dimens
     val context = LocalContext.current
     val balance = state.personBalances[person.id] ?: 0L
     val entries = remember(state.ledgerEntries, person.id) {
@@ -594,7 +595,7 @@ private fun PersonDetailView(
 
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 10.dp, bottom = 72.dp),
+            contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 10.dp, bottom = dimens.screenBottomPad),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             item {

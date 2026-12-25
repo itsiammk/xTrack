@@ -101,7 +101,12 @@ data class UserPrefs(
     val lastSalaryPromptEpochDay: Long = 0L,
     val lastWeeklyResetEpochDay: Long = 0L,
     val monthlyIncomeHintPaise: Long = 0L,
-    val notificationAllowlistPackages: String = ""
+    val notificationAllowlistPackages: String = "",
+    val minBalanceBufferPaise: Long = 0L,
+    val homeLayoutOrderCsv: String = "",
+    val homeHiddenSectionsCsv: String = "",
+    val homePreferredSummaryMetric: String = "AVAILABLE_TO_SPEND",
+    val homeRecentTxCount: Int = 4
 )
 
 class PreferencesRepository(private val context: Context) {
@@ -150,6 +155,11 @@ class PreferencesRepository(private val context: Context) {
         val LAST_WEEKLY_RESET_EPOCH_DAY = longPreferencesKey("last_weekly_reset_epoch_day")
         val MONTHLY_INCOME_HINT_PAISE = longPreferencesKey("monthly_income_hint_paise")
         val NOTIFICATION_ALLOWLIST_PACKAGES = stringPreferencesKey("notification_allowlist_packages")
+        val MIN_BALANCE_BUFFER_PAISE = longPreferencesKey("min_balance_buffer_paise")
+        val HOME_LAYOUT_ORDER_CSV = stringPreferencesKey("home_layout_order_csv")
+        val HOME_HIDDEN_SECTIONS_CSV = stringPreferencesKey("home_hidden_sections_csv")
+        val HOME_SUMMARY_METRIC = stringPreferencesKey("home_summary_metric")
+        val HOME_RECENT_TX_COUNT = intPreferencesKey("home_recent_tx_count")
         val BUDGET_NOTIFIED_PREFIX = "budget_notified_"
         const val SYNC_APP_LOCK = "sync_app_lock_enabled"
     }
@@ -212,7 +222,12 @@ class PreferencesRepository(private val context: Context) {
             lastSalaryPromptEpochDay = prefs[Keys.LAST_SALARY_PROMPT_EPOCH_DAY] ?: 0L,
             lastWeeklyResetEpochDay = prefs[Keys.LAST_WEEKLY_RESET_EPOCH_DAY] ?: 0L,
             monthlyIncomeHintPaise = prefs[Keys.MONTHLY_INCOME_HINT_PAISE] ?: 0L,
-            notificationAllowlistPackages = prefs[Keys.NOTIFICATION_ALLOWLIST_PACKAGES].orEmpty()
+            notificationAllowlistPackages = prefs[Keys.NOTIFICATION_ALLOWLIST_PACKAGES].orEmpty(),
+            minBalanceBufferPaise = (prefs[Keys.MIN_BALANCE_BUFFER_PAISE] ?: 0L).coerceAtLeast(0L),
+            homeLayoutOrderCsv = prefs[Keys.HOME_LAYOUT_ORDER_CSV].orEmpty(),
+            homeHiddenSectionsCsv = prefs[Keys.HOME_HIDDEN_SECTIONS_CSV].orEmpty(),
+            homePreferredSummaryMetric = prefs[Keys.HOME_SUMMARY_METRIC].orEmpty().ifBlank { "AVAILABLE_TO_SPEND" },
+            homeRecentTxCount = (prefs[Keys.HOME_RECENT_TX_COUNT] ?: 4).coerceIn(3, 5)
         )
     }
 
@@ -435,5 +450,34 @@ class PreferencesRepository(private val context: Context) {
 
     suspend fun setNotificationAllowlistPackages(csv: String) {
         context.xTrackDataStore.edit { it[Keys.NOTIFICATION_ALLOWLIST_PACKAGES] = csv }
+    }
+
+    suspend fun setMinBalanceBufferPaise(paise: Long) {
+        context.xTrackDataStore.edit { it[Keys.MIN_BALANCE_BUFFER_PAISE] = paise.coerceAtLeast(0L) }
+    }
+
+    suspend fun setHomeLayoutOrderCsv(csv: String) {
+        context.xTrackDataStore.edit { it[Keys.HOME_LAYOUT_ORDER_CSV] = csv }
+    }
+
+    suspend fun setHomeHiddenSectionsCsv(csv: String) {
+        context.xTrackDataStore.edit { it[Keys.HOME_HIDDEN_SECTIONS_CSV] = csv }
+    }
+
+    suspend fun setHomePreferredSummaryMetric(metricName: String) {
+        context.xTrackDataStore.edit { it[Keys.HOME_SUMMARY_METRIC] = metricName }
+    }
+
+    suspend fun setHomeRecentTxCount(count: Int) {
+        context.xTrackDataStore.edit { it[Keys.HOME_RECENT_TX_COUNT] = count.coerceIn(3, 5) }
+    }
+
+    suspend fun resetHomeLayoutToDefault() {
+        context.xTrackDataStore.edit {
+            it.remove(Keys.HOME_LAYOUT_ORDER_CSV)
+            it.remove(Keys.HOME_HIDDEN_SECTIONS_CSV)
+            it.remove(Keys.HOME_SUMMARY_METRIC)
+            it.remove(Keys.HOME_RECENT_TX_COUNT)
+        }
     }
 }
